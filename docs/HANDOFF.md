@@ -1,6 +1,117 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-11-19
+更新时间：2026-11-20
+
+## 最新一轮（2026-11-20 下午）：破折号被文字层编码成两个「一」
+
+### 1. 破折号：候选组，任何模式都不落笔
+
+**问题**：《拉康式主体》成书 332 处「一一」、真正的「——」只剩 5 处。
+根因是 PDF 文字层把 U+2014 映射成 U+4E00，而 `ocr_dir()` 优先选了文字层。
+
+**做法**：`fix.dash_candidates()` 单独一组，**不进 CAND_RULES**
+（那组默认模式会改正文）。四本书端到端验证，正文逐字节未变：
+
+| 书 | 「一一」 | 「——」 | 候选 | 正文改动 |
+|---|---|---|---|---|
+| lacan | 332 | 5 | 315 | 无 |
+| hegel | 4 | 2 | 3 | 无 |
+| guixun | 1 | 75 | 0 | 无 |
+| sengguan | 28 | 15 | 1 | 无 |
+
+排除项：一一对应/列出/交代/数过… ‖ 卷/第/之 前缀 ‖ 后接数字 ‖ 编码示例串。
+
+**体检**：`qa.check_dashes()` 在 qa.txt 打「破折号: 一一 N ｜ —— M」，
+比例失衡标 `DASH_SUSPECT`（lacan 正确告警，其余三本不误报）。
+
+**测试**：新增 11 个用例（`TestDashCandidates` / `TestDashHealthCheck`），
+锁死「合法用法零候选」「任何模式不改正文」「两条规则不重复计数」
+「不许混进 CAND_RULES」。
+
+### 验收（全部实跑）
+
+- `python -X utf8 -m unittest discover -s tests`：**338 个用例全绿**（新增 11）。
+- 四本成书端到端跑 `fix.apply`，正文逐字节不变，破折号候选按预期产出。
+- 旧规则无回归：形近字照常自动改（lacan 2 处「自已→自己」），破折号只出候选。
+
+### 下一步
+
+1. lacan 的 315 条破折号候选需要人工过一遍，或确认后可批量替换。
+2. 更根本的一层：**文字层没有识别错误 ≠ 没有错误**，它的编码可能是错的。
+   `ocr_dir()` 让 `ocr_text` 压过 OCR 这件事值得重新审视——
+   至少可以对「同形不同码」的差异（一↔—、0↔O、1↔l）优先信 OCR。
+
+---
+
+## 最新一轮（2026-11-20）：把「待校对」拆成三类，只留该人看的那份
+
+起因是一个数据问题：`runs/lacan` 待校对 2825 条，`runs/hegel` 只有 20 条，
+差 141 倍。查下来**不是 AI 预改、也不是保守修正**，是三类东西混装在一个计数里。
+
+### 1. 诊断：三类混装 + 两条通道不同源
+
+| 类别 | 是什么 | lacan | hegel |
+|---|---|---|---|
+| `align` | 两版**断行不同**导致的错位 | 1283 | 80 |
+| `symbol` | 差异里没有汉字（符号/拉丁/数字） | 933 | 12 |
+| `han` | 差异段两侧都是汉字，真正的错字候选 | 610 | 104 |
+
+三个独立成因（细节见 `docs/MEMORY.md` 第 57 条）：
+
+1. **lacan 的 disagree 拿的是「文字层 vs OCR」**，hegel 是「OCR vs OCR」。
+   前者 39.1% 的行不同，后者 3.0%——召回上限差一个量级，数字不能直接比。
+   lacan 根本没有 `ocr_alt` 目录，是 `ocr_dir()` 自动挑中了 `ocr_text`。
+2. **断行口径不同**：文字层按 y 聚类、OCR 按检测框，同一行被切成不同段落，
+   `SequenceMatcher` 配对整段错位。这就是 `disagree.judge()` 说的「无法定位差异」。
+3. **词表只收汉字**（`audit.load_dict()` 的 `all(CJK.match(ch))`），
+   任何拉丁/数字/符号差异两侧词频恒为 0，必然返回 `?`。
+
+归一后真实差距 **9.2 倍**（都取 disagree 全量、按汉字数归一）：
+lacan 40.3 处/万字，hegel 4.4 处/万字。这部分是真的——lacan 低置信行占比
+4.12% vs hegel 1.85%，叠加通道差异就凑出 9 倍。
+
+### 2. 新增 `tools/split_disagree.py`
+
+    python tools/split_disagree.py --work runs/lacan           # 预演，只打印分布
+    python tools/split_disagree.py --work runs/lacan --apply   # 写三份
+    python tools/split_disagree.py --work runs/lacan --apply --prune  # 顺带摘噪音
+
+输出到 `report/` 下三份（都是机器报告，可重生成）：
+
+    report/disagree.han.json      <- 只有这份进人工队列
+    report/disagree.symbol.json   <- 需另一种检查器
+    report/disagree.align.json    <- 断行错位，重新对齐或丢弃
+
+`--prune` 只摘 `status=pending` 且 `verdict='?'` 的条目——人判过的
+（applied/missing 或 verdict != ?）一个都不动，摘之前备份到
+`work/.backup/decisions/<ts>/`（挪出被备份的目录，见 LAYOUT.md 第 3 节）。
+
+### 3. 判据的两个坑（都写进了测试）
+
+- `mt.segs()` 把 insert/delete 表示成 `("", "XYZ")`，只判长度不判空串的话，
+  56% 的 `align` 会被误判成可替换（实测 align 1112 → 189）。
+- **必须先查超长段再挑可用段**。一行里同时有超长差异段（整行错位）
+  和短合格段时，旧判据会拿短段把整行判成 han/symbol。
+  实测 `"5 主体与大他者的欲望/68"` vs `"8 没有性关系这回事 /138"` 就是这么混进来的。
+
+### 验收（全部实跑）
+
+- `python -X utf8 -m unittest tests.test_split_disagree`：**24 个用例全绿**。
+- `runs/lacan` 实跑：2825 条 → han 610 / symbol 933 / align 1282，合计 2825，
+  按 key 去重 0 重复；三份互斥且并集等于原表。
+- `runs/hegel` 实跑：20 条 → han 13 / symbol 5 / align 2。
+- 三份内部不变量逐条校验：han 桶无超长段(0 违规)、symbol 桶无汉字差异段(0)、
+  align 桶判据全部成立(0)。
+
+### 下一步（按价值排序）
+
+1. **lacan 的 disagree 应该重跑**：给它造一份真正的 `ocr_alt`（第二版 OCR），
+   或者接受只有 40 行差异、直接跳过 disagree。现在的 2826 条里 45% 是 align。
+2. 若重跑成本太高，用 `--prune` 把 align/symbol 摘掉，让待办落到 610 条。
+3. 给 `stage_disagree` 加守卫：`ocr_dir()` 选中 `ocr_text`（文字层）时直接报错，
+   提示必须用 `--ocr-src` 指定真正的 OCR 目录。
+
+---
 
 ## 最新一轮（2026-11-19 傍晚）：差异无底色、快捷键可改、未跑阶段能跑
 

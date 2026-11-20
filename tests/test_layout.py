@@ -347,6 +347,133 @@ class TestFix(unittest.TestCase):
                          "没有净改动就不该记任何修正")
 
 
+class TestDashCandidates(unittest.TestCase):
+    """破折号候选：**永远不改正文**，且宁可漏改不可改错。
+
+    背景（实测，见 docs/MEMORY.md 第 58 条）：《拉康式主体》的 PDF 文字层把
+    破折号 U+2014 映射成两个 U+4E00，全书 332 处「一一」里 329 处是破折号，
+    真正的「——」只剩 5 处；而同一本的 OCR 结果有 219 个正确破折号。
+
+    这条规则与 fix.py 其他规则有**两个本质区别**，各锁一个用例：
+      1. 「一一」本身是合法中文词（一一对应/一一列出），不像「自已/人门」那样
+         "错写法根本不是词"——所以它只出候选，任何模式下都不落笔。
+      2. 它没有放进 CAND_RULES，因为那组在 conservative=False 时**会改正文**。
+    """
+
+    # 必须原样保留：合法中文用法 + 卷次 + 编码示例 + 副词
+    MUST_KEEP = [
+        "每一个环节上都一一对应，构成反比",
+        "这里不再一一说明了",
+        "将其一一列出",
+        "事情得一一交代清楚",
+        "他一一数过",
+        "一一核实无误",
+        "把名单一一念了一遍",
+        "恕不一一注出了",
+        # 卷次：卷一一 = 卷十一；卷一一四 = 卷一一四（数字 114）
+        "《魏书》卷一一四《释老志》",
+        "《高僧传》卷一一《法颖传》",
+        # 副词/编号用法（实测《僧官制度史》里的原样）
+        "这些讲习班各以京城一一所寺院为学习场所",
+        "仍其僧统，一一铃辖",
+        # 编码示例与符号说明
+        "111表示+＋＋＋和一一一，000表示",
+        "S一一一主人能指",
+        "A一一一（读作被划杠的大他者）",
+    ]
+
+    # 必须命中：破折号被认成两个「一」
+    MUST_HIT = [
+        "的语言一一弗洛伊德的德语也不可避免地",
+        "的“翻译”维度一一这里值得注意的是",
+        "的双重意味一一而精神分析家所操作的",
+        "名著标题来说一一翻译的行动便在于",
+        "那样一一一因此在某种意义上",
+        "哭泣阶段一一一在这个阶段",
+    ]
+
+    def test_legal_usage_never_candidates(self):
+        """合法中文用法、卷次、编码示例一律不出候选——这一侧决定会不会改坏书。"""
+        for src in self.MUST_KEEP:
+            with self.subTest(src=src):
+                self.assertEqual(fix.dash_candidates(src), [],
+                                 "合法用法被误判成破折号：%r" % src)
+
+    def test_dash_errors_are_candidates(self):
+        for src in self.MUST_HIT:
+            with self.subTest(src=src):
+                cand = fix.dash_candidates(src)
+                self.assertEqual(len(cand), 1, "应恰好 1 条候选：%r" % src)
+                self.assertEqual(cand[0]["action"], "candidate")
+                self.assertIn("——", cand[0]["suggest"])
+
+    def test_triple_yi_counted_once(self):
+        """三连一只能报一次。两条规则重叠会让候选数翻倍，人会以为问题多一倍。"""
+        cand = fix.dash_candidates("那样一一一因此在某种意义上")
+        self.assertEqual(len(cand), 1)
+        self.assertEqual(cand[0]["suggest"], "一一一→——")
+
+    def test_apply_never_touches_text(self):
+        """核心约束：**任何模式**下 apply() 都不许改「一一」，只能进候选。"""
+        src = "次级过程”的语言一一弗洛伊德的德语也不可避免地变成了精神分析"
+        for conservative in (False, True):
+            with self.subTest(conservative=conservative):
+                out, stat, det = fix.apply(src, verbose=False,
+                                           conservative=conservative)
+                self.assertEqual(out, src,
+                                 "正文被改动了（conservative=%s）" % conservative)
+                # 统计里不能出现「净改动」——它根本没改
+                self.assertEqual(sum(stat.values()), 0)
+                # 候选仍在
+                self.assertEqual(len(fix.candidates(det)), 1)
+                self.assertEqual(fix.auto_detail(det), [])
+
+    def test_coexists_with_other_rules(self):
+        """形近字照常自动改，破折号只出候选——两条路互不干扰。"""
+        out, stat, det = fix.apply("自已的语言一一弗洛伊德的德语", verbose=False)
+        self.assertEqual(out, "自己的语言一一弗洛伊德的德语")
+        self.assertEqual(stat, {"自已→自己": 1})
+        self.assertEqual(len(fix.candidates(det)), 1)
+
+    def test_not_in_cand_rules(self):
+        """破折号规则绝不能混进 CAND_RULES——那组默认会改正文。"""
+        labels = [label for _, _, label in fix.CAND_RULES]
+        self.assertFalse(any("一一" in lb or "破折号" in lb for lb in labels),
+                         "破折号规则混进了 CAND_RULES，默认模式会改正文")
+
+
+class TestDashHealthCheck(unittest.TestCase):
+    """qa.check_dashes：只在**比例严重失衡**时告警，不判对错。"""
+
+    def test_warns_on_lacan_like_ratio(self):
+        """复现《拉康式主体》的形态：332 处「一一」 vs 5 处「——」。"""
+        md = "语言一一弗洛伊德。" * 40 + "——" * 5
+        yi, dash, warn = qa.check_dashes(md)
+        self.assertTrue(warn, "这种比例必须告警")
+        self.assertEqual(dash, 5)
+
+    def test_no_warn_on_normal_book(self):
+        """正常书「——」比「一一」多，不该告警。"""
+        md = "他说——这是对的。" * 40 + "一一对应" * 3
+        _, _, warn = qa.check_dashes(md)
+        self.assertFalse(warn)
+
+    def test_legal_usage_deducted(self):
+        """「一一对应」这类合法用法要从分子里扣掉，否则写得细的书会被冤告警。"""
+        md = "一一对应" * 30          # 30 处合法用法，0 处「——」
+        yi, dash, warn = qa.check_dashes(md)
+        self.assertEqual(yi, 30)
+        self.assertFalse(warn, "全是合法用法，不该告警")
+
+    def test_small_counts_never_warn(self):
+        """数量太少时比例没有意义。"""
+        _, _, warn = qa.check_dashes("一一" * 10)
+        self.assertFalse(warn)
+
+    def test_empty_md(self):
+        self.assertEqual(qa.check_dashes(""), (0, 0, False))
+
+
 class TestPipelineFloor(unittest.TestCase):
     """md 阶段的两条底线：重复段落要能检出；空输入必须报错而不是写 0 字节。"""
 

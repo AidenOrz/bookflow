@@ -117,12 +117,48 @@ def check_notes(md):
     return issues
 
 
+# 破折号体检：中文书里「——」是常见的句内插入语标记，而「一一」在多数语境下
+# 是"逐一"的副词。如果成书里「一一」的数量反超「——」一个量级，几乎必然是
+# **破折号被编码/识别成了两个「一」**——这是《拉康式主体》实测踩到的坑：
+# 它的 PDF 文字层把 U+2014 映射成 U+4E00，成书里「一一」332 处、「——」只剩 5 处；
+# 而同一本的 OCR 结果有 219 个正确破折号、只有 5 个「一一」。
+#
+# 这里只做**比例体检 + 告警**，不判对错、不改正文：
+# 「一一」的合法用法（一一对应/一一列出）与错误形态在文本层面无法可靠区分，
+# 判据交给 fix.dash_candidates() 出候选、人来看。
+DASH_RATIO_WARN = 5.0      # 「一一」超过「——」的这么多倍就告警
+DASH_MIN_COUNT = 20        # 数量太少时比例没有意义，不报警
+
+
+def check_dashes(md):
+    """成书的破折号体检。返回 (一一总数, ——数, 是否可疑)。
+
+    分子用**扣除合法用法后**的数量：`一一对应`/`一一列出` 这类是正常中文，
+    一本正常书里出现几十上百处都不奇怪（实测《僧官制度史》28 处里绝大多数是
+    「卷十一」「逐一」）。不扣掉它们的话，一本纯粹写得细的书也会被告警。
+    """
+    n_yi = md.count("一一")
+    n_dash = md.count("——")
+    # 扣掉 fix.DASH_KEEP_NEXT 列出的合法搭配
+    import fix as _fix
+    legit = 0
+    for w in _fix.DASH_KEEP_NEXT:
+        legit += md.count("一一" + w)
+    n_suspect = max(0, n_yi - legit)
+    warn = (n_suspect >= DASH_MIN_COUNT
+            and n_suspect > DASH_RATIO_WARN * max(n_dash, 1))
+    return n_yi, n_dash, warn
+
+
 def run(md, pages, cleaned, bw, bh):
     pg = check_pages(pages, cleaned, bw, bh)
     par = check_paragraphs(md)
     cov = check_coverage(pages, cleaned, bw)
     fn = check_notes(md)
+    n_yi, n_dash, dash_warn = check_dashes(md)
     cnt = Counter(k for k, _, _ in pg)
+    if dash_warn:
+        cnt["DASH_SUSPECT"] = 1
     text = CJK.findall(md)
     report = {
         "pages": len(pages),
@@ -138,6 +174,7 @@ def run(md, pages, cleaned, bw, bh):
         "notes": {"refs": len(FN_REF.findall(md)),
                   "defs": len(FN_DEF.findall(md)),
                   "issues": fn},
+        "dashes": {"yi": n_yi, "dash": n_dash, "suspect": dash_warn},
     }
     return report
 
@@ -148,6 +185,11 @@ def to_text(rep):
     L.append("问题计数: " + ", ".join("%s=%d" % kv for kv in sorted(rep["issue_counts"].items())))
     L.append("空缺页: %s" % (rep["sparse_pages"] or "无"))
     L.append("跨页可疑处: %d（A=段落被页尾切开 / B=疑似两段连读）" % rep["cross_page_breaks"])
+    dash = rep.get("dashes") or {}
+    if dash:
+        L.append("破折号: 「一一」%d ｜ 「——」%d%s"
+                 % (dash["yi"], dash["dash"],
+                    "  ← 可疑：疑为破折号被认成两个「一」" if dash.get("suspect") else ""))
     nt = rep.get("notes") or {}
     if nt:
         L.append("脚注: 引用 %d ｜ 定义 %d ｜ 完整性问题 %d"
