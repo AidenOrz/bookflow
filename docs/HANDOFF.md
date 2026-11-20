@@ -2,6 +2,55 @@
 
 更新时间：2026-11-20
 
+## 最新一轮（2026-11-20 晚）：disagree 源守卫——拦掉「文字层冒充独立 OCR」
+
+### 1. 问题
+
+`stage_disagree()` 里 `src = ocr_dir(a)` 一行，按
+`ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr` 选源。
+这个优先级**对出正文是对的**（文字层没有识别错误），但 disagree 要的是
+**两个独立 OCR**。lacan 有文字层，`ocr_layout` 是文字层加标签派生的，
+于是它实际比的是「文字层 vs OCR」：39.1% 的行不同、产出 2826 条；
+hegel 比的是「OCR vs OCR」：3.0%、产出 196 条。**两本书的数字从来不可比。**
+
+最关键的是元数据看不出来：`ocr_layout` 的 `producer` 是 `pp_doc_layoutv3`、
+`upstream_producer` 是 `rapidocr`，**都指向独立 OCR**，而正文其实 100% 来自文字层。
+
+### 2. 修法
+
+`guard_disagree_source()`，判据用**正文重合率**（唯一可靠）：
+
+| 目录 | 与 ocr_text 重合 | 判定 |
+|---|---|---|
+| lacan ocr_layout | 100.0% | 文字层派生 → 拦 |
+| lacan ocr_fix | 53.6% | 独立 OCR → 放 |
+| hegel/guixun | 无 ocr_text | 判不了 → 放 |
+| sengguan | ocr_text 空目录 | 判不了 → 放 |
+
+阈值 `TEXTLAYER_OVERLAP_MAX = 0.95`（100% 与 53% 之间有很宽的空白）。
+
+三条放行路径：`--ocr-src` 显式指定 ‖ `--force`（放行+警告）‖ 判据返回 None。
+拦下时报错带三条可执行出路和实测数字。
+
+### 验收（全部实跑）
+
+- `python -X utf8 -m unittest discover -s tests`：**350 个用例全绿**（新增 12）。
+- 四本书真实数据验证判据：只有 lacan 的 `ocr_layout` 是 100%，
+  hegel/guixun/sengguan 全部返回 None（守卫不适用，零打扰）。
+- 守卫三态在真实路径上验证：lacan+ocr_layout 拦下、+--force 放行、
+  +--ocr-src 放行；lacan+ocr_fix 放行；其余三本放行。
+- 只读性有专门用例（算一遍不改任何文件）。
+
+### 下一步
+
+1. lacan 的裁决表仍是旧的（2826 条，45% 是 align）。要么重跑 disagree
+   （需要先造真正的 `ocr_alt`），要么用 `tools/split_disagree.py --prune`
+   把噪音摘掉，让待办落到 610 条。
+2. 「同形不同码优先信 OCR」那个方案（守卫二）**本次没做**，你只选了守卫一。
+   它能把 lacan 的 72 处「一↔—」类差异标出来，仍然是只读候选方案。
+
+---
+
 ## 最新一轮（2026-11-20 下午）：破折号被文字层编码成两个「一」
 
 ### 1. 破折号：候选组，任何模式都不落笔

@@ -17,6 +17,7 @@
 
 运行：python -X utf8 -m unittest discover -s tests
 """
+import argparse
 import http.client
 import json
 import os
@@ -31,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
+import bookflow              # noqa: E402
 import jsonio                # noqa: E402
 import manifest as mf        # noqa: E402
 import paths                 # noqa: E402
@@ -417,6 +419,156 @@ class TestStateApi(unittest.TestCase):
         self.assertEqual(stages["render"]["why_not"], "")
         self.assertFalse(stages["ocr"]["can_run"])
 
+
+
+class TestDisagreeSourceGuard(unittest.TestCase):
+    """stage_disagree 的源守卫：拒绝「正文其实来自文字层」的目录。
+
+    背景（实测，见 docs/MEMORY.md 第 59 条）：ocr_dir() 的优先级让
+    ocr_layout > ocr_text，而 lacan 的 ocr_layout 是文字层加 region 标签
+    派生出来的（正文 100% 相同）。于是 disagree 实际比的是「文字层 vs OCR」，
+    产出 2826 条候选，其中 45% 是断行错位噪音。hegel 没有文字层，
+    比的是「OCR vs OCR」，只有 196 条——两本书的数字从来就不可比。
+
+    这里锁四件事：
+
+    1. 判据看**正文内容**，不看目录名/producer 字段——实测 ocr_layout 的
+       producer 写着 pp_doc_layoutv3、upstream 写着 rapidocr，元数据完全看不出来。
+    2. 三态：拦下 / --force 放行 / 判不了放行，各一个用例。
+    3. 判不了（没有文字层、文字层为空）必须**静默放行**——hegel/guixun/sengguan
+       三本都靠这条，守卫不许对它们絮絮叨叨。
+    4. 判据是只读的：算一遍不能改任何文件。
+    """
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix=".tmp-guard-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.root = _mk_tiered(self.d, "book-a")
+
+    def _pages(self, name, texts):
+        """在 work/<name>/ 造若干页级 JSON，每页一行文本。"""
+        d = paths.ocr_dir(self.root, name, create=True)
+        for i, t in enumerate(texts, 1):
+            fn = "p-%03d.png.json" % i
+            jsonio.write(os.path.join(d, fn),
+                         {"name": fn, "lines": [{"t": t, "x0": 0, "y0": 0,
+                                                 "x1": 1, "y1": 1}]}, indent=1)
+        return d
+
+    def _args(self, **kw):
+        d = {"work": self.root, "ocr_src": "", "force": False,
+             "ocr_alt": "", "text_layer": "verify"}
+        d.update(kw)
+        return argparse.Namespace(**d)
+
+    def _guard(self, src_name, **kw):
+        """跑守卫，返回是否放行（拦下时捕获 SystemExit）。"""
+        a = self._args(**kw)
+        src = paths.ocr_dir(self.root, src_name)
+        try:
+            bookflow.guard_disagree_source(a, src)
+            return True
+        except SystemExit as e:
+            self._last_exit = str(e)
+            return False
+
+    # ---- 判据本身 ----
+
+    def test_overlap_detects_textlayer_derived(self):
+        """正文与文字层完全相同的目录，重合率必须是 1.0。"""
+        self._pages("ocr_text", ["语言一一弗洛伊德", "第二个句子"])
+        self._pages("ocr_layout", ["语言一一弗洛伊德", "第二个句子"])
+        ov = bookflow.textlayer_overlap(self.root, "ocr_layout")
+        self.assertIsNotNone(ov)
+        self.assertAlmostEqual(ov, 1.0)
+
+    def test_overlap_low_for_independent_ocr(self):
+        """真正独立的 OCR 重合率必须低（实测 53~63%）。"""
+        self._pages("ocr_text", ["甲", "乙", "丙", "丁"])
+        self._pages("ocr_fix", ["甲", "X", "Y", "丁"])
+        ov = bookflow.textlayer_overlap(self.root, "ocr_fix")
+        self.assertIsNotNone(ov)
+        self.assertLess(ov, bookflow.TEXTLAYER_OVERLAP_MAX)
+
+    def test_overlap_none_without_textlayer(self):
+        """没有 ocr_text 目录 -> None（守卫不适用）。"""
+        self._pages("ocr_fix", ["随便"])
+        self.assertIsNone(bookflow.textlayer_overlap(self.root, "ocr_fix"))
+
+    def test_overlap_none_when_textlayer_empty(self):
+        """文字层是空目录（sengguan 的形态）-> None，不能当成 0% 误判。"""
+        paths.ocr_dir(self.root, "ocr_text", create=True)
+        self._pages("ocr_fix", ["随便"])
+        self.assertIsNone(bookflow.textlayer_overlap(self.root, "ocr_fix"))
+
+    def test_threshold_is_reasonable(self):
+        """阈值必须落在「派生(100%)」与「独立 OCR(53~63%)」之间。"""
+        self.assertGreater(bookflow.TEXTLAYER_OVERLAP_MAX, 0.63)
+        self.assertLessEqual(bookflow.TEXTLAYER_OVERLAP_MAX, 1.0)
+
+    # ---- 三态 ----
+
+    def test_blocks_textlayer_derived_source(self):
+        """核心用例：选中文字层派生的目录时必须 sys.exit，且给出三条出路。"""
+        self._pages("ocr_text", ["语言一一弗洛伊德", "第二个句子"])
+        self._pages("ocr_layout", ["语言一一弗洛伊德", "第二个句子"])
+        self.assertFalse(self._guard("ocr_layout"), "应当拦下")
+        msg = self._last_exit
+        self.assertIn("独立", msg)
+        self.assertIn("ocr_text", msg)
+        # 三条出路都要能看见，否则人不知道怎么改
+        self.assertIn("--ocr-src", msg)
+        self.assertIn("--ocr-alt", msg)
+        self.assertIn("--force", msg)
+
+    def test_force_allows_with_warning(self):
+        """--force 放行：本项目既有惯例，不挡最后一关。"""
+        self._pages("ocr_text", ["语言一一弗洛伊德"])
+        self._pages("ocr_layout", ["语言一一弗洛伊德"])
+        self.assertTrue(self._guard("ocr_layout", force=True), "--force 应放行")
+
+    def test_explicit_ocr_src_skips_guard(self):
+        """--ocr-src 是用户的明确意图，守卫不许拦。"""
+        self._pages("ocr_text", ["语言一一弗洛伊德"])
+        self._pages("ocr_layout", ["语言一一弗洛伊德"])
+        self.assertTrue(self._guard("ocr_layout", ocr_src="ocr_fix"),
+                        "--ocr-src 指定时不该拦")
+
+    def test_independent_source_passes(self):
+        """独立 OCR 当源：放行，且不打印任何告警。"""
+        self._pages("ocr_text", ["甲", "乙", "丙", "丁"])
+        self._pages("ocr_fix", ["甲", "X", "Y", "丁"])
+        self.assertTrue(self._guard("ocr_fix"))
+
+    def test_no_textlayer_passes_silently(self):
+        """hegel/guixun 的形态：没有文字层，守卫必须静默放行。"""
+        self._pages("ocr_fix", ["甲", "乙"])
+        self.assertTrue(self._guard("ocr_fix"))
+
+    def test_empty_textlayer_passes(self):
+        """sengguan 的形态：ocr_text 是空目录，守卫必须静默放行。"""
+        paths.ocr_dir(self.root, "ocr_text", create=True)
+        self._pages("ocr_fix", ["甲", "乙"])
+        self.assertTrue(self._guard("ocr_fix"))
+
+    # ---- 只读性 ----
+
+    def test_guard_is_read_only(self):
+        """算一遍不许改任何文件（守卫挂在 stage_disagree 的入口上）。"""
+        self._pages("ocr_text", ["语言一一弗洛伊德"])
+        self._pages("ocr_layout", ["语言一一弗洛伊德"])
+        before = {}
+        for dirpath, _dirs, files in os.walk(self.root):
+            for f in files:
+                p = os.path.join(dirpath, f)
+                before[p] = os.path.getmtime(p), os.path.getsize(p)
+        self._guard("ocr_layout")
+        after = {}
+        for dirpath, _dirs, files in os.walk(self.root):
+            for f in files:
+                p = os.path.join(dirpath, f)
+                after[p] = os.path.getmtime(p), os.path.getsize(p)
+        self.assertEqual(before, after, "守卫改动了文件")
 
 if __name__ == "__main__":
     unittest.main()

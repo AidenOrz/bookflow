@@ -64,7 +64,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 
 | 文件 | 职责 | 关键点 |
 |---|---|---|
-| `bookflow.py` | CLI 编排 | 阶段入口（含 `disagree`/`decisions`）、**按阶段**依赖自检、OCR 源新鲜度告警 |
+| `bookflow.py` | CLI 编排 | 阶段入口（含 `disagree`/`decisions`）、**按阶段**依赖自检、OCR 源新鲜度告警、`guard_disagree_source()` 源守卫（按**正文重合率**而非目录名判「这份 OCR 其实来自文字层」，见 §5 第 172 行；`stage_verify` 是**故意**用文字层当 A 侧的，不受此守卫影响） |
 | `run_ocr.py` | 全量 OCR | 多进程；每进程一份引擎实例；GPU 自动用 DirectML |
 | `repair.py` | 补识别 | 按「认出字数 ÷ 应有字数 < 0.62」找可疑行，单行重识别 |
 | `run_layout.py` | 版面分析 | PP-DocLayoutV3，给每行加 `region` 字段，并写 `regions[]`（图/表/脚注区），可选增强 |

@@ -35,6 +35,7 @@ import json
 import shutil
 import argparse
 import subprocess
+import difflib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1257,6 +1258,111 @@ def ocr_dir(a):
     return d
 
 
+# 正文有多少比例与文字层相同时，判定「这个目录的正文其实来自文字层」。
+# 实测（四本书）：文字层派生的 ocr_layout 是 100.0%，独立 OCR 的 ocr_fix
+# 是 53.6% / 62.6%——中间有一大段空白，0.95 取得很安全。
+TEXTLAYER_OVERLAP_MAX = 0.95
+
+
+def _sample_lines(d, max_files=80):
+    """抽若干页取行文本（只读 lines[].t）。目录不可读/为空时返回 []。"""
+    out = []
+    try:
+        names = [f for f in os.listdir(d) if f.endswith(".png.json")]
+    except OSError:
+        return out
+    for f in sorted(names)[:max_files]:
+        try:
+            doc = jsonio.read(os.path.join(d, f))
+        except (ValueError, OSError):
+            continue
+        out.extend((L.get("t") or "") for L in (doc.get("lines") or []))
+    return out
+
+
+def textlayer_overlap(work, name, max_files=80):
+    """目录 name 的正文有多少来自 ocr_text（PDF 文字层）。返回 0..1 或 None。
+
+    None 表示**判不了**（没有文字层目录 / 文字层是空的），调用方据此放行。
+
+    ## 为什么需要它（实测，不是推演）
+
+    ocr_dir() 的优先级 ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr
+    对「出正文」是对的（文字层没有识别错误），但 stage_disagree 需要的是
+    **两个独立 OCR 来源**。lacan 有完好文字层，ocr_dir() 选中 ocr_layout，
+    而 ocr_layout 是文字层加 region 标签派生出来的——正文一模一样。
+    于是 disagree 实际比的是「文字层 vs OCR」，39.1% 的行不同，产出 2826 条，
+    其中 45% 是断行错位噪音。hegel 没有文字层，比的是「OCR vs OCR」，只有 196 条。
+
+    ## 为什么不能只看目录名或 producer 字段
+
+    实测 ocr_layout 的 producer 是 pp_doc_layoutv3、upstream_producer 是
+    rapidocr——**从元数据完全看不出正文来自文字层**（run_layout 从 ocr_text 打
+    标签时没改这两个字段）。唯一可靠的是**正文内容本身**：
+
+        lacan ocr_layout vs ocr_text = 100.0%   <- 派生
+        lacan ocr_fix    vs ocr_text =  53.6%   <- 独立 OCR
+        lacan ocr        vs ocr_text =  53.4%
+        sengguan ocr_text 是空目录  -> 返回 None，守卫不适用
+    """
+    te = paths.ocr_dir(work, TEXTLAYER_DIR)
+    dd = paths.ocr_dir(work, name)
+    if not os.path.isdir(te) or not os.path.isdir(dd):
+        return None
+    et = _sample_lines(te, max_files)
+    o = _sample_lines(dd, max_files)
+    if not et or not o:
+        return None
+    sm = difflib.SequenceMatcher(None, et, o, autojunk=False)
+    same = sum(b.size for b in sm.get_matching_blocks())
+    return float(same) / len(o)
+
+
+def guard_disagree_source(a, src):
+    """disagree 阶段的源守卫：拒绝「正文其实来自文字层」的目录。
+
+    返回 True 表示放行；拦下时本函数自己 sys.exit（不返回）。
+
+    ## 三条放行路径（顺序即优先级）
+
+    1. `--ocr-src` 显式指定：用户的明确意图，不替他改（与 ocr_dir 同一口径）。
+    2. `--force`：本项目既有惯例——人说了"我知道，就是要跑"，工具不挡最后一关。
+    3. 判据返回 None（没有文字层，或文字层是空的）：守卫自动不适用。
+
+    ## 影响面（实测）
+
+    hegel / guixun 没有 ocr_text、sengguan 的 ocr_text 是空目录，
+    三者判据都是 None，守卫静默放行——只有 lacan 这种"有完好文字层"的书会被拦。
+    """
+    if getattr(a, "ocr_src", ""):
+        return True                      # 用户点名了源，不拦
+    name = os.path.basename(os.path.normpath(src))
+    ov = textlayer_overlap(a.work, name)
+    if ov is None or ov < TEXTLAYER_OVERLAP_MAX:
+        return True
+    if getattr(a, "force", False):
+        print("  " + "!" * 68)
+        print("  警告：%s 有 %.0f%% 的正文来自文字层 %s，--force 已放行。"
+              % (name, 100 * ov, TEXTLAYER_DIR))
+        print("        这样得到的分歧里会有大量断行/编码差异，不是识别错误。")
+        print("  " + "!" * 68)
+        return True
+    sys.exit(
+        "disagree 需要两个**独立**的 OCR 来源，但选中的 %s 有 %.0f%% 的正文\n"
+        "来自 PDF 文字层 %s（它不是独立 OCR，是文字层加了 region 标签）。\n"
+        "\n"
+        "文字层与 OCR 之间的差异大部分是**断行和编码**差异，不是识别错误：\n"
+        "实测这本书会产出 2826 条候选，其中 45%% 是断行错位、33%% 是非汉字差异，\n"
+        "真正该人看的汉字错字只占 22%%。\n"
+        "\n"
+        "三条出路：\n"
+        "  1) 用真正的 OCR 当 A 侧：  --ocr-src ocr_fix\n"
+        "  2) 指定第二版 OCR：        --ocr-alt <目录>（当前是 %s）\n"
+        "  3) 确认要硬跑（会产出大量噪音）：--force\n"
+        % (name, 100 * ov, TEXTLAYER_DIR, getattr(a, "ocr_alt", "") or "未指定")
+    )
+
+
 def stage_layout_guarded(a):
     """all 流程里的版面分析：页图对不上就**不要让整轮白跑**。
 
@@ -1448,6 +1554,9 @@ def stage_disagree(a):
     check_dict()
     out = paths.report_dir(a.work, create=True)
     src = ocr_dir(a)
+    # 源守卫：ocr_dir() 可能选中文字层派生的目录（ocr_layout 正文 100% 来自
+    # ocr_text），而 disagree 要的是两个独立 OCR。见 guard_disagree_source()。
+    guard_disagree_source(a, src)
     alt = os.path.join(paths.work_dir(a.work), a.ocr_alt) if a.ocr_alt else ""
     if not alt or not os.path.isdir(alt):
         sys.exit("disagree 需要第二版 OCR 目录：用 --ocr-alt 指定子目录（相对 --work）。\n"
