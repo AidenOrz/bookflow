@@ -37,6 +37,22 @@ sys.path.insert(0, os.path.join(ROOT, "webui"))
 import server as ws          # noqa: E402
 
 
+def _fake_start(sink):
+    """替掉 HUB.start：只记录命令行，**不真起子进程**。
+
+    真起会带来两个副作用：跑完一个 job 之后这个 run 会被标成「已有作业在跑」，
+    同一测试里的第二次请求直接 409；而且 render/md 真的会去调 pdftoppm/模型，
+    测试就变成看环境脸色了。
+    """
+    class _J(object):
+        id = "job-fake"
+        status = "running"
+
+    def start(rid, argv, stages):
+        sink.append(list(argv))
+        return _J()
+    return start
+
 def _mk_run(base, name, lines=2, verdict="?"):
     """造一棵 tiered 工作目录：work/pages + work/ocr_fix + review/decisions.json。"""
     root = os.path.join(base, name)
@@ -257,6 +273,69 @@ class TestDecisionsApi(ServerCase):
         self.assertEqual(d["changed"], 0)
         self.assertEqual(d["skipped"], 1)
 
+
+class TestRerunKeepsParams(ServerCase):
+    """重跑阶段必须沿用任务已确定的参数（P2）。
+
+    实测通道：progress.js 重跑时发空参数（界面上没有参数表单），后端直接用请求
+    参数拼命令，于是退回命令行默认值。任务用 text_layer=off 跑的（纯扫描书，
+    正文来自 OCR），重跑 md 时变成默认 verify，ocr_text 重新参与选源——同一本
+    书的重排结果和上一次不一样，而界面上没有任何提示。
+    """
+
+    def _run_with_params(self, name="run-a", **params):
+        root = _mk_run(self.tmp, name)
+        mf.set_params(root, **params)
+        return root
+
+    def test_rerun_restores_saved_params(self):
+        root = self._run_with_params(text_layer="off", conservative_fix=True,
+                                     dpi=200, model="medium", device="cpu")
+        jobs = []
+        with mock.patch.object(ws.HUB, "start", _fake_start(jobs)):
+            st, d = self.jreq("POST", "/api/runs/run-a/stages/md", {})
+        self.assertEqual(st, 200, d)
+        argv = jobs[0]
+        self.assertIn("--text-layer", argv)
+        self.assertEqual(argv[argv.index("--text-layer") + 1], "off",
+                         "重跑没沿用 text_layer=off，选源会悄悄变成 verify")
+        self.assertIn("--conservative-fix", argv)
+        self.assertEqual(argv[argv.index("--dpi") + 1], "200")
+        self.assertEqual(argv[argv.index("--model") + 1], "medium")
+
+    def test_rerun_restores_source_pdf(self):
+        """render/ocr/textlayer 重跑需要 --pdf；界面上没有地方填它。"""
+        root = self._run_with_params()
+        pdf = os.path.join(root, "src.pdf")
+        with open(pdf, "wb") as f:
+            f.write(b"%PDF-1.4 x")
+        mf.set_input(root, pdf=pdf, title="某书", author="某人")
+        jobs = []
+        with mock.patch.object(ws.HUB, "start", _fake_start(jobs)):
+            st, d = self.jreq("POST", "/api/runs/run-a/stages/render", {})
+        self.assertEqual(st, 200, d)
+        argv = jobs[0]
+        self.assertIn("--pdf", argv, "没有 --pdf，render 点下去就 sys.exit")
+        self.assertEqual(argv[argv.index("--pdf") + 1], pdf)
+        self.assertEqual(argv[argv.index("--title") + 1], "某书")
+
+    def test_explicit_override_still_wins(self):
+        """显式覆盖优先（将来加「重跑时改一个参数」靠这条）。"""
+        root = self._run_with_params(dpi=200, text_layer="off")
+        self.assertEqual(ws.restore_params(root, {"dpi": 150})["dpi"], 150)
+        self.assertEqual(ws.restore_params(root, {"dpi": 150})["text_layer"], "off")
+
+    def test_missing_manifest_does_not_block_rerun(self):
+        """manifest 缺失/损坏时退回显式参数，元数据没有资格挡住重跑。"""
+        root = _mk_run(self.tmp, "no-mf")
+        p = os.path.join(root, "manifest.json")
+        if os.path.exists(p):
+            os.remove(p)
+        self.assertEqual(ws.restore_params(root), {})
+        # 损坏的 manifest 同样不许抛（manifest.read 的全部异常都吞掉）
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("{ 这不是 json")
+        self.assertEqual(ws.restore_params(root), {})
 
 class TestApplyGate(ServerCase):
     def test_apply_requires_confirm(self):

@@ -843,6 +843,52 @@ def resolve_params(preset_id, explicit):
     return out
 
 
+# 重跑阶段能沿用的参数：全部是 bookflow 单阶段真正会读的字段。
+# 与 build_argv 的映射表同源，多一个少一个都会让「重跑 != 上次那次运行」。
+RERUN_PARAM_KEYS = ("dpi", "procs", "device", "model", "toc_depth",
+                    "text_layer", "conservative_fix", "no_layout", "limit_pages")
+
+
+def restore_params(run_root, explicit=None):
+    """重跑一个阶段时的生效参数：**manifest 里记的那次** + 请求里的显式覆盖。
+
+    为什么不能只用请求里的参数：前端 progress.js 发的是空对象（重跑时界面上没有
+    参数表单），于是命令退回成命令行默认值。实测后果是「选源悄悄变了」——
+    任务用 text_layer=off 跑的（纯扫描书，正文来自 OCR），重跑 md 时变成默认的
+    verify，ocr_text 重新参与选源，同一本书的重排结果和上一次不一样，而界面上
+    没有任何提示。
+
+    manifest.params 是 bookflow.main() 每次运行都写的事实源（含预设解析后的值），
+    所以它就是「上次到底怎么跑的」；显式覆盖优先，便于将来加「重跑时改一个参数」。
+    manifest 缺失/损坏时返回显式覆盖（可能为空）——元数据没有资格挡住重跑。
+    """
+    saved = (mf.read(run_root).get("params") or {})
+    out = {}
+    for k in RERUN_PARAM_KEYS:
+        v = saved.get(k)
+        if v is not None and v != "":
+            out[k] = v
+    for k, v in (explicit or {}).items():
+        if v is not None:
+            out[k] = v
+    return out
+
+
+def restore_input(run_root):
+    """重跑时恢复输入身份：源 PDF 与书名/作者/出版社。
+
+    不恢复的后果同样是当场失败：bookflow 的 render/ocr/textlayer 都要求 --pdf，
+    界面重跑这三个阶段时命令里没有 --pdf，点下去立刻 sys.exit("需要 --pdf")，
+    而界面上根本无处填这个路径（PDF 是在「新建任务」里上传的）。
+    """
+    inp = (mf.read(run_root).get("input") or {})
+    pdf, _why = runs._source_pdf(run_root)
+    return {"pdf": pdf or "",
+            "title": inp.get("title") or "",
+            "author": inp.get("author") or "",
+            "publisher": inp.get("publisher") or ""}
+
+
 # ---------------------------------------------------------------------------
 # HTTP 路由
 # ---------------------------------------------------------------------------
@@ -1003,13 +1049,20 @@ class Handler(BaseHTTPRequestHandler):
             if HUB.running_of(rid):
                 return _err(self, "这个 run 已经有作业在跑", 409)
             body = self._json_body()
-            params = body.get("params") or {}
-            pdf = body.get("pdf") or ""
+            # 重跑必须**沿用任务已确定的参数**，不能退回命令行默认值：
+            # 前端这里发的是空对象（重跑时界面上没有参数表单）。
+            # 实测后果：任务用 text_layer=off 跑的（纯扫描书），重跑 md 时变成
+            # 默认 verify，ocr_text 重新参与选源，同一本书重排结果与上次不同。
+            params = restore_params(root, body.get("params"))
+            inp = restore_input(root)
+            pdf = body.get("pdf") or inp["pdf"]
             argv = build_argv(root, [stage], params, pdf=pdf,
-                              title=body.get("title") or "",
-                              author=body.get("author") or "")
+                              title=body.get("title") or inp["title"],
+                              author=body.get("author") or inp["author"],
+                              publisher=body.get("publisher") or inp["publisher"])
             j = HUB.start(rid, argv, [stage])
-            return _json(self, {"job_id": j.id})
+            return _json(self, {"job_id": j.id, "resolved": params,
+                                "argv": argv[2:]})
 
         if rest == ["abort"] and method == "POST":
             return _json(self, {"ok": HUB.abort(rid)})

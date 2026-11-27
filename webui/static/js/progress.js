@@ -477,6 +477,10 @@ export function mount(ctx) {
     const restLabel = isRerun ? "重跑" : "运行";
     if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
     try {
+      // 参数**不在请求里**：界面重跑时没有参数表单，所以由后端按 manifest
+      // 恢复「这次任务当初是怎么跑的」（含 text_layer / dpi / model 与源 PDF）。
+      // 早先这里发空对象、后端直接用请求参数，于是任务用 text_layer=off 跑的
+      // 书重跑 md 会退回命令行默认值 verify，选源悄悄变成文字层（P2）。
       const res = await rerunStage(taskId, stage, {});
       const jid = res && res.job_id ? String(res.job_id) : "";
       if (!jid) {

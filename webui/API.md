@@ -74,10 +74,15 @@ python bookflow.py ui --port 8800 --no-open
 
 ```json
 {"upload_id": "lacan", "path": "input/lacan/source.pdf", "pages": 310,
- "meta": {"title": "拉康式主体", "author": "", "publisher": ""}}
+ "meta": {"title": "拉康式主体", "author": "", "publisher": ""},
+ "replaced": false}
 ```
 
 `pages` 用 `pdfinfo` 读，读不到时为 `null`。`meta` 从 PDF 元信息尽力猜，全空也要返回。
+
+`replaced`：这个 `upload_id` 之前已经有**内容不同**的 PDF（同名重传）。
+前端必须把这件事说出来——run 目录里留着的是上一本书的页图/文字层/OCR，
+真跑起来会被 `bookflow.guard_pdf_identity()` 拦下（见 README「换书」一节）。
 
 ### POST /api/runs
 起一个新 run 并开始跑流水线。
@@ -96,7 +101,20 @@ python bookflow.py ui --port 8800 --no-open
   前端必须在「审批」步骤把这整份原样展示给人看。
 
 ### POST /api/runs/{id}/stages/{stage}
-只跑某个阶段（重跑用）。请求体同 params 片段，可空。返回 `{"job_id": "job-7"}`。
+只跑某个阶段（重跑用）。请求体 `{"params": {...}, "pdf": "...", "title": "..."}`，**可空**。
+
+```json
+{"job_id": "job-7", "resolved": {"text_layer": "off", "dpi": 300},
+ "argv": ["bookflow.py", "md", "--work", "...", "--text-layer", "off", "--dpi", "300"]}
+```
+
+- **参数一律从 manifest 恢复，请求体只是覆盖**。重跑界面上没有参数表单，前端发的就是
+  空对象；如果后端直接用请求参数，命令会退回命令行默认值，同一本书的重排结果和上一次
+  不一样（实测：任务用 `text_layer=off` 跑的书，重跑 `md` 变成默认 `verify`，OCR 源从
+  OCR 结果悄悄换成文字层）。恢复的字段见 `server.RERUN_PARAM_KEYS`。
+- 源 PDF 与书名/作者/出版社同样从 manifest + `input/<id>/source.pdf` 恢复：
+  `render/ocr/textlayer` 没有 `--pdf` 会当场 `sys.exit`，而界面上无处填它。
+- 返回里的 `resolved` / `argv` 就是**这次真正要跑的东西**，前端可原样展示。
 
 ### POST /api/runs/{id}/abort
 安全中断当前 job（后端调 `kill_tree`，清理整棵子进程树）。返回 `{"ok": true}`。
