@@ -108,8 +108,9 @@ def source_identity(files, names):
         prods[key.strip()] = prods.get(key.strip(), 0) + 1
         e = doc.get("engine") or {}
         if e:
-            ek = jsonio.dumps({k: e.get(k) for k in ("name", "version", "lang", "psm")
-                               if e.get(k) is not None}, sort_keys=True)
+            ek = __import__("json").dumps(
+                {k: e.get(k) for k in ("name", "version", "lang", "psm")
+                 if e.get(k) is not None}, sort_keys=True)
             engines[ek] = engines.get(ek, 0) + 1
     return {"producers": prods, "engines": engines, "sampled": len(names[:8])}
 
@@ -226,14 +227,44 @@ def main():
     # ② 中途崩就留下半个 JSON，下游 audit/decisions 读到的是截断文件。
     jsonio.write(a.out, doc, indent=1)
 
+    # 分桶：**实质文字候选**进人工队列，其余只作诊断。
+    # 判据不在本文件里重写——复用 tools/split_disagree.classify()（纯函数，有测试）。
+    # 为什么必须分开：align 是断行错位（不存在「哪个字对」），symbol 是词表结构上
+    # 判不出的一类（拉丁/数字/符号），两者都不是「这个人该逐条看」的东西；
+    # 混在同一个计数里会让人花时间处理排版差异，还会让两本书的数字没法比。
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools"))
+        import split_disagree as _sd
+        buckets, _same = _sd.split(cands)
+    except Exception as e:          # noqa: BLE001 —— 分桶失败不该让主流程归零
+        buckets = None
+        print("  注意：分桶失败（%s），全部候选混在一份里" % e)
+
     lines = ["两版 OCR 分歧 %d 处（A=%s，B=%s）" % (n, a.a, a.b),
              "A 侧引擎：%s" % describe_identity(eng_a),
-             "B 侧引擎：%s" % describe_identity(eng_b), ""]
+             "B 侧引擎：%s" % describe_identity(eng_b)]
+    if buckets is not None:
+        lines.append("分桶：实质文字 %d ｜ 符号/数字 %d ｜ 断行对齐 %d"
+                     % (len(buckets["han"]), len(buckets["symbol"]),
+                        len(buckets["align"])))
+    lines.append("")
     for c in cands[:400]:
         lines.append("  [%s] %-12s %s\n        A: %s\n        B: %s" %
                      (c["verdict"], c["page"], c["why"], c["A"][:60], c["B"][:60]))
     jsonio.write_text(a.txt, "\n".join(lines))
     print("明细 -> %s" % a.out)
+
+    if buckets is not None:
+        # 三份分桶文件用主文件名派生：报告目录里能与主文件一眼对上，
+        # 也不会覆盖旧队列（旧的是 disagree.json / disagree.han.json …同名同格式，
+        # 所以主文件名里带引擎后缀，例如 disagree.ocr-tess.json）。
+        base = os.path.splitext(a.out)[0]
+        for kind in ("han", "symbol", "align"):
+            p = "%s.%s.json" % (base, kind)
+            jsonio.write(p, {"version": 1, "source": doc["source"],
+                             "kind": kind, "candidates": buckets[kind]}, indent=1)
+        print("  %s.%s.json / .symbol.json / .align.json" % (base, "han"))
+        print("  只有 .han.json 该进人工队列；其余两类是诊断信息")
 
     if a.apply:
         os.makedirs(a.apply, exist_ok=True)

@@ -1770,14 +1770,20 @@ def invalidate_for_new_pdf(work):
 def guard_pdf_identity(a):
     """换了 PDF 内容就不许复用旧产物。返回 True 表示可以继续。
 
-    三种情形：
+    四种情形：
       * 记不到旧指纹（首次跑 / 老 run 没有 sha256）-> 放行，本次记下新指纹；
       * 指纹相同 -> 放行，什么都没发生；
-      * 指纹不同 -> **默认 sys.exit**，把三条出路写清楚；`--force` 才作废派生产物。
+      * 指纹不同 + `--new-run` -> **明确当作新的一本书**：作废全部派生产物再跑；
+      * 指纹不同 -> **默认 sys.exit**，把三条出路写清楚；`--force` 也作废派生产物。
 
     为什么默认是拦而不是自动作废：自动删掉 pages/ 是几百 MB、十几分钟的渲染，
     而「同名不同版」既可能是真的换了书，也可能是要重跑同一本（只是 PDF 被重导出过一遍，
     内容其实等价）。这两种意图从代码里分不出来，交给用户点一下头比猜要好。
+
+    `--new-run` 与 `--force` 的区别只在**语义**上（行为都是作废重跑）：
+    `--force` 是「我知道这些产物旧了，重做一遍」，`--new-run` 是「PDF 换成了另一本，
+    上一本的结论全部不适用」。后者会在作废时把「这是一次换书」写进 manifest，
+    让后来的人能看出「这个 run 目录里曾经住过另一本书」。
     """
     pdf = getattr(a, "pdf", "") or ""
     if not pdf or not os.path.isfile(pdf):
@@ -1797,12 +1803,24 @@ def guard_pdf_identity(a):
         print("  提示：PDF 内容与 manifest 记录的不同（%s -> %s），但还没有派生产物，继续"
               % (old_sha[:12], new_sha[:12]))
         return True
-    if getattr(a, "force", False):
+    new_run = bool(getattr(a, "new_run", False))
+    if getattr(a, "force", False) or new_run:
+        why = "--new-run（当作新的一本书）" if new_run else "--force"
         print("  " + "!" * 68)
-        print("  PDF 内容已更换（%s -> %s），按 --force 作废旧派生产物"
-              % (old_sha[:12], new_sha[:12]))
+        print("  PDF 内容已更换（%s -> %s），按 %s 作废旧派生产物"
+              % (old_sha[:12], new_sha[:12], why))
         for line in invalidate_for_new_pdf(a.work):
             print("    作废 %s" % line)
+        if new_run:
+            # 换书是一次**输入身份变更**事件，必须在 manifest 里留痕：
+            # 否则半年后看这个目录，只能看到一堆 createdAt 很新的产物，
+            # 完全想不到它曾经住过另一本书。
+            doc = manifest.read(a.work)
+            hist = list(doc.get("input_history") or [])
+            hist.append({"sha256": old_sha, "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                         "reason": "new-run"})
+            doc["input_history"] = hist
+            manifest.write(a.work, doc)
         print("  " + "!" * 68)
         return True
     sys.exit(
@@ -1833,7 +1851,7 @@ def build_args(**kw):
     defaults = {
         "work": "", "pdf": "", "title": "", "author": "", "publisher": "",
         "cover": "", "dpi": 300, "procs": 5, "device": "auto", "model": "small",
-        "toc_depth": 3, "ocr_src": "", "force": False, "keep": "",
+        "toc_depth": 3, "ocr_src": "", "force": False, "new_run": False, "keep": "",
         "no_layout": False, "text_layer": "verify", "pages": "",
         "ocr_alt": "", "from_": "disagree", "out": "", "merge": False,
         "do_import": "", "only": "eyes", "conservative_fix": False,
@@ -1868,6 +1886,10 @@ def main():
                          "（ocr_text 是文字层；--text-layer off 时它不参与选源）")
     ap.add_argument("--force", action="store_true",
                     help="重跑已完成的阶段（含 OCR：会重新识别已存在的页）")
+    ap.add_argument("--new-run", dest="new_run", action="store_true",
+                    help="把当前 --pdf 当作**新的一本书**：内容与 manifest 记录不同时"
+                         "直接作废旧页图/OCR/报告（裁决表备份不删），并在 manifest 里留痕。"
+                         "不指定时遇到指纹变化会停下并让你选（--force / 换书 ID / 确认同一本）")
     ap.add_argument("--keep", default="",
                     help="prune 阶段保留的中间目录，逗号分隔，如 pages,ocr_merged")
     ap.add_argument("--no-layout", action="store_true",

@@ -862,6 +862,10 @@ def build_argv(run_root, stages, params, pdf="", title="", author="", publisher=
         base += ["--no-layout"]
     if params.get("force"):
         base += ["--force"]
+    if params.get("new_run"):
+        # 「这是一本新书」与「重跑一遍」是两种意图，命令里必须分得出来：
+        # 前者会在 manifest 里留下换书痕迹，后者不会。
+        base += ["--new-run"]
     return base
 
 
@@ -881,6 +885,9 @@ def resolve_params(preset_id, explicit):
 # 与 build_argv 的映射表同源，多一个少一个都会让「重跑 != 上次那次运行」。
 RERUN_PARAM_KEYS = ("dpi", "procs", "device", "model", "toc_depth",
                     "text_layer", "conservative_fix", "no_layout", "limit_pages")
+# 注意 force / new_run **不在**恢复列表里：它们是「这一次的意图」，
+# 不是「上次怎么跑的」。从 manifest 恢复一个 --force 出来会把「重跑一遍」
+# 变成默认行为，那是最容易被忘记的一次性开关。
 
 
 def restore_params(run_root, explicit=None):

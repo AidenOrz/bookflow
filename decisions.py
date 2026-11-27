@@ -160,6 +160,7 @@ def _doc(entries, queue_from="disagree", match=None, source=None):
     m = dict(DEFAULT_MATCH)
     if match:
         m.update(match)
+    ents = [_norm_entry(e) for e in entries]
     return {
         "version": SCHEMA_VERSION,
         "source": src,
@@ -168,8 +169,28 @@ def _doc(entries, queue_from="disagree", match=None, source=None):
         # 前端提交裁决时带着自己看到的那个值，不一致就整批拒绝——没有它，
         # 「人打开页面后 AI 提交了一批结果、人再提交旧页面里的结果」会静默覆盖。
         "revision": 0,
-        "decisions": [_norm_entry(e) for e in entries],
+        "decisions": _dedupe_keys(ents),
     }
+
+
+def _dedupe_keys(entries):
+    """同页同一行有多条候选时给后几条补 `#n`，保证 key 唯一。
+
+    为什么会有两条同 key：表格页一行里并列多列，两列的行框 y0 相同
+    （实测 lacan p-060「情况 A / 情况 B」、p-262「2 / 3」）。key 是 page@y0，
+    于是撞车——而 validate() 会拒绝整份文件，连带把几千条**没问题的**裁决一起挡住。
+
+    加 tag 而不是合并：这两条是不同的字（各自有独立的 A/B），合并等于丢掉一半证据。
+    tag 只参与 key，不参与回填（apply 按 page+y0 找行），所以不影响落盘行为。
+    """
+    seen = {}
+    for e in entries:
+        k = e.get("key") or ""
+        n = seen.get(k, 0) + 1
+        seen[k] = n
+        if n > 1:
+            e["key"] = "%s#%d" % (k, n)
+    return entries
 
 
 # ---------------------------------------------------------------------------
