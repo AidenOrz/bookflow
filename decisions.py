@@ -28,6 +28,7 @@ page 带 .png 后缀）。旧版 apply_decisions.py 把 20 条裁决硬编码在
 本模块是**纯函数 + 读写**，不做任何裁决、不碰 OCR 目录里的文本，只做格式归一。
 bookflow.py 的 decisions 阶段直接 import 它。
 """
+import difflib
 import glob
 import os
 import re
@@ -47,6 +48,13 @@ DEFAULT_SOURCE = {"a": "ocr_fix", "b": "ocr_alt", "queue_from": "disagree"}
 # y_tol：disagree 记下的 y0 来自 A 侧目录（默认 ocr_fix），回填的目录（默认 ocr_merged）
 # 里同一行的 y0 可能有亚像素级尾差，1.0 足够宽又不会跨到相邻行（正文字号的行距 ~80）。
 DEFAULT_MATCH = {"y_tol": 1.0, "require_single_segment": False}
+
+# 同页同词多处候选的去歧义阈值（见 _pick_instance）。
+# 实测：ctx 与真实那一处的相似度通常在 0.9 以上，与相邻实例的差距也很大；
+# 0.55 是「这一段上下文确实对得上」的下限，0.15 是「必须明显领先第二名」。
+# 两个都偏保守——宁可降级成 ? 让人翻原书，也不许整行覆盖改错位置。
+INSTANCE_MIN_SCORE = 0.55
+INSTANCE_MARGIN = 0.15
 
 
 # ---------------------------------------------------------------------------
@@ -214,13 +222,110 @@ def page_path(ocr_dir, page):
 _page_path = page_path
 
 
+def _page_lines(ocr_dir, page):
+    """某一页的全部行（按阅读顺序），连同页文件路径。
+
+    同页去歧义（_pick_instance）需要**整页**的行与偏移，只拿「含错词的行」
+    无法算出实例在页内的位置，所以这里与 _lines_with 分开。
+    """
+    path = page_path(ocr_dir, page)
+    if not path:
+        return path, []
+    return path, (pagedoc.read(path).get("lines") or [])
+
+
 def _lines_with(ocr_dir, page, wrong):
     """在某一页里找所有含 wrong 的行。返回 (页文件路径, [行])。"""
-    path = page_path(ocr_dir, page)
-    if not path or not wrong:
-        return path, []
-    doc = pagedoc.read(path)
-    return path, [L for L in (doc.get("lines") or []) if wrong in (L.get("t") or "")]
+    path, lines = _page_lines(ocr_dir, page)
+    return path, [L for L in lines if wrong in (L.get("t") or "")]
+
+
+def _page_text(lines):
+    """把一页的行按阅读顺序拼成整页文本，并给出每行的起始偏移。
+
+    行间用换行符连接：行内偏移与整页偏移的换算就是一次加法，而 audit 的
+    `ctx` 本来就把换行换成了空格，比对时两边同样归一化即可。
+    """
+    starts, parts, pos = [], [], 0
+    for L in lines or []:
+        starts.append(pos)
+        t = L.get("t") or ""
+        parts.append(t)
+        pos += len(t) + 1
+    return "\n".join(parts), starts
+
+
+def _occurrences(lines, wrong):
+    """按阅读顺序列出 wrong 在页内的每一处：(行下标, 行内偏移)。"""
+    out = []
+    for li, L in enumerate(lines or []):
+        t = L.get("t") or ""
+        i = t.find(wrong)
+        while i >= 0:
+            out.append((li, i))
+            i = t.find(wrong, i + len(wrong))    # 不重叠，与 audit 的滑窗口径一致
+    return out
+
+
+def _instance_ordinal(lines, wrong, li, off):
+    """这一处实例在本页里排第几（1 基）。给 note 说明用。"""
+    occ = _occurrences(lines, wrong)
+    try:
+        return occ.index((li, off)) + 1
+    except ValueError:
+        return 1
+
+
+def _pick_instance(lines, wrong, ctx):
+    """同一页出现多处同一个错词时，挑出**候选真正来自的那一处**。
+
+    为什么要这一步：旧代码取 `hits[0]`（该页第一个含 wrong 的行）再对该行
+    `replace(wrong, right, 1)`（行内第一次出现），于是同页重复出现同一词对时，
+    后一条候选会被定位到**前一个实例**上。实测 lacan p-204 就有两处
+    「分辩→分辨」、两处「归人→归入」：裁决表里生成一条 B，显式回填时改掉的是
+    前一处本该保留的正文，真正错的那一处反而没改（整行覆盖，改错一处就毁一行）。
+
+    判据用 audit 自带 `ctx`（命中点前后各取二十来字）：把每处实例的本地窗口
+    取出来与 ctx 比相似度，最高分**明显领先**才采信。不能改用「第几处」的计数
+    口径——audit 会按词频/边界把某些位置整体否决，某页第二处有候选不代表
+    第一处也有，序号会整体错位。
+
+    返回 (行下标, 行内偏移, 失败原因)。成功时原因为空串；定不下来时前两项为
+    None 且原因写清为什么——调用方据此降级成 verdict="?"，**绝不猜一个位置**：
+    整行覆盖猜错就是改坏正文。
+    """
+    occ = _occurrences(lines, wrong)
+    if not occ:
+        return None, None, ""
+    if len(occ) == 1:
+        return occ[0][0], occ[0][1], ""      # 全页只此一处，本来就没有歧义
+    if not ctx:
+        return None, None, ("本页有 %d 处「%s」，候选没带上下文（老数据），"
+                            "无法确定是哪一处" % (len(occ), wrong))
+    # 对齐方式很关键：ctx 的构造是「命中点前 20 字 + 错词 + 后 18 字」（audit.py），
+    # 所以**命中点固定在 ctx 的第 20 个字符**，不是 ctx.find(wrong)——ctx 里完全
+    # 可能出现第二个同词，用 find 会锁到前一个上，正是本条要修的那个错。
+    # 只有在文本开头那几处（前面不足 20 字）才退回 find。
+    text, starts = _page_text(lines)
+    n = len(wrong)
+    cw = 20 if ctx[20:20 + n] == wrong else ctx.find(wrong)
+    if cw < 0:
+        cw = 0
+    ctxn = ctx.replace("\n", " ")
+    scored = []
+    for li, off in occ:
+        g = starts[li] + off
+        a = g - cw
+        win = text[max(0, a):a + len(ctxn)].replace("\n", " ")
+        scored.append((difflib.SequenceMatcher(None, ctxn, win,
+                       autojunk=False).ratio(), li, off))
+    scored.sort(key=lambda x: -x[0])
+    best, second = scored[0], scored[1]
+    if best[0] < INSTANCE_MIN_SCORE or (best[0] - second[0]) < INSTANCE_MARGIN:
+        return None, None, ("本页有 %d 处「%s」，上下文区分不出来（最高相似度 %.2f、"
+                            "次高 %.2f），为避免改错位置交人工"
+                            % (len(occ), wrong, best[0], second[0]))
+    return best[1], best[2], ""
 
 
 def find_cross_line(ocr_dir, page, wrong, right):
@@ -334,7 +439,8 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
         # page 可选：老版 audit 没有 page_map 时只有 pos，靠二分换算成页码
         if page is None and pos is not None and page_map and _audit is not None:
             page = _audit.page_of(page_map, int(pos))
-        path, hits = _lines_with(ocr_dir, page, wrong) if page is not None else (None, [])
+        path, plain = _page_lines(ocr_dir, page) if page is not None else (None, [])
+        hits = [L for L in plain if wrong in (L.get("t") or "")]
 
         if not hits:
             # 先试"词被行长切断"：这是 audit 定位不到的最常见原因（实测 20 条里 2 条）。
@@ -382,7 +488,22 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
                 tag=pos if pos is not None else i))
             continue
 
-        L = hits[0]
+        # 同页可能有多处同一个错词。旧代码取 hits[0]（本页第一个含 wrong 的行）
+        # 再对该行 replace(..., 1)（行内第一次出现），于是同页重复出现的词对里，
+        # 后一条候选会被定位到**前一个实例**上：整行覆盖回填时改掉的是本该保留的
+        # 那一处，真正错的那一处反而没改（实测 lacan p-204：两处「分辩→分辨」、
+        # 两处「归人→归入」）。这里用候选自带的 ctx 去认**是哪一处**，认不出来就
+        # 落成 verdict=? 交人工——猜错位置比不给建议糟得多。
+        li, off, why = _pick_instance(plain, wrong, h.get("ctx"))
+        if li is None:
+            out.append(make_decision(
+                page_name(page), None, A="", B="", verdict="?", replacement=None,
+                level="L3",
+                note="未定位到具体实例：%s；建议人工翻原书核对「%s」→「%s」"
+                     % (why or "本页有多处同词，上下文对不上", wrong, right),
+                tag=pos if pos is not None else i))
+            continue
+        L = plain[li]
         t = L.get("t") or ""
         page = page_name(page)
         k = key_of(page, L.get("y0"))
@@ -392,18 +513,23 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
             # 反过来也可能（同一行既有行内错词又有行尾跨行错词）。
             g = grouped[k] = {"page": page, "y0": L.get("y0"), "A": t, "B": t,
                               "pairs": [], "freq": [], "cross": []}
-        if wrong in g["B"]:            # 同一处被重复命中，只叠一次替换
-            g["B"] = g["B"].replace(wrong, right, 1)
-            g["pairs"].append("%s→%s" % (wrong, right))
-            g["freq"].append(h.get("freq"))
-        if len(hits) > 1:
-            g.setdefault("multi", len(hits))
+        # 只替换**这一处**实例：行内偏移 off 之前的部分原样保留，避免把同一行里
+        # 前面那个正确的同形词也一起改掉（replace(..., 1) 永远只动第一处）。
+        g["B"] = g["B"][:off] + right + g["B"][off + len(wrong):]
+        g["pairs"].append("%s→%s" % (wrong, right))
+        g["freq"].append(h.get("freq"))
+        occ = _occurrences(plain, wrong)
+        if len(occ) > 1:
+            g.setdefault("multi", len(occ))
+            g.setdefault("where", []).append(_instance_ordinal(plain, wrong, li, off))
+
 
     for k, g in grouped.items():
         pairs = "、".join(g["pairs"])
         note = "audit 词表建议 %s；需看图确认" % pairs if pairs else "需看图确认"
         if g.get("multi"):
-            note += "；本页有 %d 行含该词，取首行" % g["multi"]
+            note += "；本页有 %d 处该词，按上下文定位到第 %s 处" % (
+                g["multi"], "、".join(str(x) for x in (g.get("where") or [1])))
         cross = g.get("cross") or []
         if not cross:
             out.append(make_decision(

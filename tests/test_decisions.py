@@ -326,6 +326,97 @@ class TestSameLineInlineAndCrossLine(unittest.TestCase):
         self.assertEqual(dec.validate(doc), [])
 
 
+class TestSamePageSameWord(unittest.TestCase):
+    """P2：同页出现多处同一个错词时，候选必须定位到**它自己那一处**。
+
+    实测形态（lacan p-204）：一页里两处「分辩→分辨」、两处「归人→归入」。
+    旧实现取该页第一个含错词的行、再在该行替换第一次出现的词，于是第二条候选
+    被定位到前一个实例：裁决是 B（整行覆盖），显式回填时改掉的是本该保留的那
+    一处，真正错的那一处反而没改——静默改坏正文。
+    """
+
+    def _mk(self, lines):
+        d = tempfile.mkdtemp(prefix="sp-")
+        self.addCleanup(shutil.rmtree, d, True)
+        ocr = os.path.join(d, "ocr")
+        os.makedirs(ocr)
+        jsonio.write(os.path.join(ocr, "p-001.png.json"),
+                     {"name": "p-001.png", "w": 2000, "h": 3000,
+                      "lines": [{"x0": 100, "y0": float(y), "x1": 1800,
+                                 "y1": float(y) + 60, "t": t, "s": 0.99}
+                                for y, t in lines]})
+        return ocr
+
+    LINES = [(1012.4, "下的性别。（译按：这些词汇里面很好分辩，但要翻译成中文则"),
+             (1155.7, "据语境来分辩所指，故译文并没有在每一处都严格标记出")]
+
+    HITS = [{"wrong": "分辩", "right": "分辨", "pos": 100, "freq": 712, "page": 1,
+             "ctx": "性别。（译按：这些词汇里面很好分辩，但要翻译成中文则 难免会给"},
+            {"wrong": "分辩", "right": "分辨", "pos": 400, "freq": 712, "page": 1,
+             "ctx": "义。但中文的一个特色也正是依 据语境来分辩所指，故译文并没有"}]
+
+    def test_each_hit_targets_its_own_line(self):
+        """两条候选各自落在**不同**的行上，且都改对了位置。"""
+        doc = dec.from_audit(self.HITS, None, self._mk(self.LINES))
+        keys = [e["key"] for e in doc["decisions"]]
+        self.assertEqual(keys, ["p-001.png@1012.4", "p-001.png@1155.7"],
+                         "两条候选被合并到同一行，说明定位退化成了取首行")
+        self.assertEqual(doc["decisions"][0]["B"],
+                         "下的性别。（译按：这些词汇里面很好分辨，但要翻译成中文则")
+        self.assertEqual(doc["decisions"][1]["B"],
+                         "据语境来分辨所指，故译文并没有在每一处都严格标记出")
+        self.assertEqual(dec.validate(doc), [])
+
+    def test_same_line_second_occurrence(self):
+        """同一行里有**两处**同一个词时，只改候选指的那一处。
+
+        行首留够 20 字，让 audit 的 ctx 窗口（命中点前 20 字 + 后 18 字）真的
+        能把两处区分开——否则窗口会覆盖整行、两处看起来一模一样，那就该降级。
+        """
+        line = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉" + "先看分辩甲，再看分辩乙"
+        i2 = line.index("分辩", line.index("分辩") + 2)      # 第二处的偏移
+        hit = {"wrong": "分辩", "right": "分辨", "pos": 40, "freq": 712, "page": 1,
+               "ctx": line[max(0, i2 - 20):i2 + 2 + 18]}
+        doc = dec.from_audit([hit], None, self._mk([(100.0, line)]))
+        e = doc["decisions"][0]
+        self.assertEqual(e["verdict"], "B")
+        self.assertEqual(e["A"], line)
+        # ctx 与第二处一致，应改后一个「分辩」，前一个保持原样
+        self.assertEqual(e["B"], line.replace("分辩", "分辨", 1)
+                                          .replace("分辩", "分辨", 1)
+                                          if False else
+                         line[:i2] + "分辨" + line[i2 + 2:])
+
+    def test_ambiguous_context_falls_back_to_question(self):
+        """上下文区分不出来时降级成 ?，**绝不猜一个位置**。"""
+        lines = [(100.0, "分辩甲"), (200.0, "分辩乙")]
+        hits = [{"wrong": "分辩", "right": "分辨", "pos": 5, "freq": 712, "page": 1,
+                 "ctx": "完全对不上的另一段上下文"}]
+        doc = dec.from_audit(hits, None, self._mk(lines))
+        e = doc["decisions"][0]
+        self.assertEqual(e["verdict"], "?", "猜不出位置时必须交人工，不能给 B")
+        self.assertIn("未定位到具体实例", e["note"])
+        self.assertEqual(dec.validate(doc), [])
+
+    def test_legacy_hit_without_ctx_still_works_when_unique(self):
+        """没有 ctx 的老数据：全页只此一处时仍能定位（不因缺字段而退化）。"""
+        lines = [(100.0, "他引人了新方法。"), (200.0, "别的一行。")]
+        hit = {"wrong": "引人", "right": "引入", "pos": 3, "freq": 1, "page": 1}
+        doc = dec.from_audit([hit], None, self._mk(lines))
+        self.assertEqual(doc["decisions"][0]["verdict"], "B")
+        self.assertEqual(doc["decisions"][0]["B"], "他引入了新方法。")
+
+    def test_duplicate_hits_on_same_instance_merge(self):
+        """同一处被 2/3-gram 重复命中：仍只叠一次替换，key 唯一。"""
+        lines = [(100.0, "很好分辩的地方")]
+        hits = [{"wrong": "分辩", "right": "分辨", "pos": 3, "freq": 712, "page": 1,
+                 "ctx": "很好分辩的地方"},
+                {"wrong": "好分", "right": "好扮", "pos": 2, "freq": 1, "page": 1,
+                 "ctx": "很好分辩的地方"}]
+        doc = dec.from_audit(hits, None, self._mk(lines))
+        self.assertEqual(len(doc["decisions"]), 1)
+        self.assertEqual(dec.validate(doc), [])
+
 class TestMergeAndIO(unittest.TestCase):
     def test_merge_semantics(self):
         """按 key 合并，后者覆盖前者（重新裁决时以新为准），且保序。"""
