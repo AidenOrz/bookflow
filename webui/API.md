@@ -115,6 +115,9 @@ python bookflow.py ui --port 8800 --no-open
 - 源 PDF 与书名/作者/出版社同样从 manifest + `input/<id>/source.pdf` 恢复：
   `render/ocr/textlayer` 没有 `--pdf` 会当场 `sys.exit`，而界面上无处填它。
 - 返回里的 `resolved` / `argv` 就是**这次真正要跑的东西**，前端可原样展示。
+- 每次起作业都会把这条命令追加进 `<run>/work/commands.jsonl`（WebUI 与 CLI 同格式）。
+  `manifest.params` 记的是归一后的字段集合，看不出这次带的是 `--force` 还是 `--new-run`，
+  排查「为什么这次和上次不一样」时看这一行。
 
 ### POST /api/runs/{id}/abort
 安全中断当前 job（后端调 `kill_tree`，清理整棵子进程树）。返回 `{"ok": true}`。
@@ -152,9 +155,13 @@ data: {"job_id":"job-1","status":"done","rc":0}
 
 ```json
 {
-  "total": 2825, "pending": 2380,
-  "stats": {"A": 214, "B": 231, "C": 0, "?": 2380},
-  "unlocated": [ {"key":"p-088.png@?#7","page":"p-088.png","suggestion":"自白→自日","why":"p-088.png 里没有含「自白」的行"} ],
+  "total": 1515, "pending": 716, "revision": 2,
+  "stats": {"A": 505, "B": 294, "C": 0, "?": 716},
+  "source": {"a": "ocr_fix", "b": "ocr_tess",
+             "a_engine": {"producers": {"rapidocr-repair 3.10.0": 8}},
+             "b_engine": {"producers": {"tesseract 5.4.0": 8}}},
+  "unlocated": [ {"key":"p-088.png@?#7","page":"p-088.png","suggestion":"自白→自日",
+                  "why":"…","need_line_confirm": true} ],
   "groups": [
     {"group": "已→己", "count": 60, "verdict": "", "note": "",
      "items": [
@@ -163,8 +170,10 @@ data: {"job_id":"job-1","status":"done","rc":0}
         "verdict":"","replacement":null,"status":"pending",
         "note":"audit 词表建议 已→己；需看图确认",
         "diff":[{"op":"replace","a":"已","b":"己"}],
-        "crop_url":"/api/runs/run-lacan/crop?page=p-021.png&y0=1436.3,1436.3",
-        "page_url":"/api/runs/run-lacan/page?page=p-021.png&hz=1.0"}
+        "occ":{"line":9,"col":22,"ordinal":1,"total":2},
+        "need_line_confirm": false,
+        "crop_url":"/api/runs/run-lacan/crop?page=p-021.png&y0=1436.3",
+        "page_url":"/api/runs/run-lacan/page?page=p-021.png"}
      ]}
   ]
 }
@@ -172,17 +181,32 @@ data: {"job_id":"job-1","status":"done","rc":0}
 
 - `groups` 按条数降序，`unlocated` 永远单独给、永远排在最前（`groups` 里不含它们）。
 - `diff[].op` ∈ `equal|replace|insert|delete`。
+- **`revision` 是并发基线**：前端提交时必须原样带回（见 POST）。
+- `source` 是这份队列**是哪两个引擎**对出来的（由 `disagree.py` 落盘）：`a_engine`/`b_engine` 里
+  是 `{producer 描述: 命中页数}` 与 `{engine 参数字典: 次数}`。界面上要显示「A 侧 X ｜ B 侧 Y」——
+  人判之前必须先知道这两个候选是谁读出来的。
+- `occ` 表示「这一条是同一行里的第几处」（`total > 1` 时界面显示「本行第 N 处 / 共 M 处」）。
+- **`need_line_confirm: true` 的条目必须禁用一键 A/B**：机器认不出是哪一处，只允许整行输入。
+  只禁按钮不够，键盘快捷键也要在同一处拦住。
 
 ### POST /api/runs/{id}/decisions
 提交裁决。**这是审批动作**，只允许在用户确认后调用。
 
 ```json
-{"updates": [{"key":"p-021.png@1436.3","verdict":"B"},
+{"base_revision": 2,
+ "updates": [{"key":"p-021.png@1436.3","verdict":"B"},
              {"key":"p-031.png@994.0","verdict":"C","replacement":"整行原文改好后的完整一行"}]}
 ```
 
-返回 `{"changed": 4, "skipped": 21, "errors": []}`。
-校验失败（key 不存在、C 缺 replacement、B/C 缺 y0）→ 400，`errors` 里逐条说明，**一个字节都不写**。
+返回 `{"changed": 4, "skipped": 21, "errors": [], "revision": 3}`。
+
+- **`base_revision` 必填**：必须是拉取清单时拿到的那个 `revision`。缺了直接 400——
+  把「没带」当成「不设防」是唯一能绕过并发保护的姿势，而绕过它的人恰恰不知道有这层保护。
+- 与磁盘不一致 → **409** 且一个字节都不写（`detail` 里带 `revision 2 -> 5`）。
+  这是用来挡「人打开页面后 AI 提交了一批结果、人再提交旧页面里的结果」的：
+  整批拒绝而不是逐条合并——两边都改过同一条时该由人决定谁对，不该由代码替人挑一边。
+- 前端收到 409 **不许清空本地未提交的判定**（人刚敲的几十条不能因为一次冲突就消失），只提示刷新后重提。
+- 校验失败（key 不存在、C 缺 replacement、B/C 缺 y0）→ 400，`errors` 里逐条说明，**一个字节都不写**。
 
 ### GET /api/runs/{id}/crop?page=p-021.png&y0=1436.3&height=70
 按行 y 坐标从 `pages/p-021.png` 裁一条高分辨率切片（上下各留 8px 视觉留白）。

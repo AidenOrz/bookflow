@@ -44,6 +44,7 @@ $py = "python"
 | render | `bookflow.py render` | PDF → 300dpi 灰度 PNG（`pdftoppm`） |
 | **textlayer** | `bookflow.py textlayer` | **PDF 自带文字层 → 页级 JSON**（`pdftotext -bbox`，927 页 7.9 秒） |
 | ocr | `bookflow.py ocr` | RapidOCR PP-OCRv6 small，行级坐标+文本+置信度 |
+| **ocr2** | `run_ocr2.py --src ... --dst ...` | **第二 OCR：tesseract 5.4（LSTM）**，与 rapidocr 是两个不同实现。给 `disagree` 当独立第二侧用 |
 | repair | `bookflow.py repair` | 整页识别退化行（整行丢字）逐行重识别 |
 | layout | `bookflow.py layout` | **可选增强**：PP-DocLayoutV3 标出脚注/页眉/页码区域 |
 | md | `bookflow.py md` | 版面清理 → 同行合并 → 目录解析 → 顺序匹配 → 合段 → 形近字修正 |
@@ -51,16 +52,19 @@ $py = "python"
 | epub | `bookflow.py epub` | EPUB3 + 三级目录 + **弹窗脚注** + 自校验 + 封面（`epub3.py`） |
 | prune | `bookflow.py prune` | 删除可重生成的中间产物 |
 | verify | `bookflow.py verify` | 文字层与 OCR 交叉验证（`disagree.py` 的 A=文字层 / B=OCR），分歧进 `decisions.json` |
-| disagree | `bookflow.py disagree --ocr-alt ocr_alt` | 双模型交叉比对，产出候选清单。**不在 `all` 里**：需要第二版 OCR |
+| disagree | `disagree.py --a <主 OCR> --b <第二 OCR>` | 双引擎交叉比对，产出候选清单并**自带分桶**（han 进人工队列 / symbol、align 只作诊断）。**不在 `all` 里**：需要第二版 OCR |
 | decisions | `bookflow.py decisions --from disagree` | 把各路候选（disagree/audit/旧队列）归一成 `review/decisions.json` |
 | table | `bookflow.py table` / `--import` | 校对清单 ↔ **人填的 Markdown 表格**：只填「判定」「替换整行」两列，按词对分组、组头一次定一组 |
 | **ui** | `bookflow.py ui` | **本地 Web 工作台**：任务列表、新建任务（三方案 + 参数确认）、处理进度（SSE）、键盘驱动校对、成品检视。不需要 `--work`，任务从界面里选 |
 | manifest | 每个阶段自动记 | 把「这次是怎么跑出来的」写进 `<work>/manifest.json`：输入 sha256、全部参数、每阶段 status/耗时。**旁路记录，写不进去不影响出书**；WebUI 重跑阶段时反过来**从它恢复参数** |
+| 运行记录 | 每次起作业自动记 | `<work>/commands.jsonl` 追加**实际执行的完整命令行**（WebUI 与 CLI 同格式）。`manifest.params` 是归一后的字段集合，看不出这次带的是 `--force` 还是 `--new-run` |
 
 裁决闭环（人工/VLM 裁决后回填）：
 
 ~~~powershell
-& $py bookflow.py disagree --work ./run1 --ocr-alt ocr_alt   # 产出 out/disagree.json
+& $py run_ocr2.py --src ./run1/work/pages --dst ./run1/work/ocr_tess  # 第二 OCR（tesseract）
+& $py disagree.py --a ./run1/work/ocr_fix --b ./run1/work/ocr_tess \
+     --out ./run1/report/disagree.dual.json --txt ./run1/report/disagree.dual.txt
 & $py bookflow.py decisions --work ./run1 --from disagree      # 归一成 review/decisions.json
 & $py bookflow.py table --work ./run1                          # 渲染 review/decisions.md（给人填）
 # ... 在 decisions.md 里填「判定」列（A 保留 / B 采用建议 / C 用整行覆盖 / ? 待定 / 留空=未裁决）...
@@ -99,6 +103,31 @@ OCR 同规模约 17.6 秒/页 × 927 ≈ 4.5 小时。抽样 13 页逐字对比�
 `ocr_layout` 多了 region 标签（脚注抽取要它）；`ocr_merged` 是**人工裁决过**的，
 必须压住原始文字层；`ocr_text` 比 OCR 准但不可改（PDF 自带，没法回填）。
 
+### 双引擎分歧与分桶
+
+`disagree` 的前提是「**两个独立引擎**很少在同一位置犯同一个错」。所以第二侧必须是另一个实现：
+
+| 做法 | 能不能用 | 为什么 |
+|---|---|---|
+| 同引擎换 small/medium | 不能 | 共享字形先验，共同犯的错完全隐形，只剩参数差异 |
+| PDF 内置文字层 | 不能 | 文字层不是「一次识别」，没有识别错误；与它比得到的是断行/编码差异 |
+| **tesseract（`run_ocr2.py`）** | **能** | LSTM，与 rapidocr 的 PP-OCRv6 是两个完全不同的实现 |
+
+`disagree.py` 跑完直接落三份分桶文件，**只有 `han` 进人工队列**：
+
+```
+report/disagree.dual.han.json     实质文字候选（两侧差异段都是汉字）→ 人看这份
+report/disagree.dual.symbol.json  符号/拉丁/数字（词表结构上判不出）→ 诊断
+report/disagree.dual.align.json   断行错位（不存在「哪个字对」）→ 诊断
+```
+
+来源随数据走：`{"source": {...}, "candidates": [...]}`，source 记两侧目录与**引擎身份**
+（producer + engine 参数）与命令行，`decisions.load_any` 会把它带进裁决表，界面上也能看到
+「A 侧 rapidocr ｜ B 侧 tesseract」。
+
+人工队列里每条都带：原页图裁切 URL、两侧引擎的原始片段、同页同词多处的 `occ`（第几处/共几处）。
+**定位不可靠**（`need_line_confirm`）的条目在界面上禁用「采用 A/B」，只允许整行输入。
+
 ### 换书（同名不同内容的 PDF）
 
 run 目录按 book-id 复用，WebUI 上传又是原地覆盖 `input/<id>/source.pdf`，所以
@@ -110,10 +139,12 @@ run 目录按 book-id 复用，WebUI 上传又是原地覆盖 `input/<id>/source
 |---|---|
 | 记不到旧指纹 / 指纹相同 | 放行 |
 | 指纹不同 + 有派生产物 | **默认 `sys.exit`**，提示三条出路：`--force` 作废重跑 / 换书 ID / 确认是同一本 |
+| 指纹不同 + `--new-run` | **当作新的一本书**：直接作废并在 `manifest.input_history` 留痕 |
 | 指纹不同 + 还没有产物 | 放行（刚建好的 run 不算换书） |
 
-`--force` 会清空 `work/pages/`、各 `ocr*` 目录、`report/` 下的报告与 `images/`、
-以及 `manifest.stages`（那些状态说的是旧书）。**`review/decisions.json` 不删**——
+`--force` 与 `--new-run` 行为相同（清空 `work/pages/`、各 `ocr*` 目录、`report/` 下的报告与
+`images/`、以及 `manifest.stages`），**语义不同**：前者是「这些产物旧了，重做一遍」，
+后者是「PDF 换成另一本，上一本结论全部不适用」。**`review/decisions.json` 不删**——
 它是唯一不可重建的产物，挪进 `work/.backup/decisions/<时间戳>/`。
 
 ## Web 工作台（`bookflow.py ui`）
@@ -349,11 +380,11 @@ EPUB3 有专门的脚注语义，主流阅读器（Apple Books / Thorium / Kobo�
 python -m unittest discover -s tests -v
 ~~~
 
-**371 个用例**（test_textlayer_cli 53 + test_layout 48 + test_decisions 40 +
-test_stage_run 38 + test_textlayer 28 + test_split_disagree 24 + test_migrate_layout 20 +
-test_webui 19 + test_paths 15 + test_make_table 13 + test_outline_robust 13 + test_epub3 12 +
-test_layout_tiers 11 + test_manifest_stage 11 + test_pagedoc 11 + test_pdf_robust 11 +
-test_smallfixes 4）。
+**400 个用例**（test_textlayer_cli 53 + test_layout 48 + test_decisions 47 +
+test_stage_run 38 + test_webui 27 + test_textlayer 28 + test_split_disagree 24 +
+test_migrate_layout 20 + test_run_ocr2 14 + test_paths 15 + test_make_table 13 +
+test_outline_robust 13 + test_epub3 12 + test_layout_tiers 11 + test_manifest_stage 11 +
+test_pagedoc 11 + test_pdf_robust 11 + test_smallfixes 4）。
 
 用例数少不代表查得少：同一判据的正例/反例/边界合进一个方法用 `subTest` 分跑。
 2026-11-20 那轮精简时，**303 个用例执行 2483 次断言**，比合并前 450 个用例的

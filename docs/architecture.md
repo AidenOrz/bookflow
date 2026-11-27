@@ -66,6 +66,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 |---|---|---|
 | `bookflow.py` | CLI 编排 | 阶段入口（含 `disagree`/`decisions`）、**按阶段**依赖自检、OCR 源新鲜度告警、`guard_disagree_source()` 源守卫（按**正文重合率**而非目录名判「这份 OCR 其实来自文字层」，见 §5 第 172 行；`stage_verify` 是**故意**用文字层当 A 侧的，不受此守卫影响） |
 | `run_ocr.py` | 全量 OCR | 多进程；每进程一份引擎实例；GPU 自动用 DirectML |
+| `run_ocr2.py` | **第二 OCR（独立实现）** | tesseract 5.4 LSTM，与 rapidocr 的 PP-OCRv6 完全不同实现。TSV 词级结果按 block/par/line 聚行（汉字间不插空格、拉丁与混排插空格），产物走 `pagedoc` 契约，`producer` 记 tesseract + `engine{lang,psm,tessdata}`。单页失败不中断整批，但失败比例超 20% 或全失败时非 0 退出——「全失败」不能静默变成「成功但没产物」。**换引擎重跑（small→medium）不算第二 OCR**：共享字形先验，共同犯的错完全隐形 |
 | `repair.py` | 补识别 | 按「认出字数 ÷ 应有字数 < 0.62」找可疑行，单行重识别 |
 | `run_layout.py` | 版面分析 | PP-DocLayoutV3，给每行加 `region` 字段，并写 `regions[]`（图/表/脚注区），可选增强 |
 | `textlayer.py` | 文字层抽取 | `pdftotext -bbox` → 页级 JSON；按 **yMax** 聚行、行内空格判据、重复框去重；**叠字图层按字高拆行再合并**（`split_mixed_height_row` + `collapse_duplicate_rows`）；stdout 末尾的 `SUMMARY` 行是 CLI 契约 |
@@ -75,15 +76,15 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | `qa.py` | 质检闸门 | 空缺页、短行、低置信、段落异常、跨页断裂；`check_dashes()` 做破折号比例体检（「一一」反超「——」一个量级时标 `DASH_SUSPECT`，只告警不改正文）。合法搭配按**位置**扣除、每个「一一」至多扣一次（按词逐个 `count` 会让「一一数出」被扣两次，把真破折号一起吞掉） |
 | `audit.py` | 替换型错字候选 | 词表归属 + 形近字置换 + 边界判据 + 全书高频否决 |
 | `make_review.py` | 候选图 | 把可疑行从原图裁出拼成对照图，供人工/VLM 裁决 |
-| `disagree.py` | 双模型分歧 | 两版 OCR 交叉比对，词频强弱比判胜负 |
+| `disagree.py` | **双引擎**分歧 | 两版 OCR 交叉比对，词频强弱比判胜负。跑完**内置分桶**（复用 `split_disagree.classify`）：`.han` 进人工队列、`.symbol`/`.align` 只作诊断。输出 `{"source":..., "candidates":[...]}`，source 记两侧目录/引擎身份/命令行，`load_any` 会带进裁决表；两侧同引擎时 `warn_if_not_two_engines()` 告警 |
 | `apply_decisions.py` | 裁决回填 | 读 `decisions.json`，`key=page@y0` 稳定主键；**默认 dry-run**；整行覆盖支持多差异段；时间戳备份目录；三态判定（apply/already/missing）保证幂等 |
-| `decisions.py` | 裁决表适配层 | `from_disagree`/`from_audit`/`from_queue`/`merge`，把两套互不兼容的候选格式统一成 `decisions.json`；`find_cross_line()` 定位被行长切断的词；`_pick_instance()` 在同页多处同词时按上下文定位到候选真正来自的那一处（认不出降级成 `?`） |
+| `decisions.py` | 裁决表适配层 | `from_disagree`/`from_audit`/`from_queue`/`merge`，把两套互不兼容的候选格式统一成 `decisions.json`；`find_cross_line()` 定位被行长切断的词；`_pick_instance()` 在同页多处同词时按上下文定位到候选真正来自的那一处（认不出 → `?` + `need_line_confirm`）。裁决条目可带 `occ{line,col,ordinal,total}`（第几处）与 `need_line_confirm`（界面禁用一键 A/B）。顶层 `revision` 是并发闸门，`write()` 按**内容是否变化**决定是否前进；`_doc()` 给撞车的 key 补 `#n` |
 | `make_table.py` | 裁决表 ⇄ 人填表格 | `decisions.json` → Markdown 表格（按词对分组、组头一次定一组），回读只认「行 y0／判定／替换整行」三列；`--import` 校验失败整份不写 |
 | `paths.py` | **布局解析** | 三种布局判定 + 角色到路径的映射。`is_tiered()` **不看 manifest**（见 §2.1）；`backup_dir()` 把备份从被备份目录内部搬到 `work/.backup/` |
 | `manifest.py` | **本次运行的事实源** | `manifest.json` 读写：`input.sha256` 是唯一输入身份、`stages[*].status` 取 ok/degraded/failed/skipped、`params` 供 WebUI 重跑时恢复。缺失/损坏一律返回空骨架，**绝不抛** |
 | `stage_manifest.py` | 阶段记录层 | 把阶段包一层：跑前记 running、跑完按结果记 ok/failed。记录失败只告警，不挡路。换书检测已移到 `bookflow.guard_pdf_identity()`（会 `sys.exit`，不适合放在这一层） |
 | `runs.py` | run 发现与进度 | run id 白名单校验（拒绝绝对路径与路径穿越）、9 阶段状态（manifest 权威 / 旧书推断且标 `inferred`）、进度计算（**failed 不算做完**）、`stage_runnable()` 算「这一阶段现在点运行会不会当场失败」（纯文件系统检查、绝不抛，结果进 `stages[*].can_run/why_not`） |
-| `webui/server.py` | **本地 Web 后端** | 纯标准库 `http.server` + 手写路由 + SSE。作业调度、`kill_tree` 中断、行级切片图、裁决读写闸门（校验失败整份不写）。契约见 `webui/API.md` |
+| `webui/server.py` | **本地 Web 后端** | 纯标准库 `http.server` + 手写路由 + SSE。作业调度、`kill_tree` 中断、行级切片图、裁决读写闸门（校验失败整份不写）。**`/decisions` 带 `revision` 并发闸门**（缺 `base_revision` 直接 400，不一致 409 且一个字节不写）；`restore_params()`/`restore_input()` 让重跑沿用 manifest 参数；`record_command()` 把真实命令写进 `commands.jsonl`。契约见 `webui/API.md` |
 | `webui/static/` | **本地 Web 前端** | 原生 ES module，零构建零依赖，浅色主题。五页：任务列表 / 新建任务 / 处理进度 / 校对 / 成品。样式分 `css/base.css`（令牌+共用组件）+ `css/view-*.css`；`js/keys.js` 是键盘绑定的唯一事实源（默认值 + localStorage 覆盖），`js/settings.js` 是改键面板；规范见 [UI-DESIGN.md](UI-DESIGN.md) |
 | `tools/migrate_layout.py` | 布局迁移 | 平铺 → 分层，默认预演；`--apply` 写 `.migration-<ts>.json`，`--rollback` 按记录搬回 |
 | `tools/split_disagree.py` | **裁决候选三分类** | 把候选拆成 `han`（汉字差异，进人工队列）/`symbol`（符号、拉丁、数字，词表结构上判不出）/`align`（两版断行错位，不存在「哪个字对」）。判据复用 `make_table.segs`，阈值与 `disagree.judge()` 同口径（>3 跳过）；默认预演，`--prune` 只摘 `status=pending` 且 `verdict='?'` 的条目并先备份 |
@@ -202,6 +203,11 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | 重跑 `verify` **保留人工裁决** | 旧版只恢复 `status`，`verdict`/`replacement`/`note` 被机器新候选整条覆盖。更糟的是会产出「人工整行替换消失、机器新建议却标成已应用」这种自相矛盾的状态 |
 | 渲染/选源按**页号集合**判完整，不按“非空” | 渲染中断后 `pages/` 可能只有前若干页，续跑不会补齐；`ocr_layout` 只成功一页也会按优先级压住拥有全书的 `ocr_fix`。下游按现存文件枚举，**发现不了从未生成的页**。另：渲染前 `_clear_page_images()` 清旧页图——换书后新书更短时，旧书多出来的尾页 PNG 会一直留着、变成别人的正文 |
 | WebUI 重跑阶段**从 manifest 恢复参数**，请求体只作覆盖 | 重跑界面上没有参数表单，前端发的就是空对象。若直接用请求参数，任务用 `text_layer=off` 跑的书重跑 `md` 会退回默认 `verify`，`ocr_text` 重新参与选源，重排结果和上一次不一样；`render/ocr/textlayer` 还会因缺 `--pdf` 当场 `sys.exit`（PDF 是在「新建任务」里传的）。`server.restore_params()` / `restore_input()` 负责，manifest 缺失时退回显式参数 |
+| 第二 OCR 必须换**实现**，不是换档位 | 同引擎的 small/medium 共享字形先验，共同犯的错完全隐形，比出来的只是参数差异；PDF 文字层更不是「一次识别」，与它比得到的是断行/编码差异（lacan 旧队列 39.1% 行差异、45% 是 align 噪音）。只有 tesseract 这类不同实现才是 `disagree` 判据成立的输入。实测同页图跨引擎 3946 处分歧，分桶后 han 1515 / symbol 1449 / align 982 |
+| 分歧**默认分桶**，只有实质文字候选进人工队列 | 「待办数量」若把断行错位与符号差异混进来，既不能比也不能做（两本书差 14.4 倍里大部分是这类）。`han` 进队列、`symbol`/`align` 作诊断，判据复用 `split_disagree.classify()`（纯函数、有测试），不重写一份 |
+| 裁决表用 **revision** 做并发闸门 | `/decisions` 是「读—改—整份写回」：人打开页面后 AI 提交一批、人再提交旧页面里攒下的判定，就会把 AI 的新裁决整条覆盖掉，而双方都以为写成功了。revision 的语义是「**内容**改过几次」——按内容是否变化决定前进，否则 `table --import` 的幂等断言当场红。POST 缺 `base_revision` 直接 400（把「没带」当「不设防」是唯一能绕过保护的姿势） |
+| 同页同词多处必须记 `occ`，认不出就**禁用一键采纳** | `audit` 的 `pos` 是 book.md 偏移，回填在 OCR 目录里做，中间隔着合段/删页眉/裁图区——对不上。可用的是候选自带 `ctx`，且**锚点固定在第 20 字符**（不能用 `find`，ctx 里可能有第二个同词）。认不出实例就标 `need_line_confirm`，界面禁用 A/B 并拦住快捷键：猜错位置比不给建议糟得多 |
+| 换书用 `--new-run` 表达「这是另一本书」 | `--force` 与 `--new-run` 行为相同（作废重跑）但语义不同：前者是「产物旧了重做」，后者是「PDF 换成另一本，上一本结论全不适用」，会在 `manifest.input_history` 留痕。半年后看目录才知道它曾经住过另一本书 |
 | audit 候选**按上下文定位到具体实例** | 同页出现多处同一个错词时，旧代码取「第一个含该词的行」再改「行内第一次出现」，于是第二条候选指向前一个实例——裁决是 B（整行覆盖），回填时改坏本该保留的那一处。现在用候选自带 `ctx`（命中点前 20 字 + 后 18 字，锚点固定在第 20 字符）与每处实例的等长窗口比相似度，最高分领先 `INSTANCE_MARGIN` 且过 `INSTANCE_MIN_SCORE` 才采信；认不出就降级成 `?` + L3 |
 | WebUI 后端用**纯标准库**，不引 FastAPI | OCR 要跑在已装好 GPU 依赖的解释器上（`E:/ocr-venv`）。为了一个本地界面让用户再动那套环境，代价远大于收益；单用户工具只需要一个线程化 HTTP server + SSE |
 | 前端**零构建**（原生 ES module） | 无 npm/无 CDN/可离线，`bookflow.py ui` 一条命令就能起完整界面。代价是没有组件生态——对这个规模的界面不值得 |
