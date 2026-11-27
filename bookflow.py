@@ -1838,6 +1838,23 @@ def guard_pdf_identity(a):
            os.path.join(paths.work_dir(a.work), ".backup", "decisions")))
 
 
+def _record_command(work, stage):
+    """把本次真实命令行追加进 <work>/commands.jsonl（写不进去只告警）。
+
+    与 WebUI 的 server.record_command 是同一个文件的同一种格式：两处都记，
+    才能回答「同一次运行在界面里点和在命令行敲，参数是不是真的同一份」。
+    """
+    try:
+        p = os.path.join(paths.work_dir(work), "commands.jsonl")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        rec = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "source": "cli",
+               "stage": stage, "argv": [str(x) for x in sys.argv],
+               "cwd": os.getcwd()}
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as e:        # noqa: BLE001
+        sys.stderr.write("  ！命令记录失败（不影响本次运行）：%s\n" % e)
+
 def build_args(**kw):
     """造一个阶段函数认识的 args 命名空间（测试与 WebUI 共用）。
 
@@ -1960,6 +1977,14 @@ def main():
     # 所以四个旧目录不会因为这一行被就地改造。
     if not os.listdir(a.work) or paths.is_tiered(a.work):
         paths.ensure_tiered(a.work)
+    # 命令行直接跑的时候同样要留一条完整命令：manifest.params 是归一后的字段集合，
+    # 看不出「这次到底带了 --force 还是 --new-run」。两处都记同一个文件、同一种格式，
+    # 所以界面起的作业和命令行起的作业在记录里长得一样。
+    #
+    # **必须在 ensure_tiered 之后**：这一行会写文件，提前写会让新目录变成「非空」，
+    # 于是上面那条 `not os.listdir(a.work)` 判据失效、整棵树被当成 flat
+    # （与 is_tiered 不能看 manifest.json 是同一个坑，实测被 test_new_dir_gets_three_tiers 抓到）。
+    _record_command(a.work, a.stage)
     # 用户显式点名 textlayer 阶段时，"抽不出来"必须报错而不是悄悄退化——
     # 他本来就是奔着文字层来的，静默降级等于骗他。all 流程里才允许退化（那是加速通道）。
     a._explicit_textlayer = (a.stage == "textlayer")

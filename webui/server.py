@@ -143,6 +143,31 @@ RE_STAGE_HINT = re.compile(r"\b(render|textlayer|ocr|repair|layout|md|verify|aud
 RE_PAGE_PROGRESS = re.compile(r"(\d+)\s*/\s*(\d+)")
 
 
+def record_command(run_id, argv, stages, job_id=""):
+    """把**实际执行的那条命令**追加进 <run>/work/commands.jsonl。
+
+    为什么必须落盘：manifest.params 记的是「这次用了哪些参数」，但它是归一后的
+    字段集合，看不出真实的命令行长什么样——有没有 --force、--ocr-src 指了哪个目录、
+    阶段顺序是什么。排查「为什么这次结果和上次不一样」时缺的正是这一行。
+
+    只追加、不改历史：这份文件是事实记录，不该被后来的运行覆盖。
+    写不进去只告警，绝不挡作业启动（与 manifest 同一条纪律）。
+    """
+    try:
+        root = runs.resolve(run_id, ROOT)
+        if not root:
+            return
+        import json as _json
+        p = os.path.join(paths.work_dir(root), "commands.jsonl")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        rec = {"at": _now(), "job": job_id, "stages": list(stages or []),
+               "argv": [str(x) for x in argv or []], "cwd": ROOT}
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as e:        # noqa: BLE001 —— 记录失败不许影响起作业
+        sys.stderr.write("  ！命令记录失败（不影响本次运行）：%s\n" % e)
+
+
 class Hub(object):
     """全局作业表 + 跑命令。单进程单实例，够用。"""
 
@@ -168,6 +193,7 @@ class Hub(object):
     def start(self, run_id, argv, stages):
         """起一个 job。argv 是完整命令行（已含 --work）。"""
         j = Job(self.new_id(), run_id, stages, argv)
+        record_command(run_id, argv, stages, j.id)
         self.jobs[j.id] = j
         self.by_run[run_id] = j.id
         t = threading.Thread(target=self._run, args=(j,), daemon=True)

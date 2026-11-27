@@ -43,6 +43,9 @@ def _fake_start(sink):
     真起会带来两个副作用：跑完一个 job 之后这个 run 会被标成「已有作业在跑」，
     同一测试里的第二次请求直接 409；而且 render/md 真的会去调 pdftoppm/模型，
     测试就变成看环境脸色了。
+
+    但**记录命令这一步必须照做**：被替掉的正是「起作业」这个动作里唯一要验的
+    副作用（work/commands.jsonl）。漏掉它，测试就会验一个空目录。
     """
     class _J(object):
         id = "job-fake"
@@ -50,6 +53,7 @@ def _fake_start(sink):
 
     def start(rid, argv, stages):
         sink.append(list(argv))
+        ws.record_command(rid, argv, stages, "job-fake")
         return _J()
     return start
 
@@ -363,6 +367,46 @@ class TestDecisionConcurrency(ServerCase):
         e = [x for x in dec.read(paths.decisions_path(root))["decisions"]
              if x["key"] == "p-002.png@200"][0]
         self.assertEqual(e["verdict"], "B")
+
+class TestCommandRecord(ServerCase):
+    """实际执行的命令行必须落盘（manifest.params 看不出真实命令行）。
+
+    manifest 记的是归一后的字段集合：有没有 --force、--ocr-src 指了哪个目录、
+    阶段顺序——一个都看不出来。排查「这次为什么和上次不一样」时缺的正是这一行。
+    """
+
+    def test_webui_records_argv(self):
+        root = _mk_run(self.tmp, "run-a")
+        with mock.patch.object(ws.HUB, "start", _fake_start([])):
+            st, d = self.jreq("POST", "/api/runs/run-a/stages/md", {})
+        self.assertEqual(st, 200, d)
+        p = os.path.join(paths.work_dir(root), "commands.jsonl")
+        self.assertTrue(os.path.exists(p), "运行记录没落盘")
+        with open(p, encoding="utf-8") as f:
+            recs = [json.loads(x) for x in f if x.strip()]
+        self.assertEqual(len(recs), 1)
+        self.assertIn("bookflow.py", " ".join(recs[0]["argv"]))
+        self.assertEqual(recs[0]["stages"], ["md"])
+        self.assertIn("job", recs[0])
+
+    def test_append_not_overwrite(self):
+        """只追加不改历史：第二次运行不能把第一次的命令抹掉。"""
+        root = _mk_run(self.tmp, "run-a")
+        with mock.patch.object(ws.HUB, "start", _fake_start([])):
+            self.jreq("POST", "/api/runs/run-a/stages/md", {})
+            self.jreq("POST", "/api/runs/run-a/stages/audit", {})
+        p = os.path.join(paths.work_dir(root), "commands.jsonl")
+        with open(p, encoding="utf-8") as f:
+            recs = [json.loads(x) for x in f if x.strip()]
+        self.assertEqual([r["stages"] for r in recs], [["md"], ["audit"]])
+
+    def test_record_failure_never_blocks_job(self):
+        """记录失败只告警，不能挡住起作业（与 manifest 同一条纪律）。"""
+        _mk_run(self.tmp, "run-a")
+        with mock.patch.object(ws, "record_command", side_effect=lambda *a, **k: None):
+            with mock.patch.object(ws.HUB, "start", _fake_start([])):
+                st, d = self.jreq("POST", "/api/runs/run-a/stages/md", {})
+        self.assertEqual(st, 200, d)
 
 class TestRerunKeepsParams(ServerCase):
     """重跑阶段必须沿用任务已确定的参数（P2）。
