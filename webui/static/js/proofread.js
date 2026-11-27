@@ -83,6 +83,9 @@ export function mount(ctx) {
 
   const local = new Map();    // key -> {verdict, replacement}
   const groupDone = new Set(); // 整组已采纳的组名
+  // 拉取这份清单时磁盘上的 revision。提交时原样带回，后端据此判断
+  // 「我看到的清单是不是已经过期」。换 only/刷新都会重设它。
+  let baseRevision = 0;
 
   // ---------- 骨架 ----------
   const root = el("div", { class: "view view-proofread" });
@@ -631,17 +634,26 @@ export function mount(ctx) {
     const btn = submitBtn;
     btn.disabled = true;
     btn.textContent = "提交中…";
-    postDecisions(taskId, updates).then((res) => {
+    postDecisions(taskId, updates, baseRevision).then((res) => {
       const changed = (res && res.changed) || 0;
       const skipped = (res && res.skipped) || 0;
       const errs = (res && res.errors) || [];
       if (errs.length) {
         toast("有 " + errs.length + " 条没能写入：" + String(errs[0]), "error", 9000);
       }
+      if (res && res.revision !== undefined) baseRevision = Number(res.revision) || 0;
       toast("已写入 " + changed + " 条（跳过 " + skipped + " 条）", "success");
       local.clear();
       return refreshThenPreview();
     }).catch((err) => {
+      // 409 = 有人（另一个标签页 / AI 批量提交）在我们打开页面之后改过裁决表。
+      // **不清空 local**：人刚敲的几十条判定不能因为一次冲突就消失。
+      const st = err && err.status;
+      if (st === 409) {
+        toast("裁决表已被别人改过，这一批没有写盘。你的判定还在页面里，"
+          + "请刷新列表（会重新取干净基线）后再提交。", "error", 14000);
+        return loadDecisions().then(() => { showBanner(); });
+      }
       toast(describeError(err), "error", 9000);
     }).then(() => {
       if (!alive()) return;
@@ -773,6 +785,7 @@ export function mount(ctx) {
     return getDecisions(taskId, only).then((doc) => {
       if (!alive()) return;
       data = doc || {};
+      baseRevision = Number((data && data.revision) || 0);
       flat = buildFlat(data);
       if (index >= flat.length) index = 0;
       currentGroup = "全部";

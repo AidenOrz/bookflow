@@ -16,7 +16,9 @@ export class ApiError extends Error {
 const STATUS_HINT = {
   400: "参数不被接受",
   404: "对象不存在",
-  409: "有执行正在运行，拒绝重复启动",
+  // 409 现在有两个用途：作业已在跑、裁决表被并发修改。文案必须中性，
+  // 具体原因由后端 payload.error 给出（humanize 优先用它）。
+  409: "当前状态不允许这个操作",
   500: "后端内部异常"
 };
 
@@ -134,9 +136,14 @@ export function getDecisions(runId, only) {
     + encodeURIComponent(only || "eyes"));
 }
 
-export function postDecisions(runId, updates) {
+// baseRevision 是并发闸门：必须是**拉取这份清单时**拿到的 revision。
+// 后端发现盘上的 revision 已经变了就返回 409 并且一个字节都不写——
+// 「人打开页面后 AI 提交了一批结果、人再提交旧页面里的结果」正是它要挡的场景。
+export function postDecisions(runId, updates, baseRevision) {
+  const body = { updates: updates };
+  if (baseRevision !== undefined && baseRevision !== null) body.base_revision = baseRevision;
   return request("/api/runs/" + encodeURIComponent(runId) + "/decisions",
-    { method: "POST", body: { updates: updates } });
+    { method: "POST", body: body });
 }
 
 export function applyPreview(runId) {

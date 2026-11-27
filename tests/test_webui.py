@@ -126,6 +126,12 @@ class ServerCase(unittest.TestCase):
         except (ValueError, UnicodeDecodeError):
             return st, {"_raw": raw[:200]}
 
+    def _rev(self, run="run-a"):
+        """取当前 revision：提交裁决必须带它（并发闸门）。"""
+        st, d = self.jreq("GET", "/api/runs/%s/decisions" % run)
+        self.assertEqual(st, 200)
+        return d["revision"]
+
     def jreq_raw(self, method, path, body, ctype):
         """发任意 Content-Type 的请求（上传走 multipart，不能用 jreq）。"""
         st, _h, raw = self.req(method, path, body, ctype=ctype)
@@ -242,7 +248,7 @@ class TestDecisionsApi(ServerCase):
         ):
             with self.subTest(needles=needles, n=len(updates)):
                 st, d = self.jreq("POST", "/api/runs/run-a/decisions",
-                                  {"updates": updates})
+                                  {"updates": updates, "base_revision": self._rev()})
                 self.assertEqual(st, 400)
                 msg = (d.get("detail") or "") + (d.get("error") or "")
                 for needle in needles:
@@ -259,7 +265,8 @@ class TestDecisionsApi(ServerCase):
         doc["decisions"][0]["status"] = "applied"
         dec.write(dp, doc)
         st, d = self.jreq("POST", "/api/runs/run-a/decisions",
-                          {"updates": [{"key": "p-001.png@100", "verdict": "B"}]})
+                          {"updates": [{"key": "p-001.png@100", "verdict": "B"}],
+                           "base_revision": self._rev()})
         self.assertEqual(st, 200)
         self.assertEqual(d["changed"], 1)
         e = dec.read(dp)["decisions"][0]
@@ -268,11 +275,94 @@ class TestDecisionsApi(ServerCase):
 
         # 再发一次同样的判定：跳过，不重复计数
         st, d = self.jreq("POST", "/api/runs/run-a/decisions",
-                          {"updates": [{"key": "p-001.png@100", "verdict": "B"}]})
+                          {"updates": [{"key": "p-001.png@100", "verdict": "B"}],
+                           "base_revision": self._rev()})
         self.assertEqual(st, 200)
         self.assertEqual(d["changed"], 0)
         self.assertEqual(d["skipped"], 1)
 
+
+class TestDecisionConcurrency(ServerCase):
+    """人工与 AI 同时改裁决不许互相覆盖。
+
+    `/decisions` 是「读—改—整份写回」：人打开页面后 AI 提交了一批结果，人再提交
+    旧页面里攒下的结果，就会把 AI 的新裁决整条覆盖掉——而双方都以为自己的写成功
+    了。裁决表又是全项目唯一不可重建的产物，这种覆盖没有第二份可以对照。
+
+    保护方式是 revision 闸门：GET 返回当前 revision，POST 必须带回同一个值，
+    不一致返回 409 且**一个字节都不写**。
+    """
+
+    def test_get_exposes_revision(self):
+        _mk_run(self.tmp, "run-a", lines=2)
+        st, d = self.jreq("GET", "/api/runs/run-a/decisions")
+        self.assertEqual(st, 200)
+        self.assertIsInstance(d["revision"], int)
+        self.assertGreaterEqual(d["revision"], 0)
+
+    def test_post_requires_base_revision(self):
+        """不许把「没带」当成「不设防」：那是唯一能绕过保护的姿势。"""
+        _mk_run(self.tmp, "run-a")
+        st, d = self.jreq("POST", "/api/runs/run-a/decisions",
+                          {"updates": [{"key": "p-001.png@100", "verdict": "B"}]})
+        self.assertEqual(st, 400)
+        self.assertIn("base_revision", d["error"])
+
+    def test_stale_revision_is_rejected_without_writing(self):
+        """模拟「AI 先提交、人拿着旧 revision 后提交」——必须整批拒绝。"""
+        root = _mk_run(self.tmp, "run-a", lines=2)
+        dp = paths.decisions_path(root)
+        stale = self._rev()
+
+        # AI（或另一个标签页）先提交一批
+        st, d = self.jreq("POST", "/api/runs/run-a/decisions",
+                          {"updates": [{"key": "p-002.png@200", "verdict": "A"}],
+                           "base_revision": stale})
+        self.assertEqual(st, 200, d)
+        self.assertGreater(d["revision"], stale, "每次落盘 revision 必须前进")
+
+        with open(dp, "rb") as f:
+            after_ai = f.read()
+
+        # 人拿着旧 revision 提交，且这一条会覆盖 AI 刚写的那条
+        st, d = self.jreq("POST", "/api/runs/run-a/decisions",
+                          {"updates": [{"key": "p-002.png@200", "verdict": "B"}],
+                           "base_revision": stale})
+        self.assertEqual(st, 409, d)
+        self.assertIn("revision", (d.get("error") or "") + (d.get("detail") or ""))
+        with open(dp, "rb") as f:
+            self.assertEqual(f.read(), after_ai, "冲突时一个字节都不许写")
+        # AI 的判定还在
+        e = [x for x in dec.read(dp)["decisions"] if x["key"] == "p-002.png@200"][0]
+        self.assertEqual(e["verdict"], "A")
+
+    def test_conflict_does_not_lose_the_human_work(self):
+        """冲突是「这一批没写」，不是「你白做了」：接口本身不消耗任何东西。"""
+        root = _mk_run(self.tmp, "run-a", lines=1)
+        stale = self._rev()
+        self.jreq("POST", "/api/runs/run-a/decisions",
+                  {"updates": [{"key": "p-001.png@100", "verdict": "A"}],
+                   "base_revision": stale})
+        for _ in range(3):
+            st, _d = self.jreq("POST", "/api/runs/run-a/decisions",
+                               {"updates": [{"key": "p-001.png@100", "verdict": "B"}],
+                                "base_revision": stale})
+            self.assertEqual(st, 409, "同一个旧 revision 每次都必须被拒")
+
+    def test_refreshed_revision_lets_submit_through(self):
+        """刷新拿到新 revision 之后，人的提交必须能成功（保护不能变成堵死）。"""
+        root = _mk_run(self.tmp, "run-a", lines=2)
+        self.jreq("POST", "/api/runs/run-a/decisions",
+                  {"updates": [{"key": "p-002.png@200", "verdict": "A"}],
+                   "base_revision": self._rev()})
+        st, d = self.jreq("POST", "/api/runs/run-a/decisions",
+                          {"updates": [{"key": "p-002.png@200", "verdict": "B"}],
+                           "base_revision": self._rev()})
+        self.assertEqual(st, 200, d)
+        self.assertEqual(d["changed"], 1)
+        e = [x for x in dec.read(paths.decisions_path(root))["decisions"]
+             if x["key"] == "p-002.png@200"][0]
+        self.assertEqual(e["verdict"], "B")
 
 class TestRerunKeepsParams(ServerCase):
     """重跑阶段必须沿用任务已确定的参数（P2）。

@@ -309,7 +309,8 @@ def decisions_view(run_root, run_id, only="eyes"):
     doc, path = _load_decisions(run_root)
     if doc is None:
         return {"total": 0, "pending": 0, "stats": {}, "groups": [], "unlocated": [],
-                "missing": True, "path": mf.rel(run_root, path) if path else ""}
+                "revision": 0, "missing": True,
+                "path": mf.rel(run_root, path) if path else ""}
     import make_table as mt          # 复用项目的分组口径，不重写一套
     items = doc.get("decisions") or []
     stats = {"A": 0, "B": 0, "C": 0, "?": 0}
@@ -348,6 +349,8 @@ def decisions_view(run_root, run_id, only="eyes"):
     return {"total": len(items),
             "pending": sum(1 for e in items if (e.get("verdict") or "?") == "?"),
             "stats": stats, "groups": out, "unlocated": unlocated,
+            # 前端提交时必须把它原样带回来：它是并发闸门的基线。
+            "revision": dec.revision_of(doc),
             "missing": False, "path": mf.rel(run_root, path)}
 
 
@@ -370,11 +373,31 @@ def _item_view(run_root, run_id, e):
             "crop_url": crop, "page_url": page_url}
 
 
-def apply_updates(run_root, updates):
-    """把前端的裁决写进 decisions.json。**校验失败整份不写**（与 table --import 同口径）。"""
+def apply_updates(run_root, updates, base_revision=None):
+    """把前端的裁决写进 decisions.json。**校验失败整份不写**（与 table --import 同口径）。
+
+    `base_revision` 是并发闸门：前端提交时必须带上它**打开页面时看到的** revision，
+    与磁盘上的不一致就整批拒绝（返回 conflict）。
+
+    为什么整批拒绝而不是逐条合并：`/decisions` 是「读—改—整份写回」，人打开页面后
+    AI 提交了一批结果、人再提交旧页面里的结果，就会把 AI 的新裁决整条覆盖掉。
+    逐条合并听起来更好，但两边都改过同一条时还是要人决定「谁对」——而那正是
+    应该被显式看见的冲突，不该由代码替人挑一边。
+
+    返回 (changed, skipped, errors, conflict)，conflict 为 None 表示没有冲突；
+    有冲突时前三个值都无意义（一个字节都没写）。
+    """
     doc, path = _load_decisions(run_root)
     if doc is None:
-        return 0, 0, ["找不到裁决表 %s（先跑 decisions 阶段）" % path]
+        return 0, 0, ["找不到裁决表 %s（先跑 decisions 阶段）" % path], None
+    cur = dec.revision_of(doc)
+    if base_revision is not None and int(base_revision) != cur:
+        return 0, 0, [], {
+            "expected": int(base_revision),
+            "actual": cur,
+            "reason": "裁决表在你打开页面之后被别人改过（revision %s → %s）。"
+                      "为避免覆盖别人的结果，这一批没有写盘：请刷新后重新确认。"
+        }
     by_key = {e.get("key"): e for e in (doc.get("decisions") or [])}
     errors, changed, skipped = [], 0, 0
     for u in updates or []:
@@ -408,13 +431,14 @@ def apply_updates(run_root, updates):
         e["status"] = "pending"          # 判定变了，上次的「已应用」不再作数
         changed += 1
     if errors:
-        return 0, skipped, errors
+        return 0, skipped, errors, None
     if changed:
         probs = dec.validate(doc)
         if probs:
-            return 0, skipped, ["合入后裁决表不合法，未写盘：" + p for p in probs[:20]]
-        dec.write(path, doc)
-    return changed, skipped, []
+            return 0, skipped, ["合入后裁决表不合法，未写盘：" + p for p in probs[:20]], None
+        # write() 内部会 bump revision：落盘成功即宣告「文件又前进了一版」
+        doc = dec.write(path, doc)
+    return changed, skipped, [], None
 
 
 def plan_view(run_root, limit=20):
@@ -1072,11 +1096,26 @@ class Handler(BaseHTTPRequestHandler):
 
         if rest == ["decisions"] and method == "POST":
             body = self._json_body()
-            changed, skipped, errors = apply_updates(root, body.get("updates") or [])
+            # base_revision 缺省不回退：前端**必须**带上打开页面时看到的那个值，
+            # 否则并发保护等于没有（旧前端/第三方脚本会恰好都省略它）。
+            base = body.get("base_revision")
+            if base is None:
+                # 不把「没带」当成「不设防」：那样任何旧脚本都能绕过并发保护，
+                # 而绕过它的人恰恰是**不知道**有这层保护的人。宁可 400 说清楚。
+                return _err(self, "缺少 base_revision（提交裁决必须带上打开清单时看到的 "
+                                  "revision，见 API.md §4）", 400)
+            changed, skipped, errors, conflict = apply_updates(
+                root, body.get("updates") or [], base_revision=base)
+            if conflict:
+                return _err(self, conflict["reason"], 409,
+                            detail="revision %s -> %s" % (conflict["expected"],
+                                                         conflict["actual"]))
             if errors:
                 return _err(self, "裁决没有写盘（%d 处问题）" % len(errors), 400,
                             detail=" | ".join(errors[:20]))
-            return _json(self, {"changed": changed, "skipped": skipped, "errors": []})
+            doc, _p = _load_decisions(root)
+            return _json(self, {"changed": changed, "skipped": skipped, "errors": [],
+                                "revision": dec.revision_of(doc) if doc else None})
 
         if rest == ["crop"] and method == "GET":
             # context 缺省时**不能**传 None 进去：那会覆盖掉函数默认值，

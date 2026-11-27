@@ -135,6 +135,10 @@ def _doc(entries, queue_from="disagree", match=None, source=None):
         "version": SCHEMA_VERSION,
         "source": src,
         "match": m,
+        # revision 每次写盘递增（见 bump()）。它是「这份文件被人改过几次」的唯一口径，
+        # 前端提交裁决时带着自己看到的那个值，不一致就整批拒绝——没有它，
+        # 「人打开页面后 AI 提交了一批结果、人再提交旧页面里的结果」会静默覆盖。
+        "revision": 0,
         "decisions": [_norm_entry(e) for e in entries],
     }
 
@@ -651,8 +655,28 @@ def normalize(data):
     m = dict(DEFAULT_MATCH)
     m.update(out.get("match") or {})
     out["match"] = m
+    out["revision"] = revision_of(out)
     out["decisions"] = [_norm_entry(e) for e in (out.get("decisions") or [])]
     return out
+
+
+def revision_of(doc):
+    """读一份裁决表的 revision；缺失/非法一律当 0（老文件兼容，绝不因此报错）。
+
+    这个值只回答「这份文件被人改过几次」，**不参与裁决语义**，所以坏了宁可当 0，
+    也不能让一份没有 revision 的旧裁决表变得读不出来。
+    """
+    try:
+        return max(0, int((doc or {}).get("revision") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def bump(doc):
+    """把文档的 revision 加一并返回新值。**每次落盘前调用**。"""
+    n = revision_of(doc) + 1
+    doc["revision"] = n
+    return n
 
 
 def validate(data):
@@ -712,11 +736,46 @@ def load_any_list_as_queue(items):
     return from_queue(items)
 
 
+def _decision_signature(doc):
+    """只比较「人能看到的内容」：每条 key/verdict/replacement/status。
+
+    用来判断这次写盘是不是**真的有变化**。不能整份比 JSON——note/level 这类字段
+    由生成端刷新时本来就会变，那不算「有人改过」。
+    """
+    return [(e.get("key"), e.get("verdict"), e.get("replacement"), e.get("status"))
+            for e in (doc.get("decisions") or [])]
+
+
 def write(path, data):
-    """写 decisions.json（统一走 jsonio：先落 .tmp 再 rename，中途崩溃不留半个文件）。"""
+    """写 decisions.json（统一走 jsonio：先落 .tmp 再 rename，中途崩溃不留半个文件）。
+
+    revision 的语义是「**内容**被人改过几次」，所以：
+
+    * 磁盘上已有同一份内容 -> 保留旧 revision，文件逐字节不变（幂等）；
+    * 内容真的变了 -> revision +1。
+
+    不能写成「每次落盘都 +1」：`table --import` 的第二次导入什么都不改，
+    却会把 revision 推一格，于是「导入是幂等的」这条既有约定当场失效
+    （实测就是这么炸的：断言文件逐字节不变，结果只差 revision 一个数字）。
+    也不能「永远不 +1」：那样并发闸门形同虚设——两个人各持 revision=3，
+    都写成功后文件里还是 3，第三个人拿旧 3 照样能覆盖。
+    """
     d = os.path.dirname(os.path.abspath(path))
     os.makedirs(d, exist_ok=True)
-    jsonio.write(path, normalize(data), indent=1)
+    doc = normalize(data)
+    # 关掉 normalize 给的那个值，改由「与磁盘上的内容是否相同」决定
+    doc["revision"] = 0
+    old = None
+    try:
+        old = normalize(jsonio.read(path))
+    except (ValueError, OSError):
+        old = None                      # 文件不存在/坏了：当成新文件（revision 从 1 起）
+    if old is not None and _decision_signature(old) == _decision_signature(doc):
+        doc["revision"] = revision_of(old)
+    else:
+        doc["revision"] = revision_of(old) + 1
+    jsonio.write(path, doc, indent=1)
+    return doc
 
 
 def counts(doc):
