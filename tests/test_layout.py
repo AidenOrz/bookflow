@@ -470,6 +470,27 @@ class TestDashHealthCheck(unittest.TestCase):
         _, _, warn = qa.check_dashes("一一" * 10)
         self.assertFalse(warn)
 
+    def test_each_position_deduced_at_most_once(self):
+        """合法搭配不许被重复扣除——否则真破折号会被一起吞掉（静默漏报）。
+
+        实测形态：`DASH_KEEP_NEXT` 里同时有「数」和「数出」，按词逐个 count 时
+        一处「一一数出」会被扣两次。10 处「一一数出」+ 20 处真破折号误识别，
+        旧实现返回 (30, 0, False)——本该有 20 处可疑、足够触发告警。
+        """
+        md = "他一一数出全部条目。" * 10 + "语言一一弗洛伊德。" * 20
+        yi, dash, warn = qa.check_dashes(md)
+        self.assertEqual(yi, 30)
+        self.assertEqual(dash, 0)
+        self.assertTrue(warn, "20 处真破折号被判成合法用法，告警被静默吞掉")
+
+    def test_nested_keep_words_not_double_counted(self):
+        """「一一数出」只算一处合法用法：既不重复扣，也不漏扣。"""
+        # 30 处「一一数出」：扣 30 次后可疑数为 0，不该告警
+        md = "一一数出" * 30
+        yi, _dash, warn = qa.check_dashes(md)
+        self.assertEqual(yi, 30)
+        self.assertFalse(warn, "合法用法扣重了（扣过头会把可疑数算成负数）")
+
     def test_empty_md(self):
         self.assertEqual(qa.check_dashes(""), (0, 0, False))
 

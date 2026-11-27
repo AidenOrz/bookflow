@@ -136,14 +136,25 @@ def check_dashes(md):
     分子用**扣除合法用法后**的数量：`一一对应`/`一一列出` 这类是正常中文，
     一本正常书里出现几十上百处都不奇怪（实测《僧官制度史》28 处里绝大多数是
     「卷十一」「逐一」）。不扣掉它们的话，一本纯粹写得细的书也会被告警。
+
+    **每个「一一」位置至多扣一次**。`DASH_KEEP_NEXT` 里同时有「数」和「数出」，
+    按词逐个 count 的话，一处「一一数出」会被「一一数」和「一一数出」各扣一次：
+    实测 10 处「一一数出」+ 20 处真破折号误识别 → 返回 (30, 0, False)，
+    少了 10 处可疑、把整本书的告警吞掉（正是「静默漏报」最坏的那种）。
+    这里改成扫一遍「一一」的出现位置，看该位置后面**最长**匹配哪个合法前缀，
+    命中即停止、只扣一次。按长度降序试，保证「数出」先于「数」。
     """
     n_yi = md.count("一一")
     n_dash = md.count("——")
-    # 扣掉 fix.DASH_KEEP_NEXT 列出的合法搭配
     import fix as _fix
+    keep = tuple(sorted(_fix.DASH_KEEP_NEXT, key=len, reverse=True))
     legit = 0
-    for w in _fix.DASH_KEEP_NEXT:
-        legit += md.count("一一" + w)
+    start = md.find("一一")
+    while start >= 0:
+        tail = md[start + 2:]
+        if any(tail.startswith(w) for w in keep):
+            legit += 1
+        start = md.find("一一", start + 2)
     n_suspect = max(0, n_yi - legit)
     warn = (n_suspect >= DASH_MIN_COUNT
             and n_suspect > DASH_RATIO_WARN * max(n_dash, 1))
