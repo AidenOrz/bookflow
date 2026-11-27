@@ -1,6 +1,76 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-11-20
+更新时间：2026-11-24
+
+## 2026-11-24：两本书待校对数量的当前核验与 Handoff 方案
+
+这次比较必须把三种数量分开：生成的 `disagree` 分歧记录、已经写入
+`review/decisions.json` 的条目、其中仍为 `pending` 的当前待办。
+
+| 书 | 参与比较页 | 有候选页 | 原始分歧 | 原始分类（han / symbol / align） | 当前 decisions | 当前 pending |
+|---|---:|---:|---:|---:|---:|---:|
+| 拉康式主体 | 310 | 286 | 2826 | 610 / 933 / 1283 | 2825 | 2825 |
+| 黑格尔辩证法讲演录 | 306 | 140 | 196 | 104 / 12 / 80 | 20 | 9 |
+
+`han` 表示候选中至少有一个可定位的汉字差异段，`symbol` 表示没有汉字差异段，
+`align` 表示行结构对不上。它们是候选条目分类，不是逐字符错误数；前两类也可
+包含其他字符。拉康的落盘分类文件来自 2825 条 decisions，因此 `align` 为
+1282；原始 `disagree.json` 重新分类为 1283。黑格尔的 20 条 decisions 中
+11 条已经 `applied`，所以当前待办是 9 条（汉字 5、symbol 3、align 1），
+不能把 20 条直接称为待校对。
+
+逐候选对 A/B 文本做字符级 `SequenceMatcher`，只统计非 `equal` opcode 两侧
+字符，插入、删除、替换分别按两侧计入。以下是两侧变化字符数；括号为每个共同
+比较页的平均数。`align` 中的大段字符也在总数内，不能解释为错字数。
+
+| 书 | A 侧：汉字 / 符号 / 拉丁 / 数字 | B 侧：汉字 / 符号 / 拉丁 / 数字 |
+|---|---:|---:|
+| 拉康式主体 | 3971 (12.81) / 5087 (16.41) / 1906 (6.15) / 1069 (3.45) | 3374 (10.88) / 3670 (11.84) / 1785 (5.76) / 883 (2.85) |
+| 黑格尔辩证法讲演录 | 185 (0.60) / 50 (0.16) / 0 (0.00) / 16 (0.05) | 193 (0.63) / 62 (0.20) / 11 (0.04) / 21 (0.07) |
+
+报告首行可复核黑格尔的旧输入是 `ocr_fix` 对 `ocr_alt`，两目录各有 306 页。
+拉康旧报告首行写 `ocr_text` 对 `ocr_fix`，但 decisions 元数据写成
+`ocr_fix` 对 `ocr_alt`，而 `runs/lacan/work/ocr_alt` 不存在；manifest/report
+中的 `ocr_layout` 是成书输入，不能代替 disagree 的来源记录。因此拉康现有
+2826 条按报告首行应标为“文字层 vs OCR 的旧分歧队列”，其历史命令无法由现存
+产物完全复原，不能与黑格尔的独立 OCR 对比结果直接解释为质量差异。
+
+### 可执行的交接步骤
+
+1. 保留现有 `report/disagree.json`、`report/disagree.txt` 和
+   `review/decisions.json`，新结果使用新文件名，不覆盖旧队列。
+2. 为排除旧 OCR 目录的模型来源不明，两本书都从页图重新生成 PP-OCRv6 small
+   和 medium 两份 OCR。命令、设备与进程数保持一致，输出到新的空目录：
+
+       python -X utf8 run_ocr.py --src runs/lacan/work/pages --dst runs/lacan/work/ocr_cmp_small --model small --device auto --procs 5
+       python -X utf8 run_ocr.py --src runs/lacan/work/pages --dst runs/lacan/work/ocr_cmp_medium --model medium --device auto --procs 5
+       python -X utf8 run_ocr.py --src runs/hegel/work/pages --dst runs/hegel/work/ocr_cmp_small --model small --device auto --procs 5
+       python -X utf8 run_ocr.py --src runs/hegel/work/pages --dst runs/hegel/work/ocr_cmp_medium --model medium --device auto --procs 5
+
+   页级 JSON 记录 OCR producer 与版本；执行命令记录模型、设备和进程数。
+   现有黑格尔 `ocr_alt` 的页 JSON 没有模型/设备记录，不能证明旧配置。
+3. 两本书都显式比较新生成的 small 与 medium，输出到新报告：
+
+       python -X utf8 disagree.py --a runs/lacan/work/ocr_cmp_small --b runs/lacan/work/ocr_cmp_medium --out runs/lacan/report/disagree.ocr-small-medium.json --txt runs/lacan/report/disagree.ocr-small-medium.txt
+       python -X utf8 disagree.py --a runs/hegel/work/ocr_cmp_small --b runs/hegel/work/ocr_cmp_medium --out runs/hegel/report/disagree.ocr-small-medium.json --txt runs/hegel/report/disagree.ocr-small-medium.txt
+
+4. 用明确输入路径分别分桶，避免脚本默认选中旧的 decisions：
+
+       python -X utf8 tools/split_disagree.py --work runs/lacan --from runs/lacan/report/disagree.ocr-small-medium.json --out-dir runs/lacan/report/ocr-small-medium --apply
+       python -X utf8 tools/split_disagree.py --work runs/hegel --from runs/hegel/report/disagree.ocr-small-medium.json --out-dir runs/hegel/report/ocr-small-medium --apply
+
+   记录比较页交集、候选页、
+   `han/symbol/align` 条数和页数。字符统计统一按 `SequenceMatcher` 的非
+   `equal` 段计算，A/B 两侧分别计数；汉字沿用 `make_table.CJK`，数字按
+   Unicode 数字类别，拉丁字母按 Unicode 名称中的 `LATIN`，其余归符号。
+   `align` 的大段字符不并入“错字数”，只报告为结构错位。
+5. 只有在两本书的新报告都确认了 A/B 来源、页数交集和分类口径后，才把需要
+   人看的条目导入新的 decisions；现有人工裁决表不作为新报告的输入覆盖。
+
+缺失证据很明确：拉康旧队列缺少可确认的第二独立 OCR 输入及其原始命令记录；
+黑格尔旧 `ocr_alt` 也缺模型/设备信息。两本书按上述固定配置重跑后，才有能
+直接比较的分歧规模；若要估计实际识别错误率，还需抽样对照原始页图人工判定，
+因为两个 OCR 的分歧本身并不能指出哪一侧正确。
 
 ## 最新一轮（2026-11-20 晚）：disagree 源守卫——拦掉「文字层冒充独立 OCR」
 
