@@ -91,6 +91,57 @@ def judge(ta, tb, dic):
     return best or ("?", "无法定位差异")
 
 
+def source_identity(files, names):
+    """从页级 JSON 的 producer/engine 里读出这一侧的「是谁读的」。
+
+    只抽样前几页就够：同一目录里的页来自同一次运行，producer 一致；
+    真要逐页统计反而又慢又容易被一张异常页带偏。
+    """
+    prods, engines = {}, {}
+    for name in names[:8]:
+        try:
+            doc = pagedoc.read(files[name])
+        except (ValueError, OSError):
+            continue
+        p = doc.get("producer") or {}
+        key = "%s %s" % (p.get("name") or "未知", p.get("version") or "")
+        prods[key.strip()] = prods.get(key.strip(), 0) + 1
+        e = doc.get("engine") or {}
+        if e:
+            ek = jsonio.dumps({k: e.get(k) for k in ("name", "version", "lang", "psm")
+                               if e.get(k) is not None}, sort_keys=True)
+            engines[ek] = engines.get(ek, 0) + 1
+    return {"producers": prods, "engines": engines, "sampled": len(names[:8])}
+
+
+def describe_identity(ident):
+    """一行话描述一侧的来源。"""
+    if not ident["producers"]:
+        return "读不到 producer（老格式页级 JSON）"
+    main = sorted(ident["producers"].items(), key=lambda kv: -kv[1])[0][0]
+    extra = ""
+    if ident["engines"]:
+        extra = "，参数 %s" % sorted(ident["engines"], key=lambda k: -ident["engines"][k])[0]
+    return "%s%s（抽样 %d 页）" % (main, extra, ident["sampled"])
+
+
+def warn_if_not_two_engines(eng_a, eng_b):
+    """两侧来自**同一个引擎**时告警（不拦，因为参数不同的同引擎重跑有时也想要）。
+
+    为什么不拦：`disagree.judge` 的词表判据在「同引擎两次运行」上仍能发现不稳定输出；
+    但这类分歧的召回上限远低于跨引擎比对，人需要知道自己看的是哪一种。
+    """
+    na = {k.split(" ")[0] for k in eng_a["producers"]}
+    nb = {k.split(" ")[0] for k in eng_b["producers"]}
+    if not na or not nb:
+        return
+    if na == nb:
+        print("  " + "!" * 68)
+        print("  两侧是**同一个引擎**（%s）：分歧只反映参数/随机性差异，" % "、".join(na))
+        print("  不是「两个独立实现犯不同的错」。交叉比对的召回会明显偏低。")
+        print("  真要做双引擎比对，第二侧应该换一个实现（如 tesseract：run_ocr2.py）。")
+        print("  " + "!" * 68)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--a", default="ocr_fix", help="主用版本（通常是小模型）")
@@ -106,6 +157,16 @@ def main():
     fb = {os.path.basename(f): f for f in glob.glob(os.path.join(a.b, "*.json"))}
     common = sorted(set(fa) & set(fb))
     print("比对 %d 页（%s vs %s）" % (len(common), a.a, a.b))
+
+    # 两侧的引擎身份：**每一个候选都要能说清「A 是谁读的、B 是谁读的」**。
+    # 这正是上一轮 lacan 栽的地方——那份 2826 条的队列拿 PDF 文字层冒充了 A 侧，
+    # 事后连产物里都查不出（report 首行与 decisions 元数据各说各的）。
+    # 现在把两侧的 producer + engine 参数一起落盘，并做一次同名告警。
+    eng_a = source_identity(fa, common)
+    eng_b = source_identity(fb, common)
+    print("  A 侧引擎：%s" % describe_identity(eng_a))
+    print("  B 侧引擎：%s" % describe_identity(eng_b))
+    warn_if_not_two_engines(eng_a, eng_b)
 
     cands = []
     for name in common:
@@ -142,13 +203,32 @@ def main():
     vq = n - va - vb
     print("不一致 %d 处：词表判 A 对 %d，判 B 对 %d，需裁决 %d" % (n, va, vb, vq))
 
+    # 来源元信息与候选**写在同一个文件里**（而不是只写报告首行）：
+    # decisions.py 的 load_any 认这个形状后会把 source 原样带进裁决表，
+    # 于是「这份队列是哪两个引擎对出来的」永远跟着数据走，不会只剩一句终端输出。
+    doc = {
+        "version": 1,
+        "source": {
+            "a": os.path.basename(os.path.normpath(a.a)),
+            "b": os.path.basename(os.path.normpath(a.b)),
+            "a_path": os.path.abspath(a.a),
+            "b_path": os.path.abspath(a.b),
+            "a_engine": eng_a,
+            "b_engine": eng_b,
+            "pages_compared": len(common),
+            "command": sys.argv,
+        },
+        "candidates": cands,
+    }
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     # 一律走 jsonio：先落 .tmp 再 os.replace。直接把 json 写进 open() 的产物文件会
     # ① 句柄不给 with 收（Windows 上紧跟的删除/改名会 PermissionError）；
     # ② 中途崩就留下半个 JSON，下游 audit/decisions 读到的是截断文件。
-    jsonio.write(a.out, cands, indent=1)
+    jsonio.write(a.out, doc, indent=1)
 
-    lines = ["两版 OCR 分歧 %d 处（A=%s，B=%s）" % (n, a.a, a.b), ""]
+    lines = ["两版 OCR 分歧 %d 处（A=%s，B=%s）" % (n, a.a, a.b),
+             "A 侧引擎：%s" % describe_identity(eng_a),
+             "B 侧引擎：%s" % describe_identity(eng_b), ""]
     for c in cands[:400]:
         lines.append("  [%s] %-12s %s\n        A: %s\n        B: %s" %
                      (c["verdict"], c["page"], c["why"], c["A"][:60], c["B"][:60]))

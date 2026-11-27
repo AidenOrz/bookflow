@@ -89,10 +89,22 @@ def key_of(page, y0, tag=""):
 # ---------------------------------------------------------------------------
 
 def make_decision(page, y0, A="", B="", verdict="?", replacement=None,
-                  level="L1", note="", status="pending", tag=""):
-    """造一条裁决。字段顺序与 schema 一致，缺省值都补齐（apply 端不必再判 None）。"""
+                  level="L1", note="", status="pending", tag="",
+                  occ=None, need_line_confirm=False):
+    """造一条裁决。字段顺序与 schema 一致，缺省值都补齐（apply 端不必再判 None）。
+
+    `occ` 记录「这条候选来自这一行里的第几个实例」，例如
+    `{"line": 2, "col": 17, "ordinal": 2, "total": 3}`——行号是在**本页**行序里的位置，
+    col 是行内字符偏移。回填端（apply_decisions）用不到它：那边是整行覆盖，
+    只要 y0 对就行。它服务于**人**和**审计**：同一页同一行出现多份相同文本时，
+    只有它能把「这一条到底指哪一处」说清楚，也是将来改成「只替换第 N 处」的唯一依据。
+
+    `need_line_confirm` 为真时表示**定位不可靠**，必须人工整行确认（见 from_audit 里
+    认不出实例的那条路径）。这个标记让界面能显式区分「机器给了建议」和
+    「机器只知道这里有问题，改哪一处得人定」。
+    """
     page = page_name(page)
-    return {
+    d = {
         "key": key_of(page, y0, tag),
         "page": page,
         "y0": y0,
@@ -104,6 +116,11 @@ def make_decision(page, y0, A="", B="", verdict="?", replacement=None,
         "note": note,
         "status": status,
     }
+    if occ:
+        d["occ"] = dict(occ)
+    if need_line_confirm:
+        d["need_line_confirm"] = True
+    return d
 
 
 def _norm_entry(e):
@@ -119,6 +136,18 @@ def _norm_entry(e):
     d["level"] = d.get("level") if d.get("level") in LEVELS else "L1"
     d["note"] = d.get("note") or ""
     d["status"] = d.get("status") if d.get("status") in STATUSES else "pending"
+    # occ / need_line_confirm 是可选附加信息，没有就**不补空值**：
+    # 补了会让老裁决表的 JSON 多出两个 null 字段，逐字节比对与幂等断言全部失效。
+    occ = d.get("occ")
+    if isinstance(occ, dict) and occ:
+        d["occ"] = {k: occ.get(k) for k in ("line", "col", "ordinal", "total")
+                    if occ.get(k) is not None}
+    else:
+        d.pop("occ", None)
+    if d.get("need_line_confirm"):
+        d["need_line_confirm"] = True
+    else:
+        d.pop("need_line_confirm", None)
     return d
 
 
@@ -147,11 +176,15 @@ def _doc(entries, queue_from="disagree", match=None, source=None):
 # 三路来源 -> decisions
 # ---------------------------------------------------------------------------
 
-def from_disagree(disagree_list):
-    """disagree.json（196 条两版分歧）-> decisions。
+def from_disagree(disagree_list, source=None):
+    """disagree.json（两版分歧）-> decisions。
 
     verdict A/B 是词表已经判出胜负的，直接可用（A = 原样保留，B = 采用第二版）；
     `?` = 词表判不出、要看图，转成 verdict=? 待裁决。
+
+    `source` 是 disagree.py 写在文件头里的来源元信息（两侧目录与引擎）。
+    必须原样带进裁决表：上一轮 lacan 的 2826 条队列就是因为来源只存在于报告首行，
+    事后连「A 侧其实是文字层」这件事实都查不出来。
     """
     out = []
     for c in disagree_list or []:
@@ -167,7 +200,7 @@ def from_disagree(disagree_list):
                                  A=c.get("A") or "", B=c.get("B") or "",
                                  verdict=v, replacement=None,
                                  level="L1", note=note))
-    return _doc(out, queue_from="disagree")
+    return _doc(out, queue_from="disagree", source=source)
 
 
 def from_queue(queue_list):
@@ -500,10 +533,13 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
         # 落成 verdict=? 交人工——猜错位置比不给建议糟得多。
         li, off, why = _pick_instance(plain, wrong, h.get("ctx"))
         if li is None:
+            # 定位不可靠 = **必须人工整行确认**。这里刻意不给 verdict=B：
+            # 整行覆盖是「按 y0 找到那一行、整行换成 B」，猜错行就改坏正文；
+            # 而同页有多处同词时，猜出「是哪一处」这件事本身就不可靠。
             out.append(make_decision(
                 page_name(page), None, A="", B="", verdict="?", replacement=None,
-                level="L3",
-                note="未定位到具体实例：%s；建议人工翻原书核对「%s」→「%s」"
+                level="L3", need_line_confirm=True,
+                note="未定位到具体实例：%s；必须人工整行确认后再改「%s」→「%s」"
                      % (why or "本页有多处同词，上下文对不上", wrong, right),
                 tag=pos if pos is not None else i))
             continue
@@ -523,6 +559,11 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
         g["pairs"].append("%s→%s" % (wrong, right))
         g["freq"].append(h.get("freq"))
         occ = _occurrences(plain, wrong)
+        g.setdefault("occ", []).append({
+            "line": li, "col": off,
+            "ordinal": _instance_ordinal(plain, wrong, li, off),
+            "total": len(occ),
+        })
         if len(occ) > 1:
             g.setdefault("multi", len(occ))
             g.setdefault("where", []).append(_instance_ordinal(plain, wrong, li, off))
@@ -538,7 +579,8 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
         if not cross:
             out.append(make_decision(
                 g["page"], g["y0"], A=g["A"], B=g["B"],
-                verdict="B", replacement=None, level="L1", note=note))
+                verdict="B", replacement=None, level="L1", note=note,
+                occ=(g.get("occ") or [None])[0]))
             continue
         # 同一行既有行内替换、又有跨行替换：先算出"行内替换后的整行"，
         # 再在这个结果上叠加跨行替换。两者都以这一行的 A 为底稿，
@@ -602,6 +644,11 @@ def load_any(path, kind=None, report=None, ocr_dir="", ocr=""):
     data = jsonio.read(path)
     if isinstance(data, dict) and "decisions" in data:
         return normalize(data)
+    # disagree.py 现在的输出是 {"source": {...}, "candidates": [...]}：
+    # 来源元信息与候选放在同一个文件里，随数据一起走。
+    if isinstance(data, dict) and "candidates" in data:
+        return from_disagree(data.get("candidates") or [],
+                             source=data.get("source"))
     kind = kind or guess_kind(data)
     if kind == "audit":
         rp = report or os.path.join(os.path.dirname(os.path.abspath(path)), "report.json")

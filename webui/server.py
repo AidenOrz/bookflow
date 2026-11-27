@@ -332,6 +332,8 @@ def decisions_view(run_root, run_id, only="eyes"):
                 "verdict": e.get("verdict") or "?",
                 "replacement": e.get("replacement"),
                 "status": e.get("status") or "pending",
+                # 定位不可靠：这里的每一条都必须人工整行确认，不能批量采纳。
+                "need_line_confirm": bool(e.get("need_line_confirm")),
             })
             continue
         if only != "all" and kind != only:
@@ -349,6 +351,9 @@ def decisions_view(run_root, run_id, only="eyes"):
     return {"total": len(items),
             "pending": sum(1 for e in items if (e.get("verdict") or "?") == "?"),
             "stats": stats, "groups": out, "unlocated": unlocated,
+            # 这份队列是哪两个引擎对出来的。人判之前必须先知道这件事——
+            # 拿「文字层 vs OCR」的队列当独立 OCR 分歧看，正是上一轮踩过的坑。
+            "source": doc.get("source") or {},
             # 前端提交时必须把它原样带回来：它是并发闸门的基线。
             "revision": dec.revision_of(doc),
             "missing": False, "path": mf.rel(run_root, path)}
@@ -370,6 +375,11 @@ def _item_view(run_root, run_id, e):
             "verdict": e.get("verdict") or "?", "replacement": e.get("replacement"),
             "status": e.get("status") or "pending", "note": e.get("note") or "",
             "diff": _diff_of(e.get("A"), e.get("B")),
+            # 同页同词多处「同一行里的第几处」：界面要能说清这条指哪里，
+            # 否则人看到的 A/B 与页面上那一处对不上号（实测 p-204 两处「分辩」）。
+            "occ": e.get("occ") or None,
+            # 定位不可靠 -> 界面必须要求「整行确认」，不能给一个 B 让人一键采纳。
+            "need_line_confirm": bool(e.get("need_line_confirm")),
             "crop_url": crop, "page_url": page_url}
 
 

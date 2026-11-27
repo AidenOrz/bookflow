@@ -180,7 +180,11 @@ def load_source(work, from_path=""):
         sys.exit("找不到输入：%s\n  先跑 disagree 或 decisions 阶段。" % p)
     data = jsonio.read(p)
     if isinstance(data, dict):
-        items = data.get("decisions") or []
+        # disagree.py 的输出是 {"source":…, "candidates":[…]}；
+        # 裁决表是 {"decisions":[…]}. 两种都要认，否则「换个文件名就分不了桶」。
+        items = data.get("decisions")
+        if items is None:
+            items = data.get("candidates") or []
     elif isinstance(data, list):
         items = data
     else:

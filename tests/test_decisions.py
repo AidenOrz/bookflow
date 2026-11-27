@@ -118,6 +118,50 @@ class TestFromDisagree(unittest.TestCase):
         self.assertEqual(len(keys), len(set(keys)))
 
 
+class TestDisagreeSource(unittest.TestCase):
+    """disagree 必须把「两侧是谁读的」写进候选文件，并跟着裁决表走。
+
+    上一轮 lacan 的 2826 条队列拿 PDF 文字层冒充 A 侧，事后连产物里都查不出来
+    （report 首行与 decisions 元数据各说各的）。来源必须随数据走。
+    """
+
+    def test_doc_shape_carries_source(self):
+        doc = dec.from_disagree(
+            [{"page": "p-001.png", "y0": 1.0, "A": "甲", "B": "乙", "verdict": "?"}],
+            source={"a": "ocr_fix", "b": "ocr_tess",
+                    "a_engine": {"producers": {"rapidocr 3.10": 8}},
+                    "b_engine": {"producers": {"tesseract 5.4": 8}},
+                    "pages_compared": 310})
+        self.assertEqual(doc["source"]["a"], "ocr_fix")
+        self.assertEqual(doc["source"]["b"], "ocr_tess")
+        self.assertIn("a_engine", doc["source"])
+        self.assertEqual(doc["source"]["queue_from"], "disagree")
+
+    def test_load_any_reads_candidates_shape(self):
+        """disagree.py 的输出是 {"source":…, "candidates":[…]}；load_any 要认。"""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "disagree.json")
+            jsonio.write(p, {"version": 1,
+                             "source": {"a": "ocr_fix", "b": "ocr_tess",
+                                        "a_engine": {"producers": {"rapidocr 3.10": 5}}},
+                             "candidates": [{"page": "p-002.png", "y0": 5.0,
+                                             "A": "甲乙", "B": "甲丙", "verdict": "B"}]})
+            doc = dec.load_any(p)
+            self.assertEqual(len(doc["decisions"]), 1)
+            self.assertEqual(doc["decisions"][0]["verdict"], "B")
+            self.assertEqual(doc["source"]["a"], "ocr_fix")
+            self.assertEqual(doc["source"]["b"], "ocr_tess")
+
+    def test_legacy_list_still_reads(self):
+        """老的裸列表 disagree.json 必须照常读（三本既有工作目录里有）。"""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "disagree.json")
+            jsonio.write(p, [{"page": "p-001.png", "y0": 1.0, "A": "甲", "B": "乙",
+                              "verdict": "?", "why": "w"}])
+            doc = dec.load_any(p)
+            self.assertEqual(doc["source"]["queue_from"], "disagree")
+            self.assertEqual(len(doc["decisions"]), 1)
+
 class TestFromQueue(unittest.TestCase):
     def test_queue_is_same_shape_as_disagree(self):
         """review_queue.json 就是 disagree 的人工筛选子集，字段完全一致。
@@ -416,6 +460,72 @@ class TestSamePageSameWord(unittest.TestCase):
         doc = dec.from_audit(hits, None, self._mk(lines))
         self.assertEqual(len(doc["decisions"]), 1)
         self.assertEqual(dec.validate(doc), [])
+
+class TestOccurrenceAndConfirm(unittest.TestCase):
+    """audit 候选必须记住「行内第几处」，定位不稳时强制人工整行确认。
+
+    audit.py 记了字符位置 pos，但 pos 是 book.md 的偏移，回填发生在 OCR 目录里，
+    中间隔着合段/删页眉/裁图区，偏移对不上。真正可用的是候选自带的 ctx。
+    """
+
+    def _mk(self, lines):
+        d = tempfile.mkdtemp(prefix="occ-")
+        self.addCleanup(shutil.rmtree, d, True)
+        ocr = os.path.join(d, "ocr")
+        os.makedirs(ocr)
+        jsonio.write(os.path.join(ocr, "p-001.png.json"),
+                     {"name": "p-001.png", "w": 2000, "h": 3000,
+                      "lines": [{"x0": 100, "y0": float(y), "x1": 1800,
+                                 "y1": float(y) + 60, "t": t, "s": 0.99}
+                                for y, t in lines]})
+        return ocr
+
+    def test_occ_records_line_and_ordinal(self):
+        """定位成功时记录行号/行内偏移/第几处/共几处。"""
+        line = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉" + "先看分辩甲，再看分辩乙"
+        i2 = line.index("分辩", line.index("分辩") + 2)
+        hit = {"wrong": "分辩", "right": "分辨", "pos": 40, "freq": 712, "page": 1,
+               "ctx": line[max(0, i2 - 20):i2 + 2 + 18]}
+        doc = dec.from_audit([hit], None, self._mk([(100.0, line)]))
+        occ = doc["decisions"][0]["occ"]
+        self.assertEqual(occ["line"], 0)
+        self.assertEqual(occ["col"], i2)
+        self.assertEqual(occ["ordinal"], 2)
+        self.assertEqual(occ["total"], 2)
+
+    def test_undependable_location_requires_line_confirm(self):
+        """同页多处同词、ctx 又区分不出来：必须标 need_line_confirm 且不给 B。"""
+        lines = [(100.0, "分辩甲"), (200.0, "分辩乙")]
+        hit = {"wrong": "分辩", "right": "分辨", "pos": 5, "freq": 712, "page": 1,
+               "ctx": "完全对不上的另一段上下文"}
+        doc = dec.from_audit([hit], None, self._mk(lines))
+        e = doc["decisions"][0]
+        self.assertEqual(e["verdict"], "?", "定位不可靠时不许给 B")
+        self.assertTrue(e.get("need_line_confirm"), "必须标记「要人工整行确认」")
+        self.assertIn("必须人工整行确认", e["note"])
+        self.assertIsNone(e.get("occ"), "没定位成功就不该编一个 occ 出来")
+
+    def test_unique_location_is_not_flagged(self):
+        """全页只此一处时不该被标记成不可靠（否则每条都要人工确认）。"""
+        hit = {"wrong": "引人", "right": "引入", "pos": 3, "freq": 1, "page": 1}
+        doc = dec.from_audit([hit], None, self._mk([(100.0, "他引人了新方法。")]))
+        e = doc["decisions"][0]
+        self.assertEqual(e["verdict"], "B")
+        self.assertFalse(e.get("need_line_confirm"))
+
+    def test_occ_survives_roundtrip_and_old_entries_unchanged(self):
+        """occ 必须能落盘读回；**老条目不带 occ 时不许补空字段**（会破坏逐字节幂等）。"""
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "decisions.json")
+            e = dec.make_decision("p-001.png", 10.0, verdict="B",
+                                  occ={"line": 2, "col": 17, "ordinal": 2, "total": 3})
+            dec.write(p, dec._doc([e]))
+            back = dec.read(p)["decisions"][0]
+            self.assertEqual(back["occ"]["ordinal"], 2)
+            legacy = dec.make_decision("p-002.png", 20.0, verdict="B")
+            self.assertNotIn("occ", legacy)
+            self.assertNotIn("need_line_confirm", legacy)
+            self.assertEqual(dec.validate(dec._doc([legacy])), [])
 
 class TestMergeAndIO(unittest.TestCase):
     def test_merge_semantics(self):

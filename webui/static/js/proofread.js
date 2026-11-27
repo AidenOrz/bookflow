@@ -316,6 +316,38 @@ export function mount(ctx) {
     }
   }
 
+  // 两侧引擎的简短说明（来自 decisions.source，由 disagree.py 落盘）。
+  // 拿不到就返回空串——老裁决表没有这个字段，不能因此让整栏显示成「未知」。
+  function engineCaption() {
+    const src = (data && data.source) || {};
+    const a = src.a || "";
+    const b = src.b || "";
+    if (!a && !b) return "";
+    const ea = engineName(src.a_engine);
+    const eb = engineName(src.b_engine);
+    return "A 侧 " + (ea || a || "?") + " ｜ B 侧 " + (eb || b || "?");
+  }
+
+  function engineName(ident) {
+    if (!ident || typeof ident !== "object") return "";
+    // engines 是 {"{name,version,lang,psm}": 次数}：能取到真正的引擎名
+    const engines = ident.engines || {};
+    const ekeys = Object.keys(engines);
+    if (ekeys.length) {
+      ekeys.sort((x, y) => (engines[y] || 0) - (engines[x] || 0));
+      try {
+        const o = JSON.parse(ekeys[0]);
+        if (o && o.name) return String(o.name);
+      } catch (e) { /* 落到 producer 那条路 */ }
+    }
+    const prods = ident.producers || {};
+    const keys = Object.keys(prods);
+    if (!keys.length) return "";
+    keys.sort((x, y) => (prods[y] || 0) - (prods[x] || 0));
+    // producer 的 key 是「名字 版本」，界面只留名字（版本太细，放不下也没用）
+    return String(keys[0]).split(" ")[0];
+  }
+
   // ---- 中栏证据图 ----
   function renderEvidence() {
     wireSegs();
@@ -365,8 +397,16 @@ export function mount(ctx) {
     });
     holder.appendChild(img);
     wrap.appendChild(holder);
-    wrap.appendChild(el("div", { class: "pr-shot-hint",
-      text: mode === "crop" ? "单行切片 · 上下各留 8px 留白" : "整页原图 · 拖动查看全页" }));
+    // 图注必须点明这是**原页图**：裁决的唯一依据是原书页面，不是 A/B 文本。
+    // 同时把两侧引擎名带上——人判之前要知道「这两个候选是谁读出来的」，
+    // 拿「文字层 vs OCR」当独立 OCR 分歧看，正是上一轮栽过的坑。
+    const engines = engineCaption();
+    wrap.appendChild(el("div", { class: "pr-shot-hint" },
+      el("span", { text: mode === "crop"
+        ? "原页图 · 单行切片（上下各留 8px）· 判断只看这里"
+        : "原页图 · 整页（可拖动）· 判断只看这里" }),
+      engines ? el("span", { class: "faint", text: " ｜ " + engines }) : null
+    ));
     stage.appendChild(wrap);
   }
 
@@ -416,9 +456,25 @@ export function mount(ctx) {
     decideHost.appendChild(el("div", { class: "pr-loc" },
       el("span", { text: item.page || "?" }),
       item.y0 !== undefined && item.y0 !== null ? el("span", { text: "@" + item.y0 }) : null,
+      // 同页同词多处：必须说清这一条指第几处，否则 A/B 与页面上那一处对不上号。
+      item.occ && item.occ.total > 1
+        ? el("span", { class: "badge badge-neutral",
+            text: "本行第 " + (item.occ.ordinal || 1) + " 处 / 共 " + item.occ.total + " 处" })
+        : null,
       el("span", { class: "spacer" }),
       v ? el("span", { class: "badge badge-ok", text: VERDICT_LABEL[v] || v }) : null
     ));
+
+    // 定位不可靠 = 必须人工整行确认。这里**明确禁用**一键 A/B：
+    // 后端已经把它标成 need_line_confirm，说明「改哪一处」是猜的；
+    // 给个按钮让人一键采纳，等于把猜测包装成机器的确定结论。
+    if (item.need_line_confirm) {
+      decideHost.appendChild(el("div", { class: "pr-unloc-note" },
+        el("span", { text: "⚠" }),
+        el("span", { text: "这一条定位不可靠（同页有多处相同文字，机器认不出是哪一处）。
+          "请对照原页图确认整行内容后用「自行输入」提交。" })
+      ));
+    }
 
     // A 候选
     const aBody = el("div", { class: "pr-cand-body" });
@@ -459,9 +515,16 @@ export function mount(ctx) {
     // 判定按钮。键帽显示的是**当前生效**的绑定，所以在设置里改过键之后
     // 这里会跟着变——常量 "A"/"B"/"C"/"S" 会让改完键的界面直接说谎。
     const actions = el("div", { class: "pr-actions" });
-    const btnA = el("button", { class: "pr-btn pr-btn-a", type: "button", onclick: () => judge("A") },
+    const lockAB = !!item.need_line_confirm;
+    const btnA = el("button", { class: "pr-btn pr-btn-a", type: "button",
+      disabled: lockAB,
+      title: lockAB ? "定位不可靠，必须整行确认" : "",
+      onclick: () => judge("A") },
       el("span", { class: "pr-btn-label", text: "采用 A" }), kbd(keyLabel(keys().useA)));
-    const btnB = el("button", { class: "pr-btn pr-btn-b", type: "button", onclick: () => judge("B") },
+    const btnB = el("button", { class: "pr-btn pr-btn-b", type: "button",
+      disabled: lockAB,
+      title: lockAB ? "定位不可靠，必须整行确认" : "",
+      onclick: () => judge("B") },
       el("span", { class: "pr-btn-label", text: "采用 B" }), kbd(keyLabel(keys().useB)));
     const btnC = el("button", { class: "pr-btn pr-btn-c", type: "button",
       onclick: () => { customWrap.hidden = false; customInput.focus(); } },
@@ -560,6 +623,13 @@ export function mount(ctx) {
   }
 
   function judge(verdict, replacement) {
+    // 定位不可靠的条目只允许「自行输入」：键盘快捷键和按钮走同一个闸门，
+    // 否则先禁按钮、再用快捷键 A 仍然能把它标成「采用 A」。
+    const it = current();
+    if (it && it.need_line_confirm && (verdict === "A" || verdict === "B")) {
+      toast("这一条定位不可靠，请用「自行输入」提交整行", "warn");
+      return;
+    }
     const item = current();
     if (!item) return;
     // 未定位条目没有 y0，后端 apply_updates 会整份拒绝（不是跳过这一条），
