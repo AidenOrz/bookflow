@@ -1131,9 +1131,17 @@ class Handler(BaseHTTPRequestHandler):
         book_id = _sanitize_id(os.path.splitext(os.path.basename(hint))[0])
         if len(book_id) < 3:
             book_id = _fallback_id(tmp_pdf, fname)
+        # 新文件的指纹必须在 rmtree 之前取：probe.pdf 马上就要被删掉，
+        # 之后再算就只能拿到空串，"同名换书"永远检测不到（实测踩过）。
+        new_sha = mf.sha256_of(tmp_pdf) if os.path.isfile(tmp_pdf) else ""
         shutil.rmtree(d0, ignore_errors=True)
         d = paths.input_dir(book_id, create=True)
         dst = os.path.join(d, "source.pdf")
+        # 覆盖前先记旧指纹：同名重传是允许的，但如果内容变了，run 目录里的
+        # 页图/文字层/OCR 全都是上一本书的。这里只把事实回报给前端（界面据此
+        # 提醒），真正的拦截在 bookflow.guard_pdf_identity()——它看的是 manifest
+        # 里记的指纹，比这条「input/ 里刚被换过」更权威（也覆盖命令行换书的情况）。
+        old_sha = mf.sha256_of(dst) if os.path.isfile(dst) else ""
         tmp = dst + ".tmp"
         with open(tmp, "wb") as fh:
             fh.write(f["data"])
@@ -1148,7 +1156,11 @@ class Handler(BaseHTTPRequestHandler):
             "source": "input/%s/source.pdf" % book_id, "pages": pages}, indent=1)
         return _json(self, {"upload_id": book_id,
                             "path": "input/%s/source.pdf" % book_id,
-                            "pages": pages, "meta": meta})
+                            "pages": pages, "meta": meta,
+                            # True 表示这个书 ID 之前就有一份**内容不同**的 PDF：
+                            # 界面要把「跑之前会作废旧产物」这件事说出来，
+                            # 不能等用户点运行才在日志里看到拦截。
+                            "replaced": bool(old_sha and new_sha and old_sha != new_sha)})
 
     # ---- 起 run ----
     def _start_run(self):

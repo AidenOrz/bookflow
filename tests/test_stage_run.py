@@ -33,6 +33,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 import bookflow              # noqa: E402
+import decisions as dec      # noqa: E402
 import jsonio                # noqa: E402
 import manifest as mf        # noqa: E402
 import paths                 # noqa: E402
@@ -420,6 +421,152 @@ class TestStateApi(unittest.TestCase):
         self.assertFalse(stages["ocr"]["can_run"])
 
 
+
+class TestPdfIdentityGuard(unittest.TestCase):
+    """换书名不同内容的 PDF 后，不许复用旧产物（P1）。
+
+    实测通道：WebUI 上传会覆盖 input/<book-id>/source.pdf，而 run 目录按 book-id
+    复用。旧代码里 stage_render 只比页号集合完不完整（页数相同就跳过），
+    stage_textlayer 只比 realpath（路径一模一样就认为没换书）——于是拿旧书的
+    页图 + 旧书的文字层排出别人的书，而每行日志、每个退出码都正常。
+    """
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix=".tmp-pdfid-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.root = _mk_tiered(self.d, "book-a")
+
+    def _pdf(self, content):
+        p = os.path.join(self.d, "src.pdf")
+        with open(p, "wb") as f:
+            f.write(content)
+        return p
+
+    def _seed_old_book(self):
+        for name in ("pages", "ocr", "ocr_fix", "ocr_layout", "ocr_text"):
+            d = paths.ocr_dir(self.root, name, create=True)
+            open(os.path.join(d, "p-001.png"), "wb").close()
+        jsonio.write(os.path.join(paths.ocr_dir(self.root, "ocr_fix"),
+                                  "p-001.png.json"), {"lines": []})
+        jsonio.write(os.path.join(paths.report_dir(self.root, True), "book.md"),
+                     "旧书正文")
+        dec.write(paths.decisions_path(self.root),
+                  dec.from_disagree([{"page": "p-001.png", "y0": 1.0,
+                                     "A": "甲", "B": "乙", "verdict": "?"}]))
+        mf.set_stage(self.root, "render", "ok", count=1)
+
+    def _args(self, pdf, **kw):
+        opts = dict(work=self.root, pdf=pdf)
+        opts.update(kw)
+        return bookflow.build_args(**opts)
+
+    def test_same_content_passes_silently(self):
+        pdf = self._pdf(b"%PDF-1.4 same")
+        mf.set_input(self.root, pdf=pdf)
+        self.assertTrue(bookflow.guard_pdf_identity(self._args(pdf)))
+
+    def test_first_run_records_without_blocking(self):
+        """没有旧指纹（老 run / 首次跑）时放行，不能因为记不到就把流水线挡住。"""
+        pdf = self._pdf(b"%PDF-1.4 first")
+        self.assertTrue(bookflow.guard_pdf_identity(self._args(pdf)))
+
+    def test_changed_content_with_artifacts_is_blocked(self):
+        """同名不同内容 + 已有派生产物 -> 必须停下，并给出三条出路。"""
+        old = self._pdf(b"%PDF-1.4 old book")
+        mf.set_input(self.root, pdf=old)
+        self._seed_old_book()
+        new = self._pdf(b"%PDF-1.4 ANOTHER book, same name")
+        with self.assertRaises(SystemExit) as cm:
+            bookflow.guard_pdf_identity(self._args(new))
+        msg = str(cm.exception.code)
+        for needle in ("--force", "书 ID", "decisions.json"):
+            self.assertIn(needle, msg)
+
+    def test_blocked_guard_does_not_touch_disk(self):
+        """被拦下时一个字节都不许动：人可能只是想先看一眼再决定。"""
+        old = self._pdf(b"%PDF-1.4 old")
+        mf.set_input(self.root, pdf=old)
+        self._seed_old_book()
+        pages = paths.ocr_dir(self.root, "pages")
+        before = sorted(os.listdir(pages))
+        new = self._pdf(b"%PDF-1.4 new")
+        with self.assertRaises(SystemExit):
+            bookflow.guard_pdf_identity(self._args(new))
+        self.assertEqual(before, sorted(os.listdir(pages)))
+        self.assertTrue(os.path.exists(paths.decisions_path(self.root)))
+
+    def test_force_invalidates_derived_products(self):
+        """--force：页图、各 OCR 目录、报告、阶段状态全部作废。"""
+        old = self._pdf(b"%PDF-1.4 old")
+        mf.set_input(self.root, pdf=old)
+        self._seed_old_book()
+        new = self._pdf(b"%PDF-1.4 new")
+        self.assertTrue(bookflow.guard_pdf_identity(self._args(new, force=True)))
+        for name in ("pages", "ocr", "ocr_fix", "ocr_layout", "ocr_text"):
+            self.assertFalse(os.path.isdir(paths.ocr_dir(self.root, name)), name)
+        self.assertFalse(os.path.exists(
+            os.path.join(paths.report_dir(self.root), "book.md")))
+        self.assertEqual(mf.read(self.root)["stages"], {}, "阶段状态说的是旧书")
+
+    def test_force_keeps_human_decisions_but_backs_them_up(self):
+        """裁决表是唯一不可重建的产物：不删，挪进 work/.backup/decisions/<ts>/。"""
+        old = self._pdf(b"%PDF-1.4 old")
+        mf.set_input(self.root, pdf=old)
+        self._seed_old_book()
+        dec_path = paths.decisions_path(self.root)
+        with open(dec_path, "rb") as f:
+            before = f.read()
+        new = self._pdf(b"%PDF-1.4 new")
+        bookflow.guard_pdf_identity(self._args(new, force=True))
+        self.assertFalse(os.path.exists(dec_path))
+        bakroot = os.path.join(paths.work_dir(self.root), ".backup", "decisions")
+        subs = os.listdir(bakroot)
+        self.assertEqual(len(subs), 1)
+        with open(os.path.join(bakroot, subs[0], "decisions.json"), "rb") as f:
+            self.assertEqual(f.read(), before, "备份必须逐字节相同")
+        self.assertFalse(os.path.exists(
+            os.path.join(paths.review_dir(self.root), ".backup")),
+            "备份不能落在被备份的目录内部（IO-CONVENTIONS 9.5）")
+
+    def test_no_artifacts_means_not_a_new_book(self):
+        """只有指纹不同、还没有任何派生产物：放行（刚建好的 run，不算换书）。"""
+        old = self._pdf(b"%PDF-1.4 old")
+        mf.set_input(self.root, pdf=old)
+        new = self._pdf(b"%PDF-1.4 new")
+        self.assertTrue(bookflow.guard_pdf_identity(self._args(new)))
+
+    def test_textlayer_meta_sha_detects_replaced_pdf(self):
+        """文字层 meta 现在记 sha256：路径相同但内容变了必须重抽，不能再跳过。"""
+        pdf = self._pdf(b"%PDF-1.4 v1")
+        raw = paths.ocr_dir(self.root, "ocr_text_raw", create=True)
+        dst = paths.ocr_dir(self.root, "ocr_text", create=True)
+        jsonio.write(os.path.join(raw, "p-001.png.json"), {"lines": []})
+        jsonio.write(os.path.join(dst, "_textlayer.meta"),
+                     {"pdf": os.path.realpath(pdf), "sha256": mf.sha256_of(pdf),
+                      "usable": True, "summary": {"pages": 1}, "kept_pages": 1})
+        calls = []
+        orig = bookflow.sh_capture
+        bookflow.sh_capture = lambda cmd: (calls.append(cmd), (2, ""))[1]
+        try:
+            # 同内容 -> 跳过（不调用 pdftotext）
+            bookflow.stage_textlayer(self._args(pdf))
+            self.assertEqual(calls, [], "同内容不该重抽")
+            # 换内容 -> 必须重抽
+            with open(pdf, "wb") as f:
+                f.write(b"%PDF-1.4 v2 a totally different book")
+            bookflow.stage_textlayer(self._args(pdf))
+            self.assertEqual(len(calls), 1, "路径相同但内容变了，必须重抽")
+        finally:
+            bookflow.sh_capture = orig
+
+    def test_render_clears_stale_page_images(self):
+        """旧书比新书长时，多出来的尾页 PNG 必须清掉，否则成书多出别人的正文。"""
+        pages = paths.ocr_dir(self.root, "pages", create=True)
+        for i in range(1, 6):
+            open(os.path.join(pages, "p-%03d.png" % i), "wb").close()
+        n = bookflow._clear_page_images(pages)
+        self.assertEqual(n, 5)
+        self.assertEqual([f for f in os.listdir(pages) if f.endswith(".png")], [])
 
 class TestDisagreeSourceGuard(unittest.TestCase):
     """stage_disagree 的源守卫：拒绝「正文其实来自文字层」的目录。

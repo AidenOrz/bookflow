@@ -104,26 +104,10 @@ def params(run_root, **kw):
         _warn(e)
 
 
-def check_pdf(run_root, pdf, force=False):
-    """换书检测。返回 True 表示是同一本（或无法判断）。
-
-    与 stage_textlayer 现有那条 realpath 比较**并存、不替代**：
-    路径比较能立刻发现"换个文件"，内容比较能发现"同名不同版"。
-    两者都过不了才提示，因为多打一行提示的代价远小于拿旧文字层配新书。
-    """
-    if not pdf or not os.path.isfile(pdf):
-        return True
-    try:
-        same, old, new = mf.verify_input(run_root, pdf)
-    except Exception as e:        # noqa: BLE001
-        _warn(e)
-        return True
-    if same:
-        return True
-    sys.stdout.write("  提示：%s 的内容与上次记录的不同（%s -> %s）。\n"
-                     "        若这本书的文字层/OCR 是在旧 PDF 上产的，请加 --force 重跑。\n"
-                     % (os.path.basename(pdf), old or "?", new or "?"))
-    return False
+# check_pdf() 在 2026-11-27 被删掉：它只"提示一句"就放行，实测正是这条软提示让
+# 「同名不同内容换进来」一路走到底——页图按页数跳过、文字层按 realpath 跳过，
+# 最后拿旧书产物排出别人的书，而所有退出码都是 0。换书守卫现在是
+# bookflow.guard_pdf_identity()：默认 sys.exit，--force 才作废派生产物。
 
 
 def snapshot(run_root):

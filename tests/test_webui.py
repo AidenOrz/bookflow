@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock as mock
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,6 +105,14 @@ class ServerCase(unittest.TestCase):
 
     def jreq(self, method, path, body=None):
         st, _h, raw = self.req(method, path, body)
+        try:
+            return st, json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return st, {"_raw": raw[:200]}
+
+    def jreq_raw(self, method, path, body, ctype):
+        """发任意 Content-Type 的请求（上传走 multipart，不能用 jreq）。"""
+        st, _h, raw = self.req(method, path, body, ctype=ctype)
         try:
             return st, json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -301,6 +310,59 @@ class TestMultipart(ServerCase):
         self.assertEqual(out["book_id"]["text"], "lacan")
         self.assertEqual(out["file"]["filename"], "x.pdf")
         self.assertEqual(out["file"]["data"], b"PDFBYTES")
+
+
+
+def _multipart(pdf_bytes, filename="book.pdf", book_id=""):
+    """造一份最小 multipart 体（与浏览器上传同形）。"""
+    b = b"--B\r\n"
+    if book_id:
+        b += (b"Content-Disposition: form-data; name=\"book_id\"\r\n\r\n"
+              + book_id.encode() + b"\r\n--B\r\n")
+    b += (b"Content-Disposition: form-data; name=\"file\"; filename=\""
+          + filename.encode() + b"\"\r\n"
+          + b"Content-Type: application/pdf\r\n\r\n" + pdf_bytes
+          + b"\r\n--B--\r\n")
+    return b
+
+
+class TestUploadReplaced(ServerCase):
+    """同名重传：upload 接口必须回报「这个书 ID 之前是另一份文件」。
+
+    这是 P1 的界面侧一半。真正拦下重跑的是 bookflow.guard_pdf_identity()，
+    但如果界面对「换了一本书」一个字都不说，用户会以为点了运行就在跑新书。
+    """
+
+    def setUp(self):
+        super().setUp()
+        # paths.input_dir 走的是 paths.REPO_ROOT（模块级常量），不是 ws.ROOT，
+        # 不 patch 的话上传测试会往**真实仓库**的 input/ 里写文件（实测踩过：
+        # 留下 input/book-a/，连带把 runs.stage_runnable 的用例污染掉）。
+        self._repo_patch = mock.patch.object(paths, "repo_root", lambda: self.tmp)
+        self._repo_patch.start()
+        self.addCleanup(self._repo_patch.stop)
+
+    def test_upload_reports_whether_content_changed(self):
+        body = _multipart(b"%PDF-1.4 first book", filename="book.pdf")
+        st, d1 = self.jreq_raw("POST", "/api/upload", body,
+                               "multipart/form-data; boundary=B")
+        self.assertEqual(st, 200, d1)
+        self.assertFalse(d1["replaced"], "首次上传没有旧文件，不算换书")
+
+        # 同内容再传一次：不算换书
+        body = _multipart(b"%PDF-1.4 first book", filename="book.pdf")
+        st, d2 = self.jreq_raw("POST", "/api/upload", body,
+                               "multipart/form-data; boundary=B")
+        self.assertEqual(st, 200, d2)
+        self.assertEqual(d1["upload_id"], d2["upload_id"], "同名必须落到同一个书 ID")
+        self.assertFalse(d2["replaced"], "内容没变，不许报换书")
+
+        # 换内容：必须报出来
+        body = _multipart(b"%PDF-1.4 a DIFFERENT book", filename="book.pdf")
+        st, d3 = self.jreq_raw("POST", "/api/upload", body,
+                               "multipart/form-data; boundary=B")
+        self.assertEqual(st, 200, d3)
+        self.assertTrue(d3["replaced"], "同名换了内容，界面必须知道")
 
 
 class TestSanitize(unittest.TestCase):

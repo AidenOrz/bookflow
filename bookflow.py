@@ -36,6 +36,7 @@ import shutil
 import argparse
 import subprocess
 import difflib
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -693,12 +694,35 @@ def _render_skippable(a, pages):
     return False
 
 
+def _clear_page_images(pages):
+    """删掉 pages/ 里的旧页图（只删 PNG，不碰别的文件）。返回删掉的个数。"""
+    n = 0
+    try:
+        names = os.listdir(pages)
+    except OSError:
+        return 0
+    for f in names:
+        if f.lower().endswith(".png"):
+            try:
+                os.remove(os.path.join(pages, f))
+                n += 1
+            except OSError:
+                pass
+    if n:
+        print("  清掉 %d 张旧页图后重渲（页数可能变了）" % n)
+    return n
+
+
 def stage_render(a):
     pages = paths.pages_dir(a.work)
     os.makedirs(pages, exist_ok=True)
     if not a.force and _render_skippable(a, pages):
         print("  pages 已存在，跳过（--force 可重做）")
         return
+    # 渲染前先把本目录的页图清空：pdftoppm 按页号写 p-001.png…，新书比旧书短时
+    # 旧书多出来的尾页 PNG 会一直留着，下游按现存 PNG 枚举，成书就多出若干页
+    # 别人的正文（换书守卫已经删过 pages/，这里兜住「绕过守卫直接跑 render」的路径）。
+    _clear_page_images(pages)
     cmd = ["pdftoppm", "-r", str(a.dpi), "-gray", "-png", a.pdf, os.path.join(pages, "p")]
     limit = int(getattr(a, "limit_pages", 0) or 0)
     if limit > 0:
@@ -733,6 +757,16 @@ def stage_textlayer(a):
     dst = paths.ocr_dir(a.work, TEXTLAYER_DIR)
     meta = textlayer_meta(a.work)
     same_pdf = bool(meta.get("pdf")) and os.path.realpath(meta["pdf"]) == pdf
+    # 路径相同**不等于**内容相同：WebUI 上传会原地覆盖 input/<id>/source.pdf，
+    # 同名不同版的 PDF 换进来时 realpath 一模一样，旧文字层就会被当成新的。
+    # meta 里记了 sha256 就按内容比；老 meta 没有这个字段时退回路径比较（不因此报错，
+    # 换书守卫已经在 main() 里按 manifest 的指纹拦过一道）。
+    old_sha = str(meta.get("sha256") or "")
+    new_sha = _pdf_sha(pdf)
+    if same_pdf and old_sha and new_sha and old_sha != new_sha:
+        print("  检测到 PDF 内容已变（%s -> %s），旧文字层作废"
+              % (old_sha[:12], new_sha[:12]))
+        same_pdf = False
     have = os.path.isdir(raw) and bool(_page_jsons(raw))
 
     if have and same_pdf and not a.force:
@@ -822,6 +856,7 @@ def stage_textlayer(a):
 
     jsonio.write(os.path.join(dst, TEXTLAYER_META), {
         "pdf": os.path.realpath(a.pdf),
+        "sha256": new_sha,
         "dpi": a.dpi,
         "summary": st,
         "usable": ok,
@@ -1658,6 +1693,133 @@ def stage_prune(a):
     print("  共释放 %.1f MB（保留：%s）" % (freed, ", ".join(want) or "无"))
 
 
+
+
+# ---------------------------------------------------------------------------
+# PDF 身份守卫：同名不同内容的 PDF 不许复用旧产物
+# ---------------------------------------------------------------------------
+#
+# WebUI 的上传会覆盖 input/<book-id>/source.pdf，而 run 目录按 book-id 复用。
+# 于是「换一本同名文件再跑一次」会走进两条静默通道：
+#   1. stage_render 只比 pages/ 里的页号集合完不完整，页数相同就直接跳过；
+#   2. stage_textlayer 只比 PDF 的 realpath，路径一模一样就认为没换书。
+# 后果是拿旧书的页图 + 旧书的文字层，一本正经地排出别人的书，而每一行日志、
+# 每一个退出码都是正常的。这与本项目头号风险（静默出错）是同一条。
+#
+# 判据只能来自**内容指纹**：路径相同 ≠ 内容相同（manifest.py 的 I1 已经记过这条，
+# 但那条只到「提示一句」为止，说明它当时也没被当成硬错误）。
+#
+# 一处细节：守卫必须在 stage_manifest.inputs() **之前**跑，因为那一步会把
+# manifest.input.sha256 直接改成新的，之后就再也比不出「变了」。
+
+
+def _pdf_sha(path):
+    """PDF 内容指纹；读不到返回空串（不能因为算不出哈希就挡住流水线）。"""
+    return manifest.sha256_of(path) if path and os.path.isfile(path) else ""
+
+
+# 换书时需要作废的派生产物：全部可从新 PDF 重建，删掉是安全的。
+_PDF_DERIVED_DIRS = ("pages", "ocr", "ocr_fix", "ocr_alt", "ocr_medium",
+                     "ocr_merged", "ocr_layout", "ocr_text", "ocr_text_raw")
+_PDF_DERIVED_REPORTS = ("book.md", "report.json", "qa.txt", "review.png",
+                        "audit.json", "audit.txt", "disagree.json", "disagree.txt",
+                        "disagree.han.json", "disagree.symbol.json", "disagree.align.json")
+
+
+def invalidate_for_new_pdf(work):
+    """把换书后不再成立的所有派生产物作废，返回人话清单。
+
+    **刻意不动 review/decisions.json**：它是全项目唯一不可重建的产物（人的裁决）。
+   但它同样是按旧书定位的（page@y0），留着会被下一次 apply 当成新书的裁决去改正文，
+    所以挪进 work/.backup/decisions/<ts>/——备份目录在数据目录**之外**（IO-CONVENTIONS
+    §9.5），prune 删不掉它，人也能一次找回来。
+    """
+    done = []
+    workdir = paths.work_dir(work)
+    for name in _PDF_DERIVED_DIRS:
+        d = os.path.join(workdir, name)
+        if os.path.isdir(d):
+            shutil.rmtree(d, ignore_errors=True)
+            done.append(name + "/")
+    rep = paths.report_dir(work)
+    for name in _PDF_DERIVED_REPORTS:
+        p = os.path.join(rep, name)
+        if os.path.isfile(p):
+            os.remove(p)
+            done.append(name)
+    images = paths.images_dir(work)
+    if os.path.isdir(images):
+        shutil.rmtree(images, ignore_errors=True)
+        done.append("images/")
+    dec_p = paths.decisions_path(work)
+    if os.path.isfile(dec_p):
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        bak = os.path.join(paths.backup_dir(work, create=True), "decisions", ts)
+        os.makedirs(bak, exist_ok=True)
+        shutil.move(dec_p, os.path.join(bak, os.path.basename(dec_p)))
+        done.append("review/decisions.json → %s（旧书的裁决，未删除）"
+                    % os.path.relpath(bak, work))
+    # manifest 里的阶段状态说的是旧书：留着会让进度条显示「全跑完了」
+    doc = manifest.read(work)
+    if doc.get("stages"):
+        doc["stages"] = {}
+        manifest.write(work, doc)
+    return done
+
+
+def guard_pdf_identity(a):
+    """换了 PDF 内容就不许复用旧产物。返回 True 表示可以继续。
+
+    三种情形：
+      * 记不到旧指纹（首次跑 / 老 run 没有 sha256）-> 放行，本次记下新指纹；
+      * 指纹相同 -> 放行，什么都没发生；
+      * 指纹不同 -> **默认 sys.exit**，把三条出路写清楚；`--force` 才作废派生产物。
+
+    为什么默认是拦而不是自动作废：自动删掉 pages/ 是几百 MB、十几分钟的渲染，
+    而「同名不同版」既可能是真的换了书，也可能是要重跑同一本（只是 PDF 被重导出过一遍，
+    内容其实等价）。这两种意图从代码里分不出来，交给用户点一下头比猜要好。
+    """
+    pdf = getattr(a, "pdf", "") or ""
+    if not pdf or not os.path.isfile(pdf):
+        return True
+    new_sha = _pdf_sha(pdf)
+    if not new_sha:
+        print("  提示：算不出 %s 的内容指纹（读不了？），跳过换书检查" % os.path.basename(pdf))
+        return True
+    old_sha = str((manifest.read(a.work).get("input") or {}).get("sha256") or "")
+    if not old_sha or old_sha == new_sha:
+        return True
+    # 目录里还没产过任何东西时不算「换了书」：那是刚建好的 run，指纹差异只是
+    # 上一次上传了别的文件但没跑成。
+    derived = [n for n in _PDF_DERIVED_DIRS
+               if os.path.isdir(os.path.join(paths.work_dir(a.work), n))]
+    if not derived:
+        print("  提示：PDF 内容与 manifest 记录的不同（%s -> %s），但还没有派生产物，继续"
+              % (old_sha[:12], new_sha[:12]))
+        return True
+    if getattr(a, "force", False):
+        print("  " + "!" * 68)
+        print("  PDF 内容已更换（%s -> %s），按 --force 作废旧派生产物"
+              % (old_sha[:12], new_sha[:12]))
+        for line in invalidate_for_new_pdf(a.work):
+            print("    作废 %s" % line)
+        print("  " + "!" * 68)
+        return True
+    sys.exit(
+        "PDF 内容与上次记录的不同（%s -> %s），但这本的工作目录里已有旧书的派生产物：\n"
+        "  %s\n"
+        "继续复用会拿旧书的页图/文字层排出别人的书，而每行日志、每个退出码都正常。\n"
+        "\n"
+        "三条出路：\n"
+        "  1) 作废旧产物后重跑（推荐）：加 --force，pages/ 与各 OCR 目录会被清空重建\n"
+        "  2) 换一个新书 ID：让两本书各自有工作目录，旧书产物一点不动\n"
+        "  3) 确认就是同一本书（只是 PDF 被重导出过）：加 --force 即可\n"
+        "\n"
+        "注意：review/decisions.json 是唯一不可重建的产物，作废时会挪进 %s 而不会删除。\n"
+        % (old_sha[:12], new_sha[:12], "、".join(derived),
+           os.path.join(paths.work_dir(a.work), ".backup", "decisions")))
+
+
 def build_args(**kw):
     """造一个阶段函数认识的 args 命名空间（测试与 WebUI 共用）。
 
@@ -1787,10 +1949,12 @@ def main():
                           toc_depth=a.toc_depth,
                           limit_pages=a.limit_pages or None)
     if a.pdf:
+        # 守卫必须在 inputs() 之前：那一步会把 input.sha256 直接改成新的，
+        # 之后就再也比不出「这次和上次不是同一个文件」了。
+        guard_pdf_identity(a)
         stage_manifest.inputs(a.work, pdf=a.pdf, title=a.title, author=a.author,
                               publisher=a.publisher,
                               pages=pdf_page_count(a.pdf))
-        stage_manifest.check_pdf(a.work, a.pdf, force=a.force)
     if a.stage == "render":
         check_pdftoppm()
     check_env(a.stage, no_layout=a.no_layout)

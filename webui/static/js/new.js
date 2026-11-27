@@ -270,14 +270,22 @@ export function mount(ctx) {
         path: res.path || "",
         pages: res.pages === undefined ? null : res.pages,
         meta: res.meta || {},
-        file_name: file.name
+        file_name: file.name,
+        // 这个书 ID 之前是另一份文件：run 目录里的页图/文字层/OCR 全是上一本的。
+        // 必须在「新建任务」这一步就说清楚，否则用户以为点了运行就在跑新书。
+        replaced: res.replaced === true
       };
       const metaTitle = draft.source.meta && draft.source.meta.title ? String(draft.source.meta.title) : "";
       if (metaTitle && !draft.title.trim()) {
         draft.title = metaTitle;
         titleInput.value = metaTitle;
       }
-      toast("上传完成：" + (res.path || file.name), "success");
+      if (res.replaced) {
+        toast("这个书 ID 之前是另一份 PDF，运行时会作废旧书页图/OCR（裁决表会备份，不会删除）",
+          "warn", 12000);
+      } else {
+        toast("上传完成：" + (res.path || file.name), "success");
+      }
       renderSource();
       renderStep2Gates();
     } catch (err) {
@@ -318,6 +326,7 @@ export function mount(ctx) {
       ["PDF 内书名", meta.title || "（空）"],
       ["PDF 内作者", meta.author || "（空）"]
     ];
+    if (s.replaced) rows.push(["重传提示", "这个书 ID 之前是另一份文件，运行前会作废旧产物"]);
     const dl = el("dl", { class: "nw-kv" });
     rows.forEach((row) => {
       dl.appendChild(el("dt", { text: row[0] }));
