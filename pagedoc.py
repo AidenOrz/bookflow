@@ -38,6 +38,11 @@ KNOWN_PRODUCERS = {
     "rapidocr-repair": "单行补识别（repair.py）",
     "pp_doc_layoutv3": "版面分析打 region 标签（run_layout.py）",
     "pdftotext": "PDF 自带文字层（textlayer.py）",
+    # 第二 OCR 引擎（run_ocr2.py）。**必须与 rapidocr 是两个不同实现**：
+    # disagree 的判据是「两个独立引擎很少在同一位置犯同一个错」，换成同一引擎的
+    # 另一档模型只能得到参数差异，换成 PDF 文字层则连「独立识别」都不成立
+    # （文字层没有识别错误，与它比出来的是断行/编码差异，不是识别分歧）。
+    "tesseract": "OCR 识别（run_ocr2.py，tesseract LSTM，与 rapidocr 完全不同实现）",
 }
 
 
