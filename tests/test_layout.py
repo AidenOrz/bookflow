@@ -350,7 +350,7 @@ class TestFix(unittest.TestCase):
 class TestDashCandidates(unittest.TestCase):
     """破折号候选：**永远不改正文**，且宁可漏改不可改错。
 
-    背景（实测，见 docs/MEMORY.md 第 58 条）：《拉康式主体》的 PDF 文字层把
+    背景（实测，见 docs/MEMORY.md 第 79 条）：《拉康式主体》的 PDF 文字层把
     破折号 U+2014 映射成两个 U+4E00，全书 332 处「一一」里 329 处是破折号，
     真正的「——」只剩 5 处；而同一本的 OCR 结果有 219 个正确破折号。
 

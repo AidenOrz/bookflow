@@ -55,7 +55,7 @@ $py = "python"
 | decisions | `bookflow.py decisions --from disagree` | 把各路候选（disagree/audit/旧队列）归一成 `review/decisions.json` |
 | table | `bookflow.py table` / `--import` | 校对清单 ↔ **人填的 Markdown 表格**：只填「判定」「替换整行」两列，按词对分组、组头一次定一组 |
 | **ui** | `bookflow.py ui` | **本地 Web 工作台**：任务列表、新建任务（三方案 + 参数确认）、处理进度（SSE）、键盘驱动校对、成品检视。不需要 `--work`，任务从界面里选 |
-| manifest | 每个阶段自动记 | 把「这次是怎么跑出来的」写进 `<work>/manifest.json`：输入 sha256、全部参数、每阶段 status/耗时。**旁路记录，写不进去不影响出书** |
+| manifest | 每个阶段自动记 | 把「这次是怎么跑出来的」写进 `<work>/manifest.json`：输入 sha256、全部参数、每阶段 status/耗时。**旁路记录，写不进去不影响出书**；WebUI 重跑阶段时反过来**从它恢复参数** |
 
 裁决闭环（人工/VLM 裁决后回填）：
 
@@ -98,6 +98,23 @@ OCR 同规模约 17.6 秒/页 × 927 ≈ 4.5 小时。抽样 13 页逐字对比�
 选源优先级 `OCR_DIRS = ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr`：
 `ocr_layout` 多了 region 标签（脚注抽取要它）；`ocr_merged` 是**人工裁决过**的，
 必须压住原始文字层；`ocr_text` 比 OCR 准但不可改（PDF 自带，没法回填）。
+
+### 换书（同名不同内容的 PDF）
+
+run 目录按 book-id 复用，WebUI 上传又是原地覆盖 `input/<id>/source.pdf`，所以
+「换一本同名文件再跑」会拿旧书的页图和文字层排出别人的书——而日志和退出码全都正常。
+
+判据只有**内容指纹**（`manifest.input.sha256`，路径相同 ≠ 内容相同）：
+
+| 情形 | 行为 |
+|---|---|
+| 记不到旧指纹 / 指纹相同 | 放行 |
+| 指纹不同 + 有派生产物 | **默认 `sys.exit`**，提示三条出路：`--force` 作废重跑 / 换书 ID / 确认是同一本 |
+| 指纹不同 + 还没有产物 | 放行（刚建好的 run 不算换书） |
+
+`--force` 会清空 `work/pages/`、各 `ocr*` 目录、`report/` 下的报告与 `images/`、
+以及 `manifest.stages`（那些状态说的是旧书）。**`review/decisions.json` 不删**——
+它是唯一不可重建的产物，挪进 `work/.backup/decisions/<时间戳>/`。
 
 ## Web 工作台（`bookflow.py ui`）
 
@@ -332,14 +349,15 @@ EPUB3 有专门的脚注语义，主流阅读器（Apple Books / Thorium / Kobo�
 python -m unittest discover -s tests -v
 ~~~
 
-**303 个用例**（test_textlayer_cli 53 + test_decisions 35 + test_layout 35 + test_textlayer 28 +
-test_migrate_layout 20 + test_stage_run 17 + test_paths 15 + test_webui 14 + test_make_table 13 +
-test_outline_robust 13 + test_epub3 12 + test_layout_tiers 11 + test_manifest_stage 11 +
-test_pagedoc 11 + test_pdf_robust 11 + test_smallfixes 4）。
+**371 个用例**（test_textlayer_cli 53 + test_layout 48 + test_decisions 40 +
+test_stage_run 38 + test_textlayer 28 + test_split_disagree 24 + test_migrate_layout 20 +
+test_webui 19 + test_paths 15 + test_make_table 13 + test_outline_robust 13 + test_epub3 12 +
+test_layout_tiers 11 + test_manifest_stage 11 + test_pagedoc 11 + test_pdf_robust 11 +
+test_smallfixes 4）。
 
 用例数少不代表查得少：同一判据的正例/反例/边界合进一个方法用 `subTest` 分跑。
-按「实际执行的断言次数」对账，**303 个用例执行 2483 次断言**，比合并前
-450 个用例的 2473 次还多 10 次。
+2026-11-20 那轮精简时，**303 个用例执行 2483 次断言**，比合并前 450 个用例的
+2473 次还多 10 次。之后新增的用例按「一个真实缺陷一个用例」加，不再追求压缩。
 
 全部来自真实踩过的坑（正文首行被当书眉删、标题残片漏消费、重复页、
 空输入静默成功、fix 规则误伤、脚注误连、EPUB 断链、单页目录判不出、

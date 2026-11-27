@@ -72,16 +72,16 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | `outline.py` | **PDF 书签当目录** | `pypdf` 读 `/Outlines` → `{title, pdf_page, level}`。数字文本（标题不会错、页码精确、层级就是嵌套深度），本地 111 个 PDF 实测 59 个带书签。**只在书签比目录页更详细时才用**——大量书的书签只是「封面/正文」跳板（僧官制度史书签 3 条 vs 目录页 103 条）。不走自写解析器：书签常在 ObjStm 里，读不到时不会报错、只会安静返回空目录 |
 | `layout.py` | 版面与结构 | 去页眉/页码/书脊、同行合并、目录解析（**书签优先、目录页兜底**）、顺序匹配/书签锚行、合段、图/表裁图、表格可读性判定 |
 | `fix.py` | 形近字修正 | `AUTO_RULES`（整词级，错写法本身不是词）+ `CAND_RULES`（单字级，带排除表，非 `conservative` 时会落笔）；统计净改动；`--conservative-fix` 可让单字级只出候选。另有 `dash_candidates()`：破折号被认成「一一」的候选，**单独一组、任何模式都不落笔**（「一一」本身是合法词，误改风险高） |
-| `qa.py` | 质检闸门 | 空缺页、短行、低置信、段落异常、跨页断裂；`check_dashes()` 做破折号比例体检（「一一」反超「——」一个量级时标 `DASH_SUSPECT`，只告警不改正文） |
+| `qa.py` | 质检闸门 | 空缺页、短行、低置信、段落异常、跨页断裂；`check_dashes()` 做破折号比例体检（「一一」反超「——」一个量级时标 `DASH_SUSPECT`，只告警不改正文）。合法搭配按**位置**扣除、每个「一一」至多扣一次（按词逐个 `count` 会让「一一数出」被扣两次，把真破折号一起吞掉） |
 | `audit.py` | 替换型错字候选 | 词表归属 + 形近字置换 + 边界判据 + 全书高频否决 |
 | `make_review.py` | 候选图 | 把可疑行从原图裁出拼成对照图，供人工/VLM 裁决 |
 | `disagree.py` | 双模型分歧 | 两版 OCR 交叉比对，词频强弱比判胜负 |
 | `apply_decisions.py` | 裁决回填 | 读 `decisions.json`，`key=page@y0` 稳定主键；**默认 dry-run**；整行覆盖支持多差异段；时间戳备份目录；三态判定（apply/already/missing）保证幂等 |
-| `decisions.py` | 裁决表适配层 | `from_disagree`/`from_audit`/`from_queue`/`merge`，把两套互不兼容的候选格式统一成 `decisions.json`；`find_cross_line()` 定位被行长切断的词 |
+| `decisions.py` | 裁决表适配层 | `from_disagree`/`from_audit`/`from_queue`/`merge`，把两套互不兼容的候选格式统一成 `decisions.json`；`find_cross_line()` 定位被行长切断的词；`_pick_instance()` 在同页多处同词时按上下文定位到候选真正来自的那一处（认不出降级成 `?`） |
 | `make_table.py` | 裁决表 ⇄ 人填表格 | `decisions.json` → Markdown 表格（按词对分组、组头一次定一组），回读只认「行 y0／判定／替换整行」三列；`--import` 校验失败整份不写 |
 | `paths.py` | **布局解析** | 三种布局判定 + 角色到路径的映射。`is_tiered()` **不看 manifest**（见 §2.1）；`backup_dir()` 把备份从被备份目录内部搬到 `work/.backup/` |
-| `manifest.py` | **本次运行的事实源** | `manifest.json` 读写：`input.sha256` 是唯一输入身份、`stages[*].status` 取 ok/degraded/failed/skipped。缺失/损坏一律返回空骨架，**绝不抛** |
-| `stage_manifest.py` | 阶段记录层 | 把阶段包一层：跑前记 running、跑完按结果记 ok/failed。记录失败只告警，不挡路 |
+| `manifest.py` | **本次运行的事实源** | `manifest.json` 读写：`input.sha256` 是唯一输入身份、`stages[*].status` 取 ok/degraded/failed/skipped、`params` 供 WebUI 重跑时恢复。缺失/损坏一律返回空骨架，**绝不抛** |
+| `stage_manifest.py` | 阶段记录层 | 把阶段包一层：跑前记 running、跑完按结果记 ok/failed。记录失败只告警，不挡路。换书检测已移到 `bookflow.guard_pdf_identity()`（会 `sys.exit`，不适合放在这一层） |
 | `runs.py` | run 发现与进度 | run id 白名单校验（拒绝绝对路径与路径穿越）、9 阶段状态（manifest 权威 / 旧书推断且标 `inferred`）、进度计算（**failed 不算做完**）、`stage_runnable()` 算「这一阶段现在点运行会不会当场失败」（纯文件系统检查、绝不抛，结果进 `stages[*].can_run/why_not`） |
 | `webui/server.py` | **本地 Web 后端** | 纯标准库 `http.server` + 手写路由 + SSE。作业调度、`kill_tree` 中断、行级切片图、裁决读写闸门（校验失败整份不写）。契约见 `webui/API.md` |
 | `webui/static/` | **本地 Web 前端** | 原生 ES module，零构建零依赖，浅色主题。五页：任务列表 / 新建任务 / 处理进度 / 校对 / 成品。样式分 `css/base.css`（令牌+共用组件）+ `css/view-*.css`；`js/keys.js` 是键盘绑定的唯一事实源（默认值 + localStorage 覆盖），`js/settings.js` 是改键面板；规范见 [UI-DESIGN.md](UI-DESIGN.md) |
@@ -193,14 +193,16 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 |---|---|
 | **先并存、后统一迁移**，不用一次性改造 | 四个既有工作目录里有 `run-lacan` 的 2825 条裁决表（唯一不可重建）和四本黄金 `book.md`，一次失误没有第二次机会。所以先把 `paths.py` 做成两种布局都认，迁移工具默认只预演、带哈希守卫、可回滚；等工具被验证过，再一次性把四本搬进 `runs/<id>/`。**现在仓库里只剩 tiered 一种**（见 [LAYOUT.md](LAYOUT.md)） |
 | 布局判定**不看 manifest.json** | 实测：在 flat 目录跑一次阶段写下 manifest，整棵树立刻被判成 tiered，下个阶段去 `work/` 找 `pages/` 找不到。跑一次 `md` 之后 `run-lacan/out/` 会“整个消失”，而每一步退出码都是 0 |
-| `input.sha256` 是**唯一**输入身份 | 旧代码只比 `realpath`：同名不同版的 PDF 换进来，所有下游产物看起来仍然“正常”。这是本项目头号风险（静默出错）的又一形态 |
+| `input.sha256` 是**唯一**输入身份 | 旧代码只比 `realpath`：同名不同版的 PDF 换进来，所有下游产物看起来仍然“正常”。这是本项目头号风险（静默出错）的又一形态。**2026-11-27 落地**：`bookflow.guard_pdf_identity()` 在 `stage_manifest.inputs()` 之前比指纹，不同且有派生产物就默认 `sys.exit`（`--force` 才作废 `pages/`、`ocr*`、报告与 `manifest.stages`；`review/decisions.json` 挪进 `work/.backup/decisions/<ts>/` 不删）。早先的 `stage_manifest.check_pdf()` 只打印一句提示就放行，已被删除——**有了判据却只用来提示，等于没有** |
 | 阶段状态 `ok/degraded/failed/skipped`，**failed 不算做完** | 没有这条，「目录存在」就等于「阶段跑完」。实测 `run-sengguan/ocr_text` 只剩一个 `_textlayer.meta`，与「还没跑」在文件系统上一模一样；而进度条把 failed 算进 done 会在一个阶段失败时仍显示 100% |
 | 备份从 `<src>/.bak/` 搬到 `<work>/.backup/<src>/` | 旧路径是**被备份的目录内部**：`prune` 删掉整个 `ocr_merged` 时会连备份一起删（实测过），而只看顶层的统计完全看不见它 |
 | 交付物出到 `dist/<book-id>/`，名字带日期段 | 原名字只有 `<title>.epub`：两次运行直接覆盖，回滚只能靠回忆时间点 |
 | 页图名**容忍补零差异**（三个模块同一口径） | `pdftoppm` 按页数决定位宽（9 页的书出 `p-1.png`），页级 JSON 一律 `p-001.png`。实测 9 页的书：`make_review` 直接 `FileNotFoundError` 让整轮 `all` 在最后一步失败；`run_layout` 全部「跳过（缺页面图）」而**退出码 0**，脚注静默降级 |
 | 表格列数必须**恰好等于**表头 | 多列时旧版照读前 7 列，C 的「替换整行」里有一个未转义的 `|` 就会静默截断，而回填是整行覆盖——等于删正文 |
 | 重跑 `verify` **保留人工裁决** | 旧版只恢复 `status`，`verdict`/`replacement`/`note` 被机器新候选整条覆盖。更糟的是会产出「人工整行替换消失、机器新建议却标成已应用」这种自相矛盾的状态 |
-| 渲染/选源按**页号集合**判完整，不按“非空” | 渲染中断后 `pages/` 可能只有前若干页，续跑不会补齐；`ocr_layout` 只成功一页也会按优先级压住拥有全书的 `ocr_fix`。下游按现存文件枚举，**发现不了从未生成的页** |
+| 渲染/选源按**页号集合**判完整，不按“非空” | 渲染中断后 `pages/` 可能只有前若干页，续跑不会补齐；`ocr_layout` 只成功一页也会按优先级压住拥有全书的 `ocr_fix`。下游按现存文件枚举，**发现不了从未生成的页**。另：渲染前 `_clear_page_images()` 清旧页图——换书后新书更短时，旧书多出来的尾页 PNG 会一直留着、变成别人的正文 |
+| WebUI 重跑阶段**从 manifest 恢复参数**，请求体只作覆盖 | 重跑界面上没有参数表单，前端发的就是空对象。若直接用请求参数，任务用 `text_layer=off` 跑的书重跑 `md` 会退回默认 `verify`，`ocr_text` 重新参与选源，重排结果和上一次不一样；`render/ocr/textlayer` 还会因缺 `--pdf` 当场 `sys.exit`（PDF 是在「新建任务」里传的）。`server.restore_params()` / `restore_input()` 负责，manifest 缺失时退回显式参数 |
+| audit 候选**按上下文定位到具体实例** | 同页出现多处同一个错词时，旧代码取「第一个含该词的行」再改「行内第一次出现」，于是第二条候选指向前一个实例——裁决是 B（整行覆盖），回填时改坏本该保留的那一处。现在用候选自带 `ctx`（命中点前 20 字 + 后 18 字，锚点固定在第 20 字符）与每处实例的等长窗口比相似度，最高分领先 `INSTANCE_MARGIN` 且过 `INSTANCE_MIN_SCORE` 才采信；认不出就降级成 `?` + L3 |
 | WebUI 后端用**纯标准库**，不引 FastAPI | OCR 要跑在已装好 GPU 依赖的解释器上（`E:/ocr-venv`）。为了一个本地界面让用户再动那套环境，代价远大于收益；单用户工具只需要一个线程化 HTTP server + SSE |
 | 前端**零构建**（原生 ES module） | 无 npm/无 CDN/可离线，`bookflow.py ui` 一条命令就能起完整界面。代价是没有组件生态——对这个规模的界面不值得 |
 | 回填**必须** `confirm: true` + 先干跑 | 回填会原地覆写页级 JSON，一次误点不可逆。界面强制走「预览 → 确认 → 执行」，且预览复用 `apply_decisions.plan()`，不重写判定逻辑 |

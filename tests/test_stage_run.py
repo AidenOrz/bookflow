@@ -571,7 +571,7 @@ class TestPdfIdentityGuard(unittest.TestCase):
 class TestDisagreeSourceGuard(unittest.TestCase):
     """stage_disagree 的源守卫：拒绝「正文其实来自文字层」的目录。
 
-    背景（实测，见 docs/MEMORY.md 第 59 条）：ocr_dir() 的优先级让
+    背景（实测，见 docs/MEMORY.md 第 80 条）：ocr_dir() 的优先级让
     ocr_layout > ocr_text，而 lacan 的 ocr_layout 是文字层加 region 标签
     派生出来的（正文 100% 相同）。于是 disagree 实际比的是「文字层 vs OCR」，
     产出 2826 条候选，其中 45% 是断行错位噪音。hegel 没有文字层，

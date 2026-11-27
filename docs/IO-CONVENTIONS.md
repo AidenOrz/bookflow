@@ -224,7 +224,7 @@ cover.jpg、review.png）**全部平铺在同一层**，没有任何分组；其
 
 `ocr` `ocr_fix` `ocr_layout` `ocr_merged` `ocr_text` `ocr_text_raw` `ocr_alt` `ocr_medium`
 —— 8 个目录名，谁先谁后靠 `bookflow.py:918` 的 `OCR_DIRS` 元组定义，而这个顺序
-**有实测踩坑史**（`ocr_layout` 静默反压 `ocr_merged`，见 docs/MEMORY.md 第 9 条）。
+**有实测踩坑史**（`ocr_layout` 静默反压 `ocr_merged`，见 docs/MEMORY.md 第 30 条）。
 新增一档就得改元组、改 `prune` 的 targets、改 `.gitignore`、改文档——四处联动。
 
 ### O10. 备份目录藏在被备份的目录**内部**
@@ -384,9 +384,13 @@ bookflow/                          ← 仓库（只有代码/文档/测试入库
 
 **三条硬约束**（与 `pagedoc.py` 现有的纪律一致）：
 
-1. `input.sha256` 是**唯一**的输入身份。换了 PDF 必须能被检测到——现在
-   `stage_textlayer` 只比 `realpath`（`bookflow.py:652`，路径相同 ≠ 内容相同），
-   而且只写在被 `prune` 删掉的 `.meta` 和几百份页 JSON 里（I1）。
+1. `input.sha256` 是**唯一**的输入身份。换了 PDF 必须能被检测到——**已落地**，
+   判据是 `bookflow.guard_pdf_identity()`：指纹不同且有派生产物时默认 `sys.exit`，
+   `--force` 才作废 `pages/`、各 `ocr*` 目录、报告与 `manifest.stages`；
+   `review/decisions.json` 挪进 `work/.backup/decisions/<ts>/` 而不是删除。
+   `stage_textlayer` 另把 `sha256` 记进 `_textlayer.meta` 并在重抽判定里比内容。
+   早先只有比 `realpath` 的软检查（路径相同 ≠ 内容相同），`check_pdf()` 更是只打印
+   一句提示就放行（I1 就是这么发生的）——**有了判据却只用来提示，等于没有**。
 2. `stages[*].status` 取 `ok | degraded | failed | skipped`。**没有这条，
    目录存在 ≠ 阶段跑完**（O5 就是这么发生的）。
 3. 路径一律**相对工作目录根**、正斜杠。禁止绝对路径（I1 的悬空路径就是这么来的）。
@@ -408,7 +412,9 @@ bookflow/                          ← 仓库（只有代码/文档/测试入库
 ### 阶段 1（P0，不动任何文件名，风险最低）
 
 1. 新增 `<work>/manifest.json`：`render` 阶段写 `input{sha256,pages}`，
-   各阶段补 `params` 与 `stages[stage].status`。
+   各阶段补 `params` 与 `stages[stage].status`。**`params` 另外被 WebUI 复用**：
+   重跑单个阶段时 `server.restore_params()` 从这里恢复参数（请求体只作覆盖），
+   否则任务用 `text_layer=off` 跑的书重跑 `md` 会退回默认 `verify`、选源悄悄变。
 2. 交付物改出到 `dist/<book-id>/<book-id>__<slug>__<YYYYMMDD>.epub`；
    `out/` 位置不变（保留兼容）。
 3. 补 `.gitignore`：`ocr_text/` `ocr_text_raw/` `dist/` `runs/` `input/**/source.*`；
@@ -563,7 +569,7 @@ Get-FileHash out\book.md, run-guixun\out\book.md, run-sengguan\out\book.md, run-
 | 走法 | 成书里的错字 | 结论 |
 |---|---|---|
 | 不回填，直接出书（基线） | 介人 2、归人 1、中士 1、既使 2、人狱 1、加人 1 = **8 处**（6 类） | — |
-| 回填 `ocr_merged`，**只重跑 `md`** | **与基线完全相同，8 处一个没少** | 裁决被静默丢弃（docs/MEMORY.md 第 9 条） |
+| 回填 `ocr_merged`，**只重跑 `md`** | **与基线完全相同，8 处一个没少** | 裁决被静默丢弃（docs/MEMORY.md 第 30 条） |
 | 回填 `ocr_merged`，**再 `layout --force`**，再 `md` | **0 处** | ✅ 唯一有效路径 |
 
 `book.md` 手改的实测：把「见勒」改成「贝勒」并追加一行注释，重跑 `md` 后**两个改动全部消失**
