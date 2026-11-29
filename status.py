@@ -277,7 +277,7 @@ def _chosen_source(root):
 # 裁决表状态
 # ---------------------------------------------------------------------------
 def _decisions(root):
-    """待裁决队列：多少条、怎么分布、谁产的、能不能看图。"""
+    """待裁决队列：多少条、怎么分布、谁产的、能不能看图、租约在谁手上。"""
     import decisions as dec
     p = paths.decisions_path(root)
     if not os.path.exists(p):
@@ -292,12 +292,15 @@ def _decisions(root):
     stats = {"A": 0, "B": 0, "C": 0, "?": 0}
     status = collections.Counter()
     locatable = 0
+    by = collections.Counter()
     for e in items:
         v = e.get("verdict") or "?"
         stats[v] = stats.get(v, 0) + 1
         status[e.get("status") or "pending"] += 1
         if e.get("page") and e.get("y0") is not None:
             locatable += 1
+        if e.get("by"):
+            by[str(e["by"])] += 1
     src = doc.get("source") or {}
     out = {
         "present": True,
@@ -316,7 +319,14 @@ def _decisions(root):
                    "a_engine": src.get("a_engine") or {},
                    "b_engine": src.get("b_engine") or {},
                    "bucket": src.get("bucket") or ""},
+        # 归属：有人判过的才出现。人机协同必须能事后区分"谁判的"。
+        "by": dict(by),
     }
+    try:
+        import lease
+        out["lease"] = lease.state(doc)
+    except Exception as e:       # noqa: BLE001  租约是可选能力，缺了不影响状态汇总
+        out["lease"] = {"present": False, "unavailable": str(e)}
     return out
 
 
@@ -760,6 +770,14 @@ def to_text(st):
         s = d.get("source") or {}
         L.append("   来源：A=%s ｜ B=%s ｜ 分桶 %s"
                  % (s.get("a") or "?", s.get("b") or "?", s.get("bucket") or "-"))
+        if d.get("by"):
+            L.append("   归属：%s" % ", ".join("%s×%d" % (k, v) for k, v in d["by"].items()))
+        ls = d.get("lease") or {}
+        if ls.get("active"):
+            L.append("   租约：%s（%s）到 %s" % (ls.get("owner"), ls.get("role"),
+                                              ls.get("expires")))
+        elif ls.get("expired"):
+            L.append("   租约：已过期（原持有者 %s，%s）" % (ls.get("owner"), ls.get("expires")))
 
     L.append("")
     L.append("-- 质检 --")

@@ -12,6 +12,7 @@
 python bookflow.py doctor                        # 环境能不能跑，缺什么会让哪个阶段跑不了
 python bookflow.py status --work runs/lacan      # 这本书到哪一步、卡在哪、下一步做什么
 python bookflow.py status --all-runs --json      # 同上，机器可读（stdout 只有一份 JSON）
+python bookflow.py review --work runs/lacan --n 20 --json   # 领一批待裁决项（切片图 + 索引）
 ```
 
 **不要**用 `ls` 翻 `work/` 目录判断进度，也不要自己写脚本解析 `report.json` /
@@ -53,7 +54,7 @@ python bookflow.py status --work <...> --check        # 附带环境自检
 | `run` | `id/path/layout/title/pages/progress{done,total,percent,current}/source_pdf/input_sha256` |
 | `stages` | 固定 9 项（`manifest.STAGES`），每项 `stage/status/at/count/detail/can_run/why_not/inferred`。`status ∈ ok\|degraded\|failed\|skipped\|missing`；`can_run=false` 时 `why_not` 是**人话理由**（不是「缺文件」） |
 | `ocr` | `dirs[]`（每项 `name/pages/covered/want/coverage/updated/producers/in_priority`）+ `chosen`（md 实际会读哪个）+ `chosen_reason` |
-| `decisions` | `present/total/pending/stats{A,B,C,?}/status/locatable/unlocatable/source{a,b,queue_from,a_engine,b_engine,bucket}/revision/path` |
+| `decisions` | `present/total/pending/stats{A,B,C,?}/status/locatable/unlocatable/source{a,b,queue_from,a_engine,b_engine,bucket}/by/lease/revision/path` |
 | `qa` | `stored`（report.json 里存了什么，含每份清单的 `kept` 与上限 `cap`）+ `recount`（重算 book.md 的全量，`para_total/para_kinds/para_sample[{kind,line,page,text}]/notes/dashes`）+ `delta{para_report,para_recount,truncated}` |
 | `artifacts` | `report[]`（文件名/字节/路径）、`epub`、`sheets[]`（已有的切片图批次） |
 | `next` | **唯一**的下一步：`{stage,status,can_run,why_not,say}` |
@@ -78,7 +79,30 @@ python bookflow.py doctor [--json]
 第一版把它们算进 `blocked_stages`，于是自检在一台一切正常的机器上说「epub 跑不了」——
 自检说一次假话，人就再也不看它了。
 
-### 2.3 单条切片图直达
+### 2.3 `bookflow.py review` — 领一批待裁决项
+
+```powershell
+python bookflow.py review --work runs/lacan --n 20 --json          # 切一批，输出索引 JSON
+python bookflow.py review --work runs/lacan --list-only            # 只做批次规划，不出图
+python bookflow.py review --work runs/lacan --start 20 --n 20       # 第二批
+python bookflow.py review --work runs/lacan --only eyes|noise|all   # 按差异类型过滤（默认 eyes）
+```
+
+产物成对落在 `report/`：
+
+```
+report/review-0001.png     # 竖拼的对照图（一屏 N 条，模型看图用）
+report/review-0001.json    # 索引：图上第 k 条 <-> 裁决 key 的唯一桥梁
+```
+
+索引 `tiles[].no` 从 1 开始，**与图上的编号一致**，顺序与 `decisions.json` 一致。
+模型答「3) B」就对应 `tiles[2].key`。
+**定位失败的条目全部进 `skipped[]` 并带原因**——不许静默丢（那是丢证据）。
+
+把答案写回去走 `POST /api/runs/{id}/decisions`（见 API.md §4），或先 `lease acquire`
+（见 `lease.py` / `webui/API.md` 的租约一节）。
+
+### 2.4 单条切片图直达
 
 ```
 GET /api/runs/{id}/crop?page=p-021.png&y0=1436.3&context=1
@@ -87,7 +111,7 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 
 `context` 是上下各带几行（默认 5）。实测体积：`context=5` → 2087×2452 / 168 KB，
 `context=1` → 2087×732 / 73 KB，`context=0` → 1762×396 / 101 KB。
-逐条拉 1500 条 ≈ 250 MB，所以批量裁决要走切片图批次（`review_sheet.py`），不要循环打 `/crop`。
+逐条拉 1500 条 ≈ 250 MB，所以**批量裁决一律用 `review` 阶段**，不要循环打 `/crop`。
 
 ---
 
@@ -109,7 +133,28 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 
 ---
 
-## 4. 裁决的分级：什么时候该让 agent 上场
+## 4. 人机协同：谁在改这本书
+
+多 agent / 人机同时校对同一本书时，用**租约**避免互相覆盖（`decisions.json` 顶层的
+`lease` 块，见 [webui/API.md](webui/API.md) §4「租约」）：
+
+```powershell
+python lease.py --work runs/lacan status
+python lease.py --work runs/lacan acquire --owner "agent:claude" --role agent --ttl 60 --json
+python lease.py --work runs/lacan extend --token <T> --ttl 60
+python lease.py --work runs/lacan release --token <T>
+```
+
+三条约定：
+
+1. **租约不推高 `revision`**。`revision` 的语义是「裁决**内容**被改过几次」，租约是协作状态。
+2. 过期的租约视为无人持有，但 `status` 会如实报 `expired: true` 与原持有者——
+   这样你能看出「上一个 agent 卡住了」，而不是以为自己被永久锁在外面。
+3. 人是最终裁决者：`acquire --force` 可以接管，并在 `lease.took_over_from` 留下原持有者。
+
+---
+
+## 5. 裁决的分级：什么时候该让 agent 上场
 
 详见 [PROMPTS.md](PROMPTS.md)。对 agent 只有一句话：**只输出「哪一处、该用哪个字」的结构化判定，
 改由脚本执行**。不要输出改写后的全文——一旦输出全文就无法确认它只改了该改的地方。
@@ -124,13 +169,13 @@ L0 确定性规则（脚本自动）→ L1 看图裁决（多模态模型，一�
 
 ---
 
-## 5. 一份典型的 agent 工作循环
+## 6. 一份典型的 agent 工作循环
 
 ```
 1. status --json            -> 读 next：它说跑什么就跑什么，说 why_not 就先解决 why_not
-2. 领待裁决清单（WebUI 或切片图批次）-> 拿到每条的原页图与 A/B 两侧文本
+2. review --n 20 --json     -> 拿到 tiles[]（含 crop 图与 A/B 两侧文本）
 3. 看图/读文，逐条判 A/B/C/?  -> 只输出判定，不改原文
-4. POST /decisions（带 base_revision）
+4. POST /decisions（带 base_revision 或 lease_token）
 5. POST /apply/preview      -> 看 counts：apply / already / missing 各多少
 6. POST /apply（confirm）   -> 回填 + 自动重跑 layout/md/epub
 7. status --json            -> 回来确认 blocked=false、pending 减少、epub 更新
@@ -142,7 +187,7 @@ L0 确定性规则（脚本自动）→ L1 看图裁决（多模态模型，一�
 
 ---
 
-## 6. 文档地图
+## 7. 文档地图
 
 | 想知道什么 | 看哪 |
 |---|---|

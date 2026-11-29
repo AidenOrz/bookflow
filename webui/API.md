@@ -156,6 +156,10 @@ data: {"job_id":"job-1","status":"done","rc":0}
 ```json
 {
   "total": 1515, "pending": 716, "revision": 2,
+  "lease": {"present": true, "active": true, "expired": false,
+            "owner": "agent:claude", "role": "agent", "token": "9f2c…",
+            "since": "2026-11-28T23:10:00", "expires": "2026-11-29T00:40:00",
+            "ttl_minutes": 90, "keys": ["p-021.png@1436.3"], "remaining_seconds": 5412},
   "stats": {"A": 505, "B": 294, "C": 0, "?": 716},
   "source": {"a": "ocr_fix", "b": "ocr_tess",
              "a_engine": {"producers": {"rapidocr-repair 3.10.0": 8}},
@@ -172,6 +176,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
         "diff":[{"op":"replace","a":"已","b":"己"}],
         "occ":{"line":9,"col":22,"ordinal":1,"total":2},
         "need_line_confirm": false,
+        "by": "人:小王", "at": "2026-11-28T22:41:07",
         "crop_url":"/api/runs/run-lacan/crop?page=p-021.png&y0=1436.3",
         "page_url":"/api/runs/run-lacan/page?page=p-021.png"}
      ]}
@@ -182,10 +187,19 @@ data: {"job_id":"job-1","status":"done","rc":0}
 - `groups` 按条数降序，`unlocated` 永远单独给、永远排在最前（`groups` 里不含它们）。
 - `diff[].op` ∈ `equal|replace|insert|delete`。
 - **`revision` 是并发基线**：前端提交时必须原样带回（见 POST）。
+- **`lease` 是「现在谁在改」**（见下面「租约」小节）：`active: true` 时校对页必须把持有者、
+  `expires` 与 `keys` 显示出来并**禁用提交**（否则用户敲完几十条才在提交时吃 409）。
+  `expired: true` 表示上一个持有者已超时——此时可以照常提交（过期等于无人持有），
+  但要提示「agent:claude 的租约已于 00:40 超时」，让人知道对面可能是崩掉的进程。
+  没有裁决表时（`missing: true`）这个键仍然存在，值为 `state({})` 的空形状，前端不必判 undefined。
 - `source` 是这份队列**是哪两个引擎**对出来的（由 `disagree.py` 落盘）：`a_engine`/`b_engine` 里
   是 `{producer 描述: 命中页数}` 与 `{engine 参数字典: 次数}`。界面上要显示「A 侧 X ｜ B 侧 Y」——
   人判之前必须先知道这两个候选是谁读出来的。
 - `occ` 表示「这一条是同一行里的第几处」（`total > 1` 时界面显示「本行第 N 处 / 共 M 处」）。
+- `by` / `at` 是归属：谁判的、什么时候判的。**没有判过的条目是空串**（不是 `null`），
+  界面对空串不显示即可。它们只在真正改变了 `verdict`/`replacement` 时写入，没变的条目
+  保留原值——这套字段让「同一处被改了两次」这条停止条件第一次变得可执行
+  （`PROMPTS.md` 的停止条件，此前因为文件里没有任何归属信息而无法落地）。
 - **`need_line_confirm: true` 的条目必须禁用一键 A/B**：机器认不出是哪一处，只允许整行输入。
   只禁按钮不够，键盘快捷键也要在同一处拦住。
 
@@ -194,19 +208,113 @@ data: {"job_id":"job-1","status":"done","rc":0}
 
 ```json
 {"base_revision": 2,
+ "lease_token": "9f2c…",
+ "actor": "人:小王",
  "updates": [{"key":"p-021.png@1436.3","verdict":"B"},
              {"key":"p-031.png@994.0","verdict":"C","replacement":"整行原文改好后的完整一行"}]}
 ```
 
 返回 `{"changed": 4, "skipped": 21, "errors": [], "revision": 3}`。
 
+- `lease_token` **可选**：有活跃租约时必须带上 `/lease` 拿到的那个 token，否则 409。
+  没有活跃租约时带不带都一样——不带 token 且没人持锁的行为与加租约之前**一字不差**，
+  老前端与旧脚本不用改一个字（这是硬约束，不是懒惰）。
+- `actor` **可选**：归属标记，只在真正改了 `verdict`/`replacement` 的条目上写进 `by`。
+  有活跃租约时优先用租约的 `owner`（这批活是它领的），其次用 `actor`，都没有时写 `"webui"`。
+  `at` 是本地 ISO 秒级时间。**没变的条目保留原来的 `by`/`at`**——那是历史，抹掉等于伪造审计记录。
+
 - **`base_revision` 必填**：必须是拉取清单时拿到的那个 `revision`。缺了直接 400——
   把「没带」当成「不设防」是唯一能绕过并发保护的姿势，而绕过它的人恰恰不知道有这层保护。
 - 与磁盘不一致 → **409** 且一个字节都不写（`detail` 里带 `revision 2 -> 5`）。
+  租约冲突同样是 409，但 `detail` 是 `持有者：agent:claude`——两种 409 的处置动作不同（刷新重提
+   vs 等/超时/接管），必须能从响应里分辨出来，不能糊成一句「冲突」。判断顺序是**先 revision 后租约**：
+  revision 不一致时整个视图都是旧的，那时报「谁在改」给的是一个可能已经过时的答案；刷新之后
+  租约自然跟着更新，再判它才有意义。（`lease.acquire` 里是同一个顺序，同一套语义不写两遍。）
   这是用来挡「人打开页面后 AI 提交了一批结果、人再提交旧页面里的结果」的：
   整批拒绝而不是逐条合并——两边都改过同一条时该由人决定谁对，不该由代码替人挑一边。
 - 前端收到 409 **不许清空本地未提交的判定**（人刚敲的几十条不能因为一次冲突就消失），只提示刷新后重提。
 - 校验失败（key 不存在、C 缺 replacement、B/C 缺 y0）→ 400，`errors` 里逐条说明，**一个字节都不写**。
+
+### 租约：谁在改这本书的裁决表
+
+`revision` 闸门解决的是「同时写」的原子性：不一致就 409、一个字节不写。但它回答不了
+**现在谁在改**——人打开校对页、agent 同时在跑批，双方各拿一次 409 再各自刷新重试，
+形成拉锯；而且没人知道对面是谁、还要多久、改哪一批。
+
+租约是 `decisions.json` 顶层的一个**可选**块（`lease.py` 负责读写）：
+
+```json
+{"owner": "agent:claude", "role": "agent", "token": "9f2c…",
+ "since": "2026-11-28T23:10:00", "expires": "2026-11-29T00:40:00",
+ "ttl_minutes": 90, "keys": ["p-021.png@1436.3"],
+ "took_over_from": "人:小王"}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `owner` | 自由字符串（`人:小王` / `agent:claude`），**只做展示与比对，不做鉴权**。 |
+| `role` | `human` 或 `agent`。不是权限模型，只是让界面能说「agent 正在处理」而不是「某人」。 |
+| `token` | 领取/续期/释放/提交时用它证明「锁在我手上」。 |
+| `since` / `expires` | 本地 ISO 秒级。`expires` 早于现在 = 过期 = 无人持有。 |
+| `ttl_minutes` | 领取时给的时长；`extend` 不传 `ttl` 时沿用它，绝不悄悄涨成默认 90。 |
+| `keys` | 可选，本批要动的 key 列表（agent 领一批活时填），用于「这一批归谁」。 |
+| `took_over_from` | 只在发生过抢占（`force`）时出现，记原持有者。 |
+
+三条语义，每条都对应一个真实的失败姿势：
+
+1. **缺 `lease` 块 = 加租约之前的行为，一字不变。** 仓库里三本旧书的裁决表都没有这个块，
+   它们必须照旧可读可写可回填——所以所有读写路径都不许把这个键当成必需。
+2. **租约不推动 `revision`。** `revision` 的语义是「裁决**内容**被改过几次」。领一次锁就
+   推一格的话，所有开着的校对页立刻失效，而这正是租约要消除的拉锯。（实现上靠 `write()`
+   的 `_decision_signature` 天然成立，但它是一条**约定**，所以有回归用例钉着。）
+3. **过期租约 = 无人持有，但 `expired: true` 与原持有者要如实报出来。** 直接当「没有租约」
+   会让人以为从来没人锁过，看不出「上一个 agent 卡住了」；而从文件里删掉它则会让「谁曾经
+   锁住这本书」这条复盘证据消失。它在下一次 acquire/release 时才被覆盖。
+
+### GET /api/runs/{id}/lease
+```json
+{"lease": {"present": true, "active": true, "expired": false,
+           "owner": "agent:claude", "role": "agent", "token": "9f2c…",
+           "since": "2026-11-28T23:10:00", "expires": "2026-11-29T00:40:00",
+           "ttl_minutes": 90, "keys": [], "remaining_seconds": 5412},
+ "revision": 2}
+```
+
+- `present`：文件里有 lease 块（哪怕已过期）；`active`：`present` 且还没到 `expires`；
+  `expired`：`present` 且已到（**或 `expires` 坏掉**——坏字段按过期处理，否则一个笔误
+  就把这张表永久锁死）。`active` 不在最初的字段清单里，但 `status.py` 已经在读它，
+  而且「过期不拦人」这条语义只有靠它才说得清。
+- 多一个字段 `took_over_from` 时**只在发生过抢占（force）时出现**——没有这个键表示没人抢过，
+  而不是"不知道谁抢过"。`state()` 对老文档不补空键，所以字段集合会随文档变。
+- 没有裁决表时 **404**（租约住在裁决表顶层，无处可写），`error` 里说清先跑 `decisions` 阶段；
+  **文件在但 JSON 坏了是 500**（去查损坏原因）——都说成"找不到"会让人去重跑一个已经把文件
+  写坏了的阶段，而重跑会覆盖掉那份损坏证据。
+  这与「没有租约」又是两件事：没有裁决表是 404，没有租约是 200 + `present: false`。
+
+### POST /api/runs/{id}/lease
+```json
+{"owner": "agent:claude", "role": "agent", "ttl_minutes": 60,
+ "keys": ["p-021.png@1436.3"], "base_revision": 2, "force": false}
+```
+
+成功 **200**：`{"token": "9f2c…", "lease": {…同上…}, "revision": 2}`（`revision` 不变）。
+
+- `owner` 必填（空 -> 400）；`role` 只能是 `human|agent`；`ttl_minutes` 缺省 90，必须 > 0。
+- `base_revision` 可选：给了就必须与磁盘一致，否则 409（`kind=revision`）。它的用途是
+  「别在过期视图上领锁」——不是防并发写，那是 `/decisions` 的事。
+- 活跃租约存在且 `owner` **不同** -> 409（`kind=lease`），`detail` 是 `持有者：agent:claude`。
+- `force: true` 才可抢占，并把原持有者记进 `lease.took_over_from`——人接管卡住的 agent 用这条。
+  `force` **不**绕过 `base_revision`：抢占是「接管卡住的人」，不是「我的视图过期了」的免责。
+- 同一 `owner` 再调一次 = **续期**，`token` 保持不变。换 token 会让正在跑的 agent 手里那枚
+  立刻失效，于是它自己把自己锁在门外（它每批活开始前都会 acquire 一次）。
+
+### DELETE /api/runs/{id}/lease
+请求体 `{"token": "9f2c…"}`。成功 200 `{"token": "", "lease": {present:false,…}, "revision": 2}`。
+
+- token 不匹配 -> 409；**没有租约** -> 200 + `{"ok": false, "reason": "..."}`，不算异常
+  （重复释放是安全的，脚本不必特判）。
+- 只有这条路能真正从文件里删掉租约。`decisions.write()` 默认「磁盘上有就沿用」，
+  防止回填/decisions 重跑这类无关写盘把别人正持有的锁静默删掉。
 
 ### GET /api/runs/{id}/crop?page=p-021.png&y0=1436.3&height=70
 按行 y 坐标从 `pages/p-021.png` 裁一条高分辨率切片（上下各留 8px 视觉留白）。
@@ -231,6 +339,10 @@ data: {"job_id":"job-1","status":"done","rc":0}
 ```
 
 `confirm` 必须为 `true`，否则 400（防止误点）。
+
+可选 `lease_token`：有活跃租约时不带（或带错）-> **409**。回填是**破坏性**动作
+（原地覆写页级 JSON），不能与另一边并发；这里没有 doc 在手，后端按需读一次裁决表。
+
 返回 `{"job_id": "job-9"}`，用 SSE 看进度。
 默认 `then` 就是 `["layout","md","epub"]`——**缺了 layout 那一环裁决成果会被静默丢弃**。
 
@@ -313,4 +425,9 @@ data: {"job_id":"job-1","status":"done","rc":0}
 | 参数非法 / 契约不符 | 400 |
 | run 不存在 | 404 |
 | 有 job 正在跑，重复启动 | 409 |
+| 裁决表被别的持有者锁着（租约冲突 / 提交或回填时 token 不匹配） | 409 + `detail: "持有者：X"` |
+| `revision` 不一致（你的视图过期了） | 409 + `detail: "revision 2 -> 5"` |
+| 租约参数非法（owner 空、role 不在 human/agent、ttl <= 0） | 400 |
+| 租约接口但还没有裁决表（租约住在它顶层） | 404 |
+| 裁决表存在但 JSON 读不出来（损坏/无权限） | 500 + 说清「读不出来」 |
 | 后端内部异常 | 500 + `{"error": ...}` |

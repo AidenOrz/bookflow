@@ -12,18 +12,35 @@ page 带 .png 后缀）。旧版 apply_decisions.py 把 20 条裁决硬编码在
     {"version": 1,
      "source": {"a": "ocr_fix", "b": "ocr_alt", "queue_from": "disagree"},
      "match": {"y_tol": 1.0, "require_single_segment": false},
+     "lease": {"owner": "agent:claude", "role": "agent", "token": "…",
+               "since": "2026-11-28T23:10:00", "expires": "2026-11-29T00:40:00",
+               "ttl_minutes": 90, "keys": ["p-021.png@1436.3"],
+               "took_over_from": "人:小王"},
      "decisions": [
        {"key": "p-015.png@2109.6", "page": "p-015.png", "y0": 2109.6,
         "A": "整行原文", "B": "整行新版",
         "verdict": "A|B|C|?", "replacement": null,
         "level": "L1|L3", "note": "说明",
-        "status": "pending|applied|missing"}]}
+        "status": "pending|applied|missing",
+        "by": "人:小王", "at": "2026-11-28T22:41:07"}]}
 
   * `key = page + "@" + y0` 是**稳定主键**，取代列表下标；
   * `verdict=C` 时用 `replacement` **整行覆盖**；
   * `status` 由 apply_decisions.py 回写（applied/missing），让"跑过一遍"可观测、可幂等；
   * `match.require_single_segment` 只是兼容开关：true 退回旧版"只替换单一差异段"的行为，
     默认 false（整行覆盖）——旧版正是在这里静默丢掉了多差异段的那几条裁决。
+
+## 两个可选块（没有 = 本文件存在之前的全部行为，一字不变）
+
+  * 顶层 `lease`：人机协同的交接锁，见 lease.py。**缺这个键就是旧文档**，所有
+    读写路径都不许因此报错——仓库里三本旧书的裁决表都还没有它。
+    它**不参与 revision 的计算**（revision 的语义是"裁决内容被改过几次"）。
+  * 每条裁决可选 `by` / `at`：谁判的、什么时候判的。实测 `runs/lacan/review/
+    decisions.json` 的 1515 条原本只有 A/B/key/level/note/page/replacement/status/
+    verdict/y0 十个字段，事后根本分不清"这条是人判的还是模型判的"，于是审计、复盘，
+    以及 PROMPTS.md「同一处被改了两次要停下来转人工」这条停止条件全都无从执行。
+    只有**真正改变了 verdict/replacement** 的条目才写这两个字段；没变的条目保留原值
+    （那是历史，抹掉就等于伪造审计记录）。
 
 本模块是**纯函数 + 读写**，不做任何裁决、不碰 OCR 目录里的文本，只做格式归一。
 bookflow.py 的 decisions 阶段直接 import 它。
@@ -148,6 +165,17 @@ def _norm_entry(e):
         d["need_line_confirm"] = True
     else:
         d.pop("need_line_confirm", None)
+    # by/at 同 occ 的理由：没有就**不补空值**。补一个 null 会让老裁决表的 JSON
+    # 多出两个键，逐字节比对与 write() 的幂等断言全部失效——而 write() 的幂等
+    # 正是靠"内容没变就不 +revision"判的。
+    for k in ("by", "at"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            d[k] = v.strip()
+        else:
+            d.pop(k, None)
+    # lease 是顶层协作状态，条目上不该有它；误带进来会跟着条目一起被 merge/写盘。
+    d.pop("lease", None)
     return d
 
 
@@ -688,6 +716,7 @@ def merge(*objs):
     merged = {}          # dict 保序：键首次出现的位置不变，值被后者整条替换
     source = dict(DEFAULT_SOURCE)
     match = dict(DEFAULT_MATCH)
+    lease = {}
     for o in objs:
         if o is None:
             continue
@@ -695,17 +724,25 @@ def merge(*objs):
             entries = o.get("decisions") or []
             source.update(o.get("source") or {})
             match.update(o.get("match") or {})
+            # 租约跟着**旧**文档走：decisions 阶段重跑是在"备料"，不是"交接"。
+            # 不带上它的话，agent 正持有的锁会在一次 `bookflow.py decisions` 之后
+            # 凭空消失，而对方只会在下一次写盘时发现锁没了——本项目最怕的静默变更。
+            if isinstance(o.get("lease"), dict) and o["lease"] and not lease:
+                lease = dict(o["lease"])
         else:
             entries = o
         for e in entries:
             e = _norm_entry(e)
             merged[e["key"]] = e
-    return {
+    out = {
         "version": SCHEMA_VERSION,
         "source": source,
         "match": match,
         "decisions": list(merged.values()),
     }
+    if lease:
+        out["lease"] = lease
+    return out
 
 
 def normalize(data):
@@ -724,6 +761,14 @@ def normalize(data):
     m.update(out.get("match") or {})
     out["match"] = m
     out["revision"] = revision_of(out)
+    # lease 原样保留（只做形状检查，不补空值）：它是"现在谁在改"的协作状态，
+    # normalize 的职责是补齐**裁决内容**的缺省字段，不是替租约编一个持有者。
+    # 坏形状（不是 dict）直接丢掉——但绝不因此让整份裁决表读不出来。
+    lease = out.get("lease")
+    if isinstance(lease, dict) and lease:
+        out["lease"] = dict(lease)
+    else:
+        out.pop("lease", None)
     out["decisions"] = [_norm_entry(e) for e in (out.get("decisions") or [])]
     return out
 
@@ -783,6 +828,20 @@ def validate(data):
             probs.append(where + " verdict=C 但缺 replacement")
         if e.get("verdict") in ("A", "B", "?") and e.get("replacement") is not None:
             probs.append(where + " verdict=%s 时 replacement 必须为 null" % e.get("verdict"))
+        # by/at 是可选归属字段（见文件头 schema）。只查类型：给了就必须是字符串，
+        # 因为它们在界面上要原样显示、在 status.py 里要按值计数，混进 dict/list
+        # 会让"%s×%d"那种统计悄悄变成一串 Python repr。没有这两个键是合法的——
+        # 1515 条 lacan 裁决里一条都没有，不能因此判整份不合法。
+        # 变量名不能用 k：上面那个 k 是条目的 key，复用会让报错信息悄悄串台。
+        for field in ("by", "at"):
+            if e.get(field) is not None and not isinstance(e.get(field), str):
+                probs.append(where + " %s 必须是字符串：%r" % (field, e.get(field)))
+    # 顶层 lease 同理：只查"给了就必须是个对象"，不查内部字段的合法性。
+    # 租约是**协作状态**，它坏了只该让人重新领一次，没资格把整份裁决表判成非法
+    # 而挡住 apply（那等于一个过期租约把全书回填锁死）。
+    lease = data.get("lease")
+    if lease is not None and not isinstance(lease, dict):
+        probs.append("lease 必须是对象")
     return probs
 
 
@@ -814,7 +873,7 @@ def _decision_signature(doc):
             for e in (doc.get("decisions") or [])]
 
 
-def write(path, data):
+def write(path, data, keep_lease=True):
     """写 decisions.json（统一走 jsonio：先落 .tmp 再 rename，中途崩溃不留半个文件）。
 
     revision 的语义是「**内容**被人改过几次」，所以：
@@ -842,6 +901,16 @@ def write(path, data):
         doc["revision"] = revision_of(old)
     else:
         doc["revision"] = revision_of(old) + 1
+    # 磁盘上已有租约、这次写盘却没带 lease 时，**沿用磁盘上的那份**。
+    # 理由：回填（apply_decisions.writeback）、decisions 重跑、table --import
+    # 三条路径都是「读出来—整份写回」，任何一条忘了原样带 lease，都会把别人正
+    # 持有的锁静默删掉。租约不是裁决内容，一次无关的写盘没有资格顺手清掉它；
+    # 真正清它只有一条路：lease.release()（它显式传 keep_lease=False）。
+    # 反过来说，**想删租约就必须显式说**：光"没带 lease 键"不能表达"我要删掉它"，
+    # 否则任何一条老路径漏带 lease 都会变成静默解锁，那比漏带更难查。
+    if keep_lease and "lease" not in doc and old is not None \
+            and isinstance(old.get("lease"), dict) and old["lease"]:
+        doc["lease"] = dict(old["lease"])
     jsonio.write(path, doc, indent=1)
     return doc
 

@@ -48,6 +48,7 @@ if ROOT not in sys.path:
 
 import decisions as dec        # noqa: E402
 import jsonio                  # noqa: E402
+import lease as lease_mod      # noqa: E402
 import manifest as mf          # noqa: E402
 import paths                   # noqa: E402
 import runs                    # noqa: E402
@@ -311,6 +312,19 @@ def _load_decisions(run_root):
         return None, p
 
 
+def _lease_conflict_of(run_root, token):
+    """有活跃租约且 token 不匹配 -> 冲突 dict；否则 None（含裁决表读不出来）。
+
+    给 /apply 用的：那条路径手里没有 doc，按需读一次。读不出来时**放行**——
+    裁决表缺失/坏掉时 apply_decisions.py 自己会明确报错，在这里变成一个 409
+    「有人持锁」只会把真正的原因藏起来（本项目最怕的那种误导）。
+    """
+    doc, _p = _load_decisions(run_root)
+    if doc is None:
+        return None
+    return lease_mod.check(doc, token)
+
+
 def _diff_of(A, B):
     """字符级差异段（opcode 口径，前端照它渲染高亮，不再自己算）。"""
     from difflib import SequenceMatcher
@@ -336,6 +350,9 @@ def decisions_view(run_root, run_id, only="eyes"):
     if doc is None:
         return {"total": 0, "pending": 0, "stats": {}, "groups": [], "unlocated": [],
                 "revision": 0, "missing": True,
+                # 没有裁决表 = 没有租约（租约只能住在裁决表里）。这里给 state({})
+                # 而不是省掉这个键：契约里它永远存在，前端不必到处判 undefined。
+                "lease": lease_mod.state({}),
                 "path": mf.rel(run_root, path) if path else ""}
     import make_table as mt          # 复用项目的分组口径，不重写一套
     items = doc.get("decisions") or []
@@ -360,6 +377,7 @@ def decisions_view(run_root, run_id, only="eyes"):
                 "status": e.get("status") or "pending",
                 # 定位不可靠：这里的每一条都必须人工整行确认，不能批量采纳。
                 "need_line_confirm": bool(e.get("need_line_confirm")),
+                "by": e.get("by") or "", "at": e.get("at") or "",
             })
             continue
         if only != "all" and kind != only:
@@ -382,6 +400,9 @@ def decisions_view(run_root, run_id, only="eyes"):
             "source": doc.get("source") or {},
             # 前端提交时必须把它原样带回来：它是并发闸门的基线。
             "revision": dec.revision_of(doc),
+            # 现在谁在改这张表。校对页据此显示「agent 正在处理到 00:40」并禁用提交；
+            # 缺失/过期也如实给（expired=true 表示上一个持有者已超时，不是"没人"）。
+            "lease": lease_mod.state(doc),
             "missing": False, "path": mf.rel(run_root, path)}
 
 
@@ -406,10 +427,13 @@ def _item_view(run_root, run_id, e):
             "occ": e.get("occ") or None,
             # 定位不可靠 -> 界面必须要求「整行确认」，不能给一个 B 让人一键采纳。
             "need_line_confirm": bool(e.get("need_line_confirm")),
+            # 归属：谁判的、什么时候。没有就是空串（1515 条 lacan 裁决里一条都没有），
+            # 界面对空串不显示即可——补一个 null 反而让前端到处判两种"空"。
+            "by": e.get("by") or "", "at": e.get("at") or "",
             "crop_url": crop, "page_url": page_url}
 
 
-def apply_updates(run_root, updates, base_revision=None):
+def apply_updates(run_root, updates, base_revision=None, lease_token=None, actor=None):
     """把前端的裁决写进 decisions.json。**校验失败整份不写**（与 table --import 同口径）。
 
     `base_revision` 是并发闸门：前端提交时必须带上它**打开页面时看到的** revision，
@@ -420,20 +444,51 @@ def apply_updates(run_root, updates, base_revision=None):
     逐条合并听起来更好，但两边都改过同一条时还是要人决定「谁对」——而那正是
     应该被显式看见的冲突，不该由代码替人挑一边。
 
+    `lease_token` 是交接锁的令牌（见 lease.py / API.md §4 租约）：给了就必须与裁决表
+    上那枚一致。**没有活跃租约时 token 可有可无**——不带 token 且没人持锁，行为与
+    本模块出现之前一字不差，这条是硬约束（仓库里三本旧书的裁决表还没有 lease 块）。
+    有活跃租约却没带 token（或带错）→ 409，理由里写清是谁、持到什么时候。
+
+    `actor` 是「谁判的」，只在**真的改了裁决内容**时写进条目的 `by`。有活跃租约时
+    优先用租约的 owner（那才是这批活的归属），否则用 actor，再缺省 "webui"。
+
     返回 (changed, skipped, errors, conflict)，conflict 为 None 表示没有冲突；
-    有冲突时前三个值都无意义（一个字节都没写）。
+    有冲突时前三个值都无意义（一个字节都没写）。conflict 带 `kind`，取值 `revision`
+    或 `lease`：两种冲突的处置动作完全不同（刷新重提 vs 等/接管），糊成一句等于让人
+    去猜——而猜错的方向恰好是"拿新 revision 把旧判定又提交一遍"。
     """
     doc, path = _load_decisions(run_root)
     if doc is None:
         return 0, 0, ["找不到裁决表 %s（先跑 decisions 阶段）" % path], None
+    # 两道闸门，**revision 在前、租约在后**，且都在任何写盘之前。顺序不能反：
+    # revision 不一致时你的视图整个是旧的，此时报「谁在改」给的是一个可能已经
+    # 过时的答案，正确的下一步永远是"先刷新"。刷新之后租约自然跟着更新，那时
+    # 再判租约才有意义。这条与 lease.acquire() 里的顺序保持一致（同一套语义不写两遍）。
     cur = dec.revision_of(doc)
     if base_revision is not None and int(base_revision) != cur:
         return 0, 0, [], {
+            "kind": "revision",
             "expected": int(base_revision),
             "actual": cur,
             "reason": "裁决表在你打开页面之后被别人改过（revision %s → %s）。"
                       "为避免覆盖别人的结果，这一批没有写盘：请刷新后重新确认。"
         }
+    lease_conflict = lease_mod.check(doc, lease_token)
+    if lease_conflict:
+        return 0, 0, [], {
+            "kind": "lease",
+            "reason": "裁决表正被 %s 改（%s）：这一批没有写盘。同一时间只允许一方改，"
+                      "请等它释放/超时（或由人在校对页接管）。"
+                      % ((lease_conflict.get("holder") or {}).get("owner") or "?",
+                         lease_mod.describe(lease_conflict.get("holder"))),
+            "holder": lease_conflict.get("holder"),
+        }
+    # 归属取谁：活跃租约的 owner 优先（这批活是它领的），否则用请求体的 actor。
+    # 两个都没有时用 "webui"——写下一个来源，好过留空让人以为"没人判过"。
+    lease_state = lease_mod.state(doc)
+    who = (lease_state.get("owner") if lease_state.get("active") else "") or \
+          (str(actor).strip() if actor else "") or "webui"
+    at = _now()
     by_key = {e.get("key"): e for e in (doc.get("decisions") or [])}
     errors, changed, skipped = [], 0, 0
     for u in updates or []:
@@ -465,6 +520,11 @@ def apply_updates(run_root, updates, base_revision=None):
         e["verdict"] = v
         e["replacement"] = repl if v == "C" else None
         e["status"] = "pending"          # 判定变了，上次的「已应用」不再作数
+        # 只有**真的变了**才盖归属戳：没变的条目保留原来的 by/at，那是历史。
+        # 抹掉它等于伪造审计记录——事后复盘「这一条谁判的」会全部指向最后一次
+        # 无关的整份写回。
+        e["by"] = who
+        e["at"] = at
         changed += 1
     if errors:
         return 0, skipped, errors, None
@@ -1227,6 +1287,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch("POST")
 
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
     def do_HEAD(self):
         self._dispatch("HEAD")
 
@@ -1234,7 +1297,9 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(u.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-        if method in ("POST", "PUT", "PATCH"):
+        # DELETE 也要先消费：租约的 DELETE 带 {token} 请求体，长连接下不读完会把
+        # 剩下的字节当成下一个请求的开头（与 POST 同一条纪律）。
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
             self._body()                 # 先消费完请求体，见 _body 的注释
         try:
             if path.startswith("/api/"):
@@ -1367,8 +1432,16 @@ class Handler(BaseHTTPRequestHandler):
                 return _err(self, "缺少 base_revision（提交裁决必须带上打开清单时看到的 "
                                   "revision，见 API.md §4）", 400)
             changed, skipped, errors, conflict = apply_updates(
-                root, body.get("updates") or [], base_revision=base)
+                root, body.get("updates") or [], base_revision=base,
+                # lease_token 可选：没有租约时它与不传完全等价（老前端不用改）；
+                # 有人持锁而不带 token 会被 409 拦下，理由里写清是谁持到什么时候。
+                lease_token=body.get("lease_token"),
+                actor=body.get("actor") or "")
             if conflict:
+                if conflict.get("kind") == "lease":
+                    holder = conflict.get("holder") or {}
+                    return _err(self, conflict["reason"], 409, detail="持有者：%s"
+                                % (holder.get("owner") or "?"))
                 return _err(self, conflict["reason"], 409,
                             detail="revision %s -> %s" % (conflict["expected"],
                                                          conflict["actual"]))
@@ -1410,6 +1483,14 @@ class Handler(BaseHTTPRequestHandler):
                 return _err(self, "缺少 confirm=true（回填会覆写页级 JSON，必须显式确认）", 400)
             if HUB.running_of(rid):
                 return _err(self, "这个 run 已经有作业在跑", 409)
+            # 回填是**破坏性**动作（原地覆写页级 JSON），不能与另一边并发：
+            # 这里没有 doc 在手，按需读一次。读不到就当没租约放行——裁决表缺失时
+            # 后面 apply_decisions.py 自己会报错，不该在这里变成一个莫名其妙的 409。
+            lc = _lease_conflict_of(root, body.get("lease_token"))
+            if lc:
+                return _err(self, lc["reason"], 409,
+                            detail="持有者：%s" % (((lc.get("holder") or {}).get("owner"))
+                                                  or "?"))
             src, why, _nc = _apply_target(root)
             if not src:
                 return _err(self, why, 400)
@@ -1420,6 +1501,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if rest == ["report"] and method == "GET":
             return _json(self, report_view(root))
+
+        # ---- 租约：谁在改这张裁决表（见 lease.py / API.md §4） ----
+        if rest == ["lease"] and method in ("GET", "POST", "DELETE"):
+            return self._lease_api(method, root)
 
         if rest == ["manifest"] and method == "GET":
             return _json(self, mf.read(root))
@@ -1462,6 +1547,67 @@ class Handler(BaseHTTPRequestHandler):
 
         return _err(self, "没有这个接口：%s /api/runs/%s/%s" % (
             method, rid, "/".join(rest)), 404)
+
+    # ---- 租约 ----
+    def _lease_api(self, method, root):
+        """GET/POST/DELETE /api/runs/{id}/lease。
+
+        冲突统一 409 + {error: 人话, detail: 持有者描述}，与现有 409 风格一致；
+        参数非法 400（owner 空、ttl 非数字、token 缺）；找不到裁决表 404——
+        租约住在裁决表顶层，没有裁决表就无处记录，这跟"没有这个 run"不是一回事，
+        理由要写出来让人知道该先跑 decisions 阶段。
+        """
+        if method == "GET":
+            doc, p = _load_decisions(root)
+            if doc is None:
+                # 两种"读不到"必须分开：文件不存在是 404（去跑 decisions 阶段），
+                # 文件在但坏了是 500（去查文件的损坏原因）。都说成"找不到"会让人
+                # 去重跑一个已经把文件写坏了的阶段——这正是本项目最怕的误导。
+                if not os.path.exists(p):
+                    return _err(self, "找不到裁决表 %s（先跑 decisions 阶段，租约住在它顶层）"
+                                % p, 404)
+                return _err(self, "裁决表读不出来：%s（文件在，但 JSON 坏了或没有读权限）"
+                            % p, 500)
+            return _json(self, {"lease": lease_mod.state(doc),
+                                "revision": dec.revision_of(doc)})
+        body = self._json_body()
+        if not isinstance(body, dict):
+            return _err(self, "请求体必须是 JSON 对象", 400)
+        p = paths.decisions_path(root)
+        if method == "POST":
+            res = lease_mod.acquire(
+                p, body.get("owner"), role=body.get("role") or "human",
+                ttl_minutes=body.get("ttl_minutes"), keys=body.get("keys"),
+                base_revision=body.get("base_revision"),
+                force=bool(body.get("force")))
+            return self._lease_out(res)
+        res = lease_mod.release(p, body.get("token"))
+        return self._lease_out(res)
+
+    def _lease_out(self, res):
+        """lease.py 的结果 -> HTTP。冲突走 409，其余失败按 kind 给 4xx/5xx。
+
+        **kind 决定状态码**：revision / lease 是 409（"你的视图过期了"与"有人在改"
+        都会随刷新/等待消失）；argument 是 400；missing 是 404；io 是 500。
+        全都糊成 409 会让前端把"参数写错"当成"等一等就好"，而它永远等不好。
+        """
+        if res.get("ok"):
+            return _json(self, {"token": res.get("token") or "",
+                                "lease": res.get("lease") or lease_mod.state({}),
+                                "revision": res.get("revision")})
+        if res.get("conflict"):
+            conf = res["conflict"]
+            kind = conf.get("kind") or "io"
+            code = {"revision": 409, "lease": 409, "argument": 400,
+                    "missing": 404}.get(kind, 500)
+            holder = conf.get("holder") or {}
+            return _err(self, conf.get("reason") or "租约操作失败", code,
+                        detail="持有者：%s（%s）" % (holder.get("owner") or "—",
+                                                  lease_mod.describe(holder))
+                        if holder.get("present") else "")
+        # release/extend 在"本来就没有租约"时返回 ok=False 但**不是异常**（重复释放安全）。
+        return _json(self, {"ok": False, "reason": res.get("reason") or "",
+                            "lease": lease_mod.state({}), "revision": None})
 
     # ---- 上传 ----
     def _upload(self):
