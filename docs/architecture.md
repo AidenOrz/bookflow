@@ -96,6 +96,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | `stdio.py` | 输出编码 | `utf8_stdio()`：把 stdout/stderr 强制成 UTF-8 且 `errors="replace"`。**所有会打印用户文本的脚本入口都要调**（有测试扫源码）。Windows 子进程默认 GBK，一个非 GBK 字符就能让脚本崩在半路 |
 | `jsonio.py` | IO 工具 | with 包住句柄；写临时文件再 rename。**所有**产物写入都该走它（含 `audit` / `disagree` / `cmp_ocr`），页级 JSON 走 `pagedoc.write` |
 | `pagedoc.py` | **数据契约** | 页级 JSON 与 report.json 的 `schema`/`schema_version`/`producer`；老文件兼容、新版本拒绝；`stamp`/`read`/`check`/`describe` |
+| `status.py` | **状态汇总与自检（给人与 agent 共用）** | 一条命令回答「跑到哪、卡在哪、下一步做什么」。数据来源逐项复用 `runs.stage_list()` / `paths` / `decisions` / `bookflow.ocr_dir()`，**不重写任何判据**。两个只有它做得到的事：① 把 report.json 的**截断清单**与重算 book.md 的**全量**并排报出（实测 lacan 存 60 条、真 619 条）；② 把段落异常从 book.md 行号换成 PDF 页码（走 `layout.page_map` 二分，与 `audit.page_of` 同口径）。`--json` 时 stdout 只有一份 JSON；退出码 0/2/3 各有语义 |
 
 ## 4. 数据契约
 
@@ -253,7 +254,7 @@ pandoc 3.8 本机可用，实测同一份 `book.md`（556 KB EPUB，0.68 s）它
 
 ## 8. 模块拆分计划：`layout.py`
 
-`layout.py` 现在 **2013 行 / 41 个函数**，是全项目唯一的单体大模块。它已经是结构瓶颈——
+`layout.py` 现在 **2373 行 / 41 个函数**，是全项目唯一的单体大模块。它已经是结构瓶颈——
 不是不能跑，而是改任何一个阶段都要先在大脑里维护一整本书的上下文。本轮的静态审阅也点了它。
 
 ### 拆法：按流水线阶段切，`layout.py` 只留门面

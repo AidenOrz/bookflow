@@ -1,0 +1,155 @@
+# AGENTS.md — 在一个 agent 手里怎么用这个项目
+
+> 这份文件是**给 AI agent 的接入说明**，不是给人看的教程（人看 [README.md](README.md)）。
+> 它是契约：下面每条命令、每个字段、每个退出码都可以被脚本依赖，改动要同步这里。
+> 人机共用同一套事实来源，所以人读 [docs/README.md](docs/README.md) 与这里**不许说两套话**。
+
+---
+
+## 0. 三十秒版本
+
+```powershell
+python bookflow.py doctor                        # 环境能不能跑，缺什么会让哪个阶段跑不了
+python bookflow.py status --work runs/lacan      # 这本书到哪一步、卡在哪、下一步做什么
+python bookflow.py status --all-runs --json      # 同上，机器可读（stdout 只有一份 JSON）
+```
+
+**不要**用 `ls` 翻 `work/` 目录判断进度，也不要自己写脚本解析 `report.json` /
+`qa.txt` / `decisions.json`。理由见第 2 节——那三件事都有已知的坑，而且坑都踩过。
+
+---
+
+## 1. 铁律（违反会产生「静默错误」，这是本项目的头号风险）
+
+| 不许 | 为什么 |
+|---|---|
+| 用 `ls`/`dir` 判断某阶段是否跑完 | **目录存在 ≠ 阶段跑完**：`runs/sengguan/work/ocr_text` 只剩一个 `_textlayer.meta`，与「还没跑」在文件系统上一模一样；manifest 才是唯一事实源 |
+| 自己数 OCR 目录里的页数就当「覆盖全书」 | 覆盖率要拿 `pages/` 的页号集合比。实测 `ocr_layout` 可能只有 1 页却按优先级压住有全书的 `ocr_fix`，缺的页就是整段正文消失，退出码还是 0 |
+| 手改 `decisions.json` 或 `ocr*/` 里的页 JSON | 裁决表是全项目**唯一不可重建**的产物；回填必须走 `apply_decisions.py`（它会先备份、只改命中的行、回写 status） |
+| 只读 `report.json` 的 `qa.para_issues` 就报「有 60 个段落异常」 | 那个清单**有上限**（60 条 / 40 条）。实测 lacan 存了 60 条，重算 book.md 是 **619** 条。用 `status.py`，它两支都报 |
+| 自己写一套「该读哪个 OCR 目录」的顺序 | 优先级 + 覆盖率换源 + 新鲜度告警 + 文字层派生判定全在 `bookflow.ocr_dir()` 里。抄一份就会得到「状态说能跑、md 实际读了另一份」 |
+| 跑 `--force` 重跑 OCR「试试看」 | 半小时起步，而且会覆盖现有的 `ocr/`。要重跑先看 `status` 给的 `why_not` |
+| 用 `--new-run` 修任何问题 | 它的语义是「这个 PDF 是**另一本书**」：会作废旧页图/OCR/报告。只是产物旧了要用 `--force` |
+
+---
+
+## 2. 标准入口
+
+### 2.1 `bookflow.py status` — 状态汇总
+
+```powershell
+python bookflow.py status --work <run-id|目录>        # 人读
+python bookflow.py status --work <...> --json         # 机器读
+python bookflow.py status --all-runs --json           # 全部书目
+python bookflow.py status --work <...> --check        # 附带环境自检
+```
+
+**退出码**：`0` 无阻塞项 ｜ `2` 找不到 run ｜ `3` 有阻塞项（某阶段 failed，或下一步做不了）｜ `1` 参数错。
+
+**JSON 顶层字段**（`schema = "bookflow.status"`）：
+
+| 字段 | 内容 |
+|---|---|
+| `run` | `id/path/layout/title/pages/progress{done,total,percent,current}/source_pdf/input_sha256` |
+| `stages` | 固定 9 项（`manifest.STAGES`），每项 `stage/status/at/count/detail/can_run/why_not/inferred`。`status ∈ ok\|degraded\|failed\|skipped\|missing`；`can_run=false` 时 `why_not` 是**人话理由**（不是「缺文件」） |
+| `ocr` | `dirs[]`（每项 `name/pages/covered/want/coverage/updated/producers/in_priority`）+ `chosen`（md 实际会读哪个）+ `chosen_reason` |
+| `decisions` | `present/total/pending/stats{A,B,C,?}/status/locatable/unlocatable/source{a,b,queue_from,a_engine,b_engine,bucket}/revision/path` |
+| `qa` | `stored`（report.json 里存了什么，含每份清单的 `kept` 与上限 `cap`）+ `recount`（重算 book.md 的全量，`para_total/para_kinds/para_sample[{kind,line,page,text}]/notes/dashes`）+ `delta{para_report,para_recount,truncated}` |
+| `artifacts` | `report[]`（文件名/字节/路径）、`epub`、`sheets[]`（已有的切片图批次） |
+| `next` | **唯一**的下一步：`{stage,status,can_run,why_not,say}` |
+| `blocked` | 布尔。为真时退出码是 3 |
+| `problems` | `[{level,kind,say}]`，`level ∈ error\|warn\|info`。`kind` 是稳定枚举：`ocr_coverage / ocr_source / stale_source / qa_truncated / note_broken / note_anchor / dash / stage_failed / blocked / no_source_pdf` |
+| `doctor` | 仅 `--check` 时出现，见 2.2 |
+
+`next.stage` 的**必经集合**只有 `render/ocr/md/audit/epub`。
+`textlayer/layout/verify` 不算——实测四本里三本的文字层不可用、黑格尔的 layout 一条页 JSON 都没有，
+但四本都出了 EPUB。把它们算成必经，这个命令就会永远说「下一步：跑 textlayer」，第二天就没人信了。
+
+### 2.2 `bookflow.py doctor` — 环境自检
+
+```powershell
+python bookflow.py doctor [--json]
+```
+
+退出码 `0` 必需依赖齐全 ｜ `3` 缺必需项。
+
+每项带 `optional`：`pypdf`（书签/元信息，缺了退回目录页识别）与 `tesseract`（第二 OCR 引擎，
+只被 `disagree` 用）是**可选**的，缺了不算「阶段跑不了」。这条刻意分开：
+第一版把它们算进 `blocked_stages`，于是自检在一台一切正常的机器上说「epub 跑不了」——
+自检说一次假话，人就再也不看它了。
+
+### 2.3 单条切片图直达
+
+```
+GET /api/runs/{id}/crop?page=p-021.png&y0=1436.3&context=1
+GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
+```
+
+`context` 是上下各带几行（默认 5）。实测体积：`context=5` → 2087×2452 / 168 KB，
+`context=1` → 2087×732 / 73 KB，`context=0` → 1762×396 / 101 KB。
+逐条拉 1500 条 ≈ 250 MB，所以批量裁决要走切片图批次（`review_sheet.py`），不要循环打 `/crop`。
+
+---
+
+## 3. WebUI 接口（需要"人也在场"时用）
+
+服务：`python bookflow.py ui`（`127.0.0.1`，默认端口 8765，占用则递增）。契约全文在
+[webui/API.md](webui/API.md)，agent 只需要这五条：
+
+| 用途 | 请求 |
+|---|---|
+| 拿一本书的状态 | `GET /api/state`（等价于 `status --json`，但只在本机服务活着时可用） |
+| 领待裁决清单 | `GET /api/runs/{id}/decisions?only=eyes` |
+| 提交裁决 | `POST /api/runs/{id}/decisions`，**必须带 `base_revision`**；不一致 409 且一个字节不写 |
+| 干跑回填 | `POST /api/runs/{id}/apply/preview` |
+| 真正回填 | `POST /api/runs/{id}/apply`，**必须 `confirm: true`**，之后自动跑 layout/md/epub |
+
+409 不是"重试就好"：它意味着**另一个人或 agent 在你读完之后改过这张表**。
+正确动作是**重新拉清单、重新判断**，不是拿新 revision 把旧判定再提交一遍。
+
+---
+
+## 4. 裁决的分级：什么时候该让 agent 上场
+
+详见 [PROMPTS.md](PROMPTS.md)。对 agent 只有一句话：**只输出「哪一处、该用哪个字」的结构化判定，
+改由脚本执行**。不要输出改写后的全文——一旦输出全文就无法确认它只改了该改的地方。
+
+```
+L0 确定性规则（脚本自动）→ L1 看图裁决（多模态模型，一屏 20~40 条）
+→ L2 归纳规则（模型提炼，落成规则）→ L3 人（人名/术语/引文、原书自身可能有误、结构判断）
+```
+
+停止条件（`PROMPTS.md` 定死的三条，agent 必须自己遵守）：本轮候选 < 5 停；
+确认率 < 30% 停（说明召回的是噪声不是错误）；同一处被改两次停，转 L3。
+
+---
+
+## 5. 一份典型的 agent 工作循环
+
+```
+1. status --json            -> 读 next：它说跑什么就跑什么，说 why_not 就先解决 why_not
+2. 领待裁决清单（WebUI 或切片图批次）-> 拿到每条的原页图与 A/B 两侧文本
+3. 看图/读文，逐条判 A/B/C/?  -> 只输出判定，不改原文
+4. POST /decisions（带 base_revision）
+5. POST /apply/preview      -> 看 counts：apply / already / missing 各多少
+6. POST /apply（confirm）   -> 回填 + 自动重跑 layout/md/epub
+7. status --json            -> 回来确认 blocked=false、pending 减少、epub 更新
+```
+
+第 5 步的 `missing` 不为 0 时要停下来看：它意味着裁决表里有条目的 `y0` 在当前正文源里
+找不到对应行（常见原因：先回填了、没重跑 layout）。继续往下走不会报错，只会让那几条裁决
+静默失效——这正是本项目最不能接受的事。
+
+---
+
+## 6. 文档地图
+
+| 想知道什么 | 看哪 |
+|---|---|
+| 系统目标、边界、模块清单、数据流、关键设计决策 | [docs/architecture.md](docs/architecture.md) |
+| 命令、实测数据、已知限制 | [docs/README.md](docs/README.md) |
+| 做到哪了、下一步 | [docs/HANDOFF.md](docs/HANDOFF.md) |
+| 长期知识、约定、踩过的坑（每条都有真实案例） | [docs/MEMORY.md](docs/MEMORY.md) |
+| 目录分层与产物边界 | [docs/LAYOUT.md](docs/LAYOUT.md) |
+| WebUI 契约（冻结） | [webui/API.md](webui/API.md) |
+| 分级裁决策略与提示词 | [PROMPTS.md](PROMPTS.md) |

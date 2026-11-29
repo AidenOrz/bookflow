@@ -177,10 +177,6 @@ OCR 要跑在已经装好 GPU 依赖的那个解释器上，让用户为一个�
 契约定死在 [../webui/API.md](../webui/API.md)：**改动先改契约，再改两端**。前端字段名（`pending_decisions`
 `verdict` `preset`）一律照抄契约，只把**显示文字**换成"任务 / 处理进度 / 校对 / 成品 / 方案 / 确认"。
 
-后端是 `webui/server.py`，**纯标准库**（`http.server` + 手写路由 + SSE），不引 FastAPI——
-OCR 要跑在已经装好 GPU 依赖的那个解释器上，让用户为一个本地界面再动那套环境不划算。
-契约定死在 [../webui/API.md](../webui/API.md)：改动先改契约，再改两端。
-
 ### 确认闸门（这两处是刻意的，别顺手放开）
 
 1. `POST /api/runs` 之前必须在界面上核对**最终生效参数**（方案 + 覆盖合并后的那一份）。
@@ -363,6 +359,27 @@ EPUB3 有专门的脚注语义，主流阅读器（Apple Books / Thorium / Kobo�
 | L2 | 同一错误反复出现 | 模型归纳成规则 |
 | L3 | 改动影响含义、或原书自身可能有误 | 人 |
 
+## 状态汇总（`bookflow.py status`）
+
+~~~powershell
+& $py bookflow.py status --work runs/lacan        # 人读
+& $py bookflow.py status --all-runs --json        # 机器读：stdout 只有一份 JSON
+& $py bookflow.py doctor                         # 环境自检
+~~~
+
+一条命令回答「跑到哪、卡在哪、下一步做什么」。它是**给人和 agent 共用的同一份事实**，
+字段与退出码写在 [../AGENTS.md](../AGENTS.md)——那里是契约，改这里要同步那里。
+
+三件只有它做得到的事，都是踩过的坑：
+
+1. **清单截断**：`report.json` 的 `qa.para_issues` 最多存 60 条、`short_lines`/`low_score` 各 40 条，
+   而**没有**对应的全量计数。实测 lacan 存 60 条、重算 `book.md` 是 **619** 条。
+   `status` 两支都报，并把差值标 `truncated`。
+2. **行号 → PDF 页码**：段落异常本来只有 `book.md` 的行号，翻不回原书页就等于没有。
+   `status` 用 `layout.page_map` 二分换算（与 `audit.page_of` 同一口径）。
+3. **目录存在 ≠ 覆盖全书**：实测 `ocr_layout` 可能只 1 页却按优先级压住有全书的 `ocr_fix`。
+   `status` 按 `pages/` 的页号集合算每个目录的覆盖率，并标出 md 实际会读哪一份（复用 `bookflow.ocr_dir()`，不另写一套顺序）。
+
 ## 质检（qa.txt / report.json）
 
 每次运行都会输出：汉字数与总字符数、空缺页、异常稀疏页、单字行/极短行、
@@ -374,17 +391,21 @@ EPUB3 有专门的脚注语义，主流阅读器（Apple Books / Thorium / Kobo�
 不用在成书里逐段找。页码来自 `layout.py` 的 `page_map`（块级「md 偏移 → PDF 页」），
 由 `to_markdown_with_pages()` 产出、随 `report.json` 落盘，`audit.py` 二分查找换算。
 
+> ⚠️ `report.json` 里那几份清单**有上限**（段落异常 60 条、短行/低置信各 40 条），
+> 它们是**样本**不是全量。要看全量用 `bookflow.py status`。
+
 ## 测试
 
 ~~~powershell
 python -m unittest discover -s tests -v
 ~~~
 
-**400 个用例**（test_textlayer_cli 53 + test_layout 48 + test_decisions 47 +
-test_stage_run 38 + test_webui 27 + test_textlayer 28 + test_split_disagree 24 +
-test_migrate_layout 20 + test_run_ocr2 14 + test_paths 15 + test_make_table 13 +
-test_outline_robust 13 + test_epub3 12 + test_layout_tiers 11 + test_manifest_stage 11 +
-test_pagedoc 11 + test_pdf_robust 11 + test_smallfixes 4）。
+**426 个用例**（test_textlayer_cli 53 + test_layout 48 + test_decisions 47 +
+test_stage_run 38 + test_textlayer 28 + test_webui 27 + test_split_disagree 24 +
+test_status 22 + test_migrate_layout 20 + test_run_ocr2 14 + test_paths 15 +
+test_make_table 13 + test_outline_robust 13 + test_epub3 12 + test_layout_tiers 11 +
+test_manifest_stage 11 + test_pagedoc 11 + test_pdf_robust 11 + test_report_qa 4 +
+test_smallfixes 4）。
 
 用例数少不代表查得少：同一判据的正例/反例/边界合进一个方法用 `subTest` 分跑。
 2026-11-20 那轮精简时，**303 个用例执行 2483 次断言**，比合并前 450 个用例的

@@ -1,0 +1,876 @@
+#!/usr/bin/env python
+"""status — 一条命令回答「这本书现在到哪一步、卡在哪、下一步该做什么」。
+
+## 为什么需要它（实测依据）
+
+在这条命令存在之前，一个 agent（或一个半年后接手的人）想弄清一本书的状态，必须做四件苦工：
+
+1. **自己 ls 翻目录**，判断 `ocr/` 和 `ocr_layout/` 到底哪个是当前正文源。
+   而目录存在 ≠ 阶段跑完（IO-CONVENTIONS §2 O5：`runs/sengguan/work/ocr_text` 只剩一个
+   `_textlayer.meta`，与「还没跑」在文件系统上一模一样），也 ≠ 覆盖全书
+   （实测 `ocr_layout` 可能只有 1 页却按优先级压住有全书的 `ocr_fix`）。
+2. **自己写 Python 解析 `report.json`**，把段落异常按类拆开。
+3. **自己数 `decisions.json`** 还剩多少条、哪个引擎对出来的、能不能切片看图。
+4. **自己猜下一步**，猜错的代价是重跑半小时 OCR。
+
+而 report.json 这一层还埋着一个**静默截断**：`qa.para_issues` 最多只存 60 条、
+`short_lines` / `low_score` 各 40 条（`qa.py:182-184` 的上限），可
+`issue_counts.para_issues` 那种"全量计数"根本不存在——实测 lacan 的 report.json 里
+段落异常 60 条，而重算 book.md 得到 **619 条**（SHORT_PARA 182 / NO_END_PUNCT 406 /
+DUP_PARA 31）。**任何人只看 report.json 都会把 619 个问题读成 60 个。**
+
+所以这里做三件 report.json 做不到的事：
+
+* **如实报「清单条数」与「全量条数」两个数**，并把差异标成 truncated；
+* **重算**（`qa.check_paragraphs` 在真书上只要 1~2 ms，实测四本：2/1/1/1 ms），
+  所以全量数字是现算的，不是猜的；
+* 把段落异常**映射回 PDF 页码**（用 `report.json` 的 `layout.page_map` 二分查，
+  与 `audit.py` 同一个口径）——段落异常本来只有 book.md 的行号，行号对不上原书页，
+  拿到手也没法翻。
+
+## 输出契约
+
+`--json` 时 **stdout 只有一份 JSON**（进度行/告警一律走 stderr），供 agent 直接 `json.loads`。
+字段见 `collect()` 的 docstring。人读模式是同一份数据的文字版，两个模式不会说两套话。
+
+## 退出码
+
+| 码 | 含义 |
+|---|---|
+| 0 | 没有阻塞项（有可能还有待裁决条目，那不是错误） |
+| 2 | run 不存在 |
+| 3 | 有阻塞项：某阶段 failed，或下一步要做的事现在做不了（`can_run=false`） |
+| 1 | 参数错 |
+
+## 与 WebUI 的关系
+
+`GET /api/state` 已经在做同一件事，但它**只存在于本机 HTTP 服务里**：
+agent 想知道状态就得先起一个 `ui` 进程。这个模块把同一份事实搬到 CLI，
+数据来源逐项对齐（都走 `runs.stage_list()` / `paths` / `decisions`），
+不重写一套判据——本项目已经因为"同一件事写在两个地方"栽过两次。
+"""
+import argparse
+import collections
+import io
+import json
+import os
+import shutil
+import sys
+import time
+import contextlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import jsonio                  # noqa: E402
+import manifest as mf          # noqa: E402
+import paths                   # noqa: E402
+import runs                    # noqa: E402
+import stdio                   # noqa: E402
+
+# 正文源的候选目录。**这是 runs.OCR_PRIORITY 的超集**：runs 那份只用于「md 能读到
+# 哪一份」的判断，是运行期契约；这里还要报告已经存在但不参与选源的目录
+# （ocr_alt / ocr_tess / ocr_medium / ocr_text_raw），否则人看不到"我明明跑过第二引擎"。
+ALL_OCR_DIRS = ("ocr_layout", "ocr_merged", "ocr_text", "ocr_fix", "ocr",
+                "ocr_alt", "ocr_tess", "ocr_medium", "ocr_text_raw")
+
+# 看生产者的抽样页数。与 disagree.py 采样口径一致（8 页），不整本读：
+# 350 个页 JSON × 5 个目录 = 1750 次读盘，而 producer 是整目录一致的，
+# 抽样 8 页与抽样 350 页得到的结论相同。实测 lacan 一个目录 12 页 ≈ 4 ms。
+PRODUCER_SAMPLE = 8
+
+# report.json 里各清单的存储上限（qa.py:179-184）。超过上限的部分只留在 book.md 里，
+# 所以必须重算才能拿到全量——这正是本模块存在的核心理由。
+TRUNCATED_LISTS = {"para_issues": 60, "short_lines": 40, "low_score": 40,
+                   "cross_page_sample": 40}
+
+
+def _rel(root, p):
+    """相对路径；**越出 root 时退回绝对路径**。
+
+    `dist/<book-id>/x.epub` 本来就在仓库根里，与 run 目录却是兄弟关系——
+    对 `runs/lacan` 而言它算出来是 `../../dist/lacan/x.epub`。那种一串
+    `../` 的路径贴给人看等于没给，直接给绝对路径更好用。
+    """
+    r = mf.rel(root, p)
+    if not r or r.startswith(".."):
+        return os.path.abspath(p).replace("\\", "/")
+    return r
+
+
+def _page_no(name):
+    """文件名里的页号（`p-004.png.json` -> 4）。取不到返回 None。
+
+    与 `bookflow._page_no` 同一口径，但这里不 import bookflow：本模块要在
+    "OCR 依赖一个都没装"的机器上也能跑（status 的第一用途就是诊断环境）。
+    """
+    import re as _re
+    m = _re.search(r"(\d+)", name or "")
+    return int(m.group(1)) if m else None
+
+
+# ---------------------------------------------------------------------------
+# 环境自检（doctor）
+# ---------------------------------------------------------------------------
+def doctor():
+    """环境与依赖自检。**绝不 sys.exit**，只如实说哪一项缺、缺了会让哪个阶段跑不了。
+
+    为什么不用 `bookflow.check_env()`：那个函数的设计目的是"拦住这次运行"，
+    所以它 sys.exit。而自检命令的用途恰恰相反——它要在**跑不了的情况下也能跑完**，
+    把全部缺项一次列清楚。实测踩过：`check_env` 只报第一个缺失阶段，
+    用户补装一个再重跑、又冒出一个，来回三轮。
+    """
+    def mod(name):
+        try:
+            __import__(name)
+            return True
+        except Exception:        # noqa: BLE001  ImportError 之外还有 .pyd 加载失败
+            return False
+
+    def exe(name):
+        return shutil.which(name) or ""
+
+    items = []
+    # optional=True 的两项：缺了只是功能降级，**不是跑不了**。
+    # pypdf 只影响"PDF 书签优先"与元信息猜测（textlayer 会退回目录页识别）；
+    # tesseract 只被 disagree 用，而 disagree 本来就不在出书主干里。
+    # 把它们算进 blocked_stages，会让自检在一切正常时说"epub 跑不了"——那正是
+    # 令人不再相信自检的第一个人。
+    for name, why, stages, optional in (
+        ("PIL", "裁图 / 封面 / 对照图", ["render", "layout", "audit", "epub"], False),
+        ("numpy", "版面分析与对照图", ["layout", "audit"], False),
+        ("rapidocr", "主 OCR 引擎", ["ocr", "repair"], False),
+        ("rapid_layout", "版面区域标签", ["layout"], False),
+        ("jieba", "中文词表（也可用仓库根的 dict.txt）", ["audit", "disagree"], False),
+        ("pypdf", "读 PDF 书签与元信息（缺了退回目录页识别）", ["textlayer", "epub"], True),
+    ):
+        ok = mod(name)
+        if name == "jieba" and not ok:
+            ok = os.path.exists(os.path.join(HERE, "dict.txt"))
+        items.append({"kind": "python", "name": name, "ok": ok, "optional": optional,
+                      "why": why, "stages": stages,
+                      "fix": "" if ok else "pip install %s" % name})
+
+    for name, why, stages, optional in (
+        ("pdftoppm", "PDF → 页图", ["render"], False),
+        ("pdftotext", "抽 PDF 自带文字层", ["textlayer"], False),
+        ("pdfinfo", "读页数 / 元信息", ["upload", "render"], True),
+        ("tesseract", "第二 OCR 引擎（交叉比对用）", ["disagree"], True),
+    ):
+        p = exe(name)
+        items.append({"kind": "external", "name": name, "ok": bool(p), "path": p,
+                      "optional": optional, "why": why, "stages": stages,
+                      "fix": "" if p else "装 poppler 并加进 PATH" if name.startswith("pdf")
+                      else "装 tesseract 并加进 PATH"})
+
+    missing = [x["name"] for x in items if not x["ok"]]
+    missing_required = [x["name"] for x in items if not x["ok"] and not x["optional"]]
+    # 逐阶段汇总：哪一个阶段现在**一定**跑不了。这比"缺了哪些包"更好用，
+    # 因为人问的是"我还能不能往下走"。只在**必需项**缺失时才算跑不了。
+    blocked = {}
+    for x in items:
+        if x["ok"] or x["optional"]:
+            continue
+        for s in x["stages"]:
+            blocked.setdefault(s, []).append(x["name"])
+    return {"ok": not missing_required, "missing": missing,
+            "missing_required": missing_required, "items": items,
+            "blocked_stages": blocked,
+            "python": sys.executable,
+            "python_version": "%d.%d.%d" % sys.version_info[:3]}
+
+
+# ---------------------------------------------------------------------------
+# OCR 目录状态
+# ---------------------------------------------------------------------------
+def _producers(d):
+    """抽样看这个目录的页 JSON 是哪个 producer 写的。返回 {描述: 命中页数}。"""
+    got = collections.Counter()
+    try:
+        names = sorted(f for f in os.listdir(d) if f.endswith(".png.json"))
+    except OSError:
+        return {}
+    for f in names[:PRODUCER_SAMPLE]:
+        try:
+            doc = jsonio.read(os.path.join(d, f))
+        except (ValueError, OSError):
+            continue
+        p = (doc or {}).get("producer") or {}
+        name = str(p.get("name") or "未知来源")
+        ver = str(p.get("version") or "").strip()
+        got[("%s %s" % (name, ver)).strip()] += 1
+    return dict(got)
+
+
+def _ocr_dirs(root):
+    """每个 OCR 目录：有多少页、覆盖全书多少页、多新、谁产的。"""
+    work = paths.work_dir(root)
+    try:
+        want = {_page_no(f) for f in os.listdir(paths.pages_dir(root))
+                if f.lower().endswith(".png")} - {None}
+    except OSError:
+        want = set()
+    out = []
+    for name in ALL_OCR_DIRS:
+        d = os.path.join(work, name)
+        if not os.path.isdir(d):
+            continue
+        try:
+            names = [f for f in os.listdir(d) if f.endswith(".png.json")]
+        except OSError:
+            names = []
+        have = {_page_no(f) for f in names} - {None}
+        newest = 0.0
+        try:
+            for f in names[:1]:
+                newest = os.path.getmtime(os.path.join(d, f))
+            # mtime 只看首页会骗人（回填只改命中页），这里取整个目录的最新一件
+            newest = max([os.path.getmtime(os.path.join(d, f)) for f in names] or [0.0])
+        except OSError:
+            pass
+        cov = (float(len(have & want)) / len(want)) if want else 1.0
+        out.append({
+            "name": name,
+            "exists": True,
+            "pages": len(names),
+            "covered": len(have & want),
+            "want": len(want),
+            "coverage": round(cov, 4),
+            "updated": (time.strftime("%Y-%m-%dT%H:%M:%S",
+                                      time.localtime(newest)) if newest else ""),
+            "producers": _producers(d),
+            # 是否参与 md 选源：与 runs.OCR_PRIORITY 同一清单
+            "in_priority": name in runs.OCR_PRIORITY,
+        })
+    # 覆盖不全的排在后面也要能一眼看出：按覆盖率降序
+    out.sort(key=lambda x: (-x["coverage"], ALL_OCR_DIRS.index(x["name"])))
+    return out
+
+
+def _chosen_source(root):
+    """md 现在会读哪个 OCR 目录，以及它自己给出的理由。返回 (名字, 说明)。
+
+    直接调 `bookflow.ocr_dir()`——它是**唯一有权回答这个问题的地方**
+    （优先级 + 覆盖率换源 + 新鲜度告警 + 文字层派生判定全在里面）。
+    自己再抄一套顺序，就会得到"界面说能跑、md 实际选了另一份"，
+    而本项目栽在这种分歧上已经不止一次（见 webui/server.py:_apply_target 的注释）。
+    """
+    a = None
+    try:
+        import bookflow
+        a = bookflow.build_args(work=root)
+    except Exception as e:       # noqa: BLE001
+        return "", "无法加载 bookflow（%s），选源结论不可用" % e
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            d = bookflow.ocr_dir(a)
+    except SystemExit as e:
+        return "", str(e).splitlines()[0] if str(e) else "没有可用的 OCR 结果"
+    except Exception as e:       # noqa: BLE001
+        return "", "选源时出错：%s" % e
+    notes = [ln.strip() for ln in buf.getvalue().splitlines() if ln.strip()]
+    return os.path.basename(os.path.normpath(d or "")), " ｜ ".join(notes)
+
+
+# ---------------------------------------------------------------------------
+# 裁决表状态
+# ---------------------------------------------------------------------------
+def _decisions(root):
+    """待裁决队列：多少条、怎么分布、谁产的、能不能看图。"""
+    import decisions as dec
+    p = paths.decisions_path(root)
+    if not os.path.exists(p):
+        return {"present": False, "path": mf.rel(root, p),
+                "hint": "还没有裁决表：先跑 decisions 阶段（候选来自 disagree 或 audit）"}
+    try:
+        doc = dec.read(p)
+    except (ValueError, OSError) as e:
+        return {"present": False, "path": mf.rel(root, p),
+                "error": "裁决表读不出来：%s" % e}
+    items = doc.get("decisions") or []
+    stats = {"A": 0, "B": 0, "C": 0, "?": 0}
+    status = collections.Counter()
+    locatable = 0
+    for e in items:
+        v = e.get("verdict") or "?"
+        stats[v] = stats.get(v, 0) + 1
+        status[e.get("status") or "pending"] += 1
+        if e.get("page") and e.get("y0") is not None:
+            locatable += 1
+    src = doc.get("source") or {}
+    out = {
+        "present": True,
+        "path": mf.rel(root, p),
+        "revision": dec.revision_of(doc),
+        "total": len(items),
+        "pending": stats.get("?", 0),
+        "stats": stats,
+        "status": dict(status),
+        # 能切片的条数 = 有 page + y0 的条数。它是「agent 能不能批量看图」的上限，
+        # 也是 apply 能不能落地的上限（缺 y0 的条目回填端只会判 missing）。
+        "locatable": locatable,
+        "unlocatable": len(items) - locatable,
+        "source": {"a": src.get("a") or "", "b": src.get("b") or "",
+                   "queue_from": src.get("queue_from") or "",
+                   "a_engine": src.get("a_engine") or {},
+                   "b_engine": src.get("b_engine") or {},
+                   "bucket": src.get("bucket") or ""},
+    }
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 质检 / 报告状态
+# ---------------------------------------------------------------------------
+def _md_line_offsets(md):
+    """book.md 每一行起始的字符偏移（0 基）。用来把行号换成 page_map 的偏移。"""
+    offs, pos = [], 0
+    for ln in md.split("\n"):
+        offs.append(pos)
+        pos += len(ln) + 1
+    return offs
+
+
+def _qa(root):
+    """质检状态：report.json 里存了什么、book.md 重算得到什么、差在哪里。
+
+    **两支都要报，且必须能看出不一致**。report.json 是上一个 md 阶段写死的快照，
+    book.md 是当前正文；二者不同步时（有人手改过 book.md，或 md 之后又动过），
+    只看 report.json 就会对着过期清单做判断——这类"静默过期"是本项目的头号风险。
+    """
+    import qa as _qa
+    rep_path = os.path.join(paths.report_dir(root), "report.json")
+    md_path = paths.book_md(root)
+    out = {"report_json": mf.rel(root, rep_path), "book_md": mf.rel(root, md_path)}
+
+    rep = {}
+    if os.path.exists(rep_path):
+        try:
+            rep = jsonio.read(rep_path) or {}
+        except (ValueError, OSError) as e:
+            out["error"] = "report.json 读不出来：%s" % e
+            rep = {}
+    q = (rep.get("qa") or {})
+    lay = (rep.get("layout") or {})
+    page_map = lay.get("page_map") or []
+
+    stored = {}
+    for k, cap in TRUNCATED_LISTS.items():
+        stored[k] = {"kept": len(q.get(k) or []), "cap": cap}
+    out["stored"] = {
+        "issue_counts": q.get("issue_counts") or {},
+        "lists": stored,
+        "pages": q.get("pages"),
+        "cjk_chars": q.get("cjk_chars"),
+        "cross_page_breaks": q.get("cross_page_breaks"),
+        "notes": q.get("notes") or {},
+        "dashes": q.get("dashes") or {},
+    }
+    # 脚注锚定率：layout.notes 是"连上/孤立"，qa.notes 是"引用/定义是否闭合"。
+    # 两个都报，因为它们的失败方式不同：前者是漏连（可接受），后者是断链（不可接受）。
+    lnotes = lay.get("notes") or {}
+    if lnotes.get("total"):
+        linked = int(lnotes.get("linked") or 0)
+        out["stored"]["note_anchor"] = {
+            "total": lnotes.get("total"), "linked": linked,
+            "orphan": lnotes.get("orphan"),
+            "rate": round(float(linked) / max(1, int(lnotes.get("total"))), 4),
+        }
+
+    if not os.path.exists(md_path):
+        out["recount"] = {"available": False,
+                          "why": "没有 book.md（先跑 md 阶段）"}
+        return out
+    try:
+        md = jsonio.read_text(md_path)
+    except (OSError, UnicodeDecodeError) as e:
+        out["recount"] = {"available": False, "why": "book.md 读不出来：%s" % e}
+        return out
+
+    t0 = time.time()
+    paras = _qa.check_paragraphs(md)
+    notes = _qa.check_notes(md)
+    n_yi, n_dash, dash_warn = _qa.check_dashes(md)
+    ms = (time.time() - t0) * 1000.0
+
+    offs = _md_line_offsets(md)
+
+    def page_of_line(line_no):
+        """book.md 行号 -> PDF 页码（1 基）。与 audit.page_of 同一个二分口径。"""
+        if not page_map or line_no is None:
+            return None
+        try:
+            offset = offs[int(line_no)]
+        except (IndexError, TypeError, ValueError):
+            return None
+        try:
+            import audit
+            return audit.page_of([(int(a), int(b)) for a, b in page_map], offset)
+        except Exception:        # noqa: BLE001
+            return None
+
+    kinds = collections.Counter(k for k, _i, _t in paras)
+    sample = []
+    for k, i, t in paras[:40]:
+        sample.append({"kind": k, "line": i, "page": page_of_line(i),
+                       "text": str(t)[:60]})
+    out["recount"] = {
+        "available": True,
+        "elapsed_ms": round(ms, 1),
+        "chars": len(md),
+        "para_total": len(paras),
+        "para_kinds": dict(kinds),
+        "para_sample": sample,
+        "notes": {"refs": len(notes), "issues": [list(x) for x in notes[:20]]},
+        "dashes": {"yi": n_yi, "dash": n_dash, "suspect": bool(dash_warn)},
+    }
+    # 与 report.json 的差：这是"清单被截断"与"快照过期"两种原因叠加后的结果，
+    # 所以只报数不解释，让人/agent 自己看两个数。
+    stored_para = stored["para_issues"]["kept"]
+    out["delta"] = {
+        "para_report": stored_para,
+        "para_recount": len(paras),
+        "truncated": len(paras) > stored_para,
+    }
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 产物
+# ---------------------------------------------------------------------------
+def _artifacts(root):
+    rep = paths.report_dir(root)
+    out = {"report": [], "epub": None}
+    for n in ("book.md", "report.json", "qa.txt", "audit.txt", "audit.json",
+              "review.png", "cover.jpg", "disagree.txt", "decisions.md"):
+        p = os.path.join(rep, n)
+        if os.path.isfile(p):
+            out["report"].append({"name": n, "bytes": os.path.getsize(p),
+                                  "path": _rel(root, p)})
+    has, p = runs._epub_of(root)
+    if has:
+        out["epub"] = {"name": os.path.basename(p), "bytes": os.path.getsize(p),
+                       "path": _rel(root, p)}
+    # 批量切片图（review_sheet.py 的产物）：成对的 png + json。
+    # 有它才说明"待裁决队列已经有能喂给多模态模型的图"，这是人机协同的硬前提。
+    sheets = []
+    try:
+        for f in sorted(os.listdir(rep)):
+            if f.startswith("review-") and f.endswith(".json"):
+                jp = os.path.join(rep, f)
+                try:
+                    idx = jsonio.read(jp)
+                except (ValueError, OSError):
+                    sheets.append({"name": f, "error": "索引读不出来"})
+                    continue
+                sheets.append({"name": f, "count": idx.get("count"),
+                               "start": idx.get("start"),
+                               "keys": [t.get("key") for t in (idx.get("tiles") or [])][:3],
+                               "skipped": len(idx.get("skipped") or [])})
+    except OSError:
+        pass
+    out["sheets"] = sheets
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 下一步
+# ---------------------------------------------------------------------------
+# 「能出书」所必需的阶段。故意不含 textlayer / layout / verify：
+#   * textlayer 只服务 verify 模式，纯扫描书根本没有文字层（--text-layer off 是合法配置），
+#     实测四本里 guixun/hegel/sengguan 的文字层都不可用或没跑；
+#   * layout 是可选增强（--no-layout 能跳过，脚注会混进正文但书照样出）；
+#   * verify 只给人备料，md 已经能出成品（bookflow.py:2045 的注释写死了这条）。
+# 把它们算进「必经」，会让一本已经出完的书永远显示「下一步：跑 textlayer」——
+# 实测四本里三本都是这种假待办，那这命令第二天就没人信了。
+ESSENTIAL = ("render", "ocr", "md", "audit", "epub")
+
+
+def _next_action(stages, decisions):
+    """给出**唯一**的下一步。返回 {"stage","can_run","why_not","say"}。
+
+    只给一个，不给一堆：状态命令的用途是让人/agent 立刻知道该按哪个按钮。
+    一堆待办等于没待办。优先序：
+      1. 有阶段 failed -> 先修它（这是唯一真正的「走不动」）；
+      2. 必经阶段都完成 + 有待裁决 -> 去裁决；
+      3. 必经阶段都完成 + 没待裁决 -> 已完成；
+      4. 否则第一个没完成的必经阶段（能跑就说怎么跑，不能跑就给理由）。
+    """
+    by = {st["stage"]: st for st in stages}
+
+    for st in stages:
+        if (st.get("status") or "") == "failed":
+            return {"stage": st["stage"], "status": "failed",
+                    "can_run": bool(st.get("can_run")),
+                    "why_not": st.get("why_not") or "",
+                    "say": "先修 %s：上一次它失败了（%s）"
+                           % (st["stage"], st.get("detail") or "无说明")}
+
+    def done(name):
+        return (by.get(name) or {}).get("status") in ("ok", "degraded", "skipped")
+
+    if all(done(n) for n in ESSENTIAL):
+        pend = decisions.get("pending") or 0
+        if pend:
+            return {"stage": "decisions", "can_run": True, "why_not": "",
+                    "say": "成书已产出；还有 %d 条待裁决（共 %d 条）："
+                           "跑校对页，或用 review_sheet.py 切一批图交给多模态模型"
+                           % (pend, decisions.get("total") or 0)}
+        return {"stage": "", "can_run": True, "why_not": "",
+                "say": "必经阶段全部完成，没有待裁决条目：可以直接交付"}
+
+    for name in ESSENTIAL:
+        st = by.get(name) or {"stage": name, "status": "missing"}
+        if st.get("status") in ("ok", "degraded", "skipped"):
+            continue
+        can = bool(st.get("can_run"))
+        why = st.get("why_not") or ""
+        say = ("跑 %s（前置条件已满足）" % name if can
+               else "跑 %s 之前要先解决：%s" % (name, why))
+        return {"stage": name, "status": st.get("status") or "missing",
+                "can_run": can, "why_not": why, "say": say}
+
+    return {"stage": "", "can_run": True, "why_not": "",
+            "say": "状态自相矛盾：没有 failed 也没定位到待办阶段，请人工看一眼"}
+
+
+# ---------------------------------------------------------------------------
+# 汇总
+# ---------------------------------------------------------------------------
+def _resolve_any(run_id, repo=None):
+    """把「lacan」「runs/lacan」「.」都解析成绝对路径；解析不出来返回 None。
+
+    为什么要多试一次 `runs/<id>`：`runs.list_ids()` 返回的 id 是**带 runs/ 前缀**的
+    （`runs/lacan`），而人手敲的一定是 `lacan`——实测第一版只认前者，
+    于是 `status.py --work lacan` 直接报「找不到 run」，而它明明就在那儿。
+    两个都接受比让人去记前缀好；非法 id 仍然由 `runs.resolve` 拒绝（越界、绝对路径）。
+    """
+    # 绝对路径直接放行：这一条只在 CLI 里用，而 CLI 的调用者是本机的人/agent。
+    # runs.resolve() 拒绝绝对路径是为了 HTTP 参数（能读 C:/ 就等于任意文件读），
+    # 那条边界在 webui/server.py 里，不该让一个本地诊断命令也跟着受累——
+    # 实测第一版没放行，于是 status.py --work D:\work\lacan 报「找不到 run」。
+    if isinstance(run_id, str) and os.path.isabs(run_id) and os.path.isdir(run_id):
+        return os.path.abspath(run_id)
+    d = runs.resolve(run_id, repo)
+    if d and os.path.isdir(d):
+        return d
+    if isinstance(run_id, str) and not run_id.startswith("runs/"):
+        d2 = runs.resolve("runs/" + run_id.strip("/"), repo)
+        if d2 and os.path.isdir(d2):
+            return d2
+    return None
+
+
+def collect(run_id, repo=None, with_doctor=False):
+    """收集一个 run 的完整状态。返回 dict（`--json` 直接输出它）。
+
+    顶层字段：
+      run        书名/布局/页数/源 PDF/指纹
+      stages     9 个阶段，每项含 status/at/count/detail/can_run/why_not
+      ocr        每个 OCR 目录的页数/覆盖率/更新时间/生产者 + 当前选中的那一份
+      decisions  待裁决队列（条数、分布、可切片条数、来源引擎、租约）
+      qa         report.json 存了什么 / book.md 重算得到什么 / 差多少
+      artifacts  报告目录里的文件、成品 EPUB、批量切片图
+      next       唯一的下一步；blocked 为真表示现在走不动
+      problems   人类可读的问题清单（每条都带证据，不是泛泛的"有异常"）
+      doctor     可选，环境自检
+    """
+    root = _resolve_any(run_id, repo)
+    if not root:
+        return None
+    root = os.path.abspath(root)
+    # 用**解析后的相对路径**去调 runs.summary：它内部还要再 resolve 一次，
+    # 而 summary 只认 runs.list_ids() 那套 id 形状（"runs/lacan" / "."）。
+    #
+    # 跨盘符要兜住：测试把 run 建在 C:\Users\...\Temp 下，而仓库在 E:——
+    # os.path.relpath 跨盘符直接抛 ValueError（实测把这 3 个用例全打成了 ERROR）。
+    # 兜法不是"给它一个假相对路径"，而是把 repo 换成这个 run 的父目录：
+    # 那样 rid 就是目录名，summary() 从父目录里找得到它，语义也仍然是对的。
+    base = os.path.abspath(repo or paths.repo_root())
+    try:
+        rid = os.path.relpath(root, base).replace("\\", "/")
+    except ValueError:
+        rid = ""
+    if not rid or rid.startswith(".."):
+        base = os.path.dirname(root)
+        rid = os.path.basename(root)
+    sm = runs.summary(rid, base) or {}
+    doc = mf.read(root)
+    inp = doc.get("input") or {}
+    stages = sm.get("stages") or []
+    decisions = _decisions(root)
+    qa_state = _qa(root)
+    ocr = _ocr_dirs(root)
+    chosen, chosen_why = _chosen_source(root)
+    nxt = _next_action(stages, decisions)
+
+    problems = []
+
+    # 1) 选源与覆盖率：这是"成书会缺段落"的唯一前兆，必须最先报。
+    for d in ocr:
+        if d["in_priority"] and d["coverage"] < 1.0:
+            problems.append({
+                "level": "warn", "kind": "ocr_coverage",
+                "say": "%s 只覆盖 %d/%d 页（%.1f%%），用它出书会缺 %d 页正文"
+                       % (d["name"], d["covered"], d["want"],
+                          d["coverage"] * 100, d["want"] - d["covered"])})
+    if chosen and chosen not in [d["name"] for d in ocr]:
+        problems.append({"level": "warn", "kind": "ocr_source",
+                         "say": "当前选源 %s 不在已存在的目录里" % chosen})
+
+    # 2) 新鲜度：选中的源比顺位更低的目录还旧 —— 说明回填过却没重跑 layout。
+    #    实测后果：裁决一条都没进成书，而退出码全程为 0。
+    if chosen:
+        cur = next((d for d in ocr if d["name"] == chosen), None)
+        if cur and cur["updated"]:
+            newer = [d for d in ocr if d["in_priority"] and d["name"] != chosen
+                     and d["updated"] and d["updated"] > cur["updated"]]
+            if newer:
+                problems.append({
+                    "level": "warn", "kind": "stale_source",
+                    "say": "选中的 %s（%s）比 %s（%s）旧：若刚回填过裁决，"
+                           "必须重跑 layout，否则裁决不会进成书"
+                           % (chosen, cur["updated"], newer[0]["name"],
+                              newer[0]["updated"])})
+
+    # 3) 质检清单截断 / 快照过期
+    delta = qa_state.get("delta") or {}
+    if delta.get("truncated"):
+        problems.append({
+            "level": "info", "kind": "qa_truncated",
+            "say": "report.json 只存了 %d 条段落异常，重算 book.md 是 %d 条"
+                   "（清单有上限，别把 %d 当成真实数量）"
+                   % (delta["para_report"], delta["para_recount"],
+                      delta["para_report"])})
+    notes_qa = ((qa_state.get("stored") or {}).get("notes") or {})
+    if notes_qa.get("issues"):
+        # 脚注断链比"漏连"严重得多：阅读器会弹出空白框。
+        problems.append({"level": "error", "kind": "note_broken",
+                         "say": "脚注引用/定义不闭合 %d 处（读器会弹出空白框）"
+                                % len(notes_qa["issues"])})
+    anchor = (qa_state.get("stored") or {}).get("note_anchor")
+    if anchor and anchor["rate"] < 0.8:
+        problems.append({"level": "warn", "kind": "note_anchor",
+                         "say": "脚注弹窗率 %.1f%%（%d/%d）：注号没被 OCR 认出，"
+                                "只能降级成页尾注" % (anchor["rate"] * 100,
+                                                     anchor["linked"], anchor["total"])})
+    dashes = (qa_state.get("recount") or {}).get("dashes") or {}
+    if dashes.get("suspect"):
+        problems.append({"level": "warn", "kind": "dash",
+                         "say": "「一一」%d 处 / 「——」%d 处，疑为破折号被认成两个「一」"
+                                % (dashes["yi"], dashes["dash"])})
+
+    # 4) 阻塞
+    if nxt.get("status") == "failed":
+        problems.append({"level": "error", "kind": "stage_failed",
+                         "say": nxt["say"]})
+    elif nxt.get("stage") and not nxt.get("can_run"):
+        problems.append({"level": "warn", "kind": "blocked",
+                         "say": nxt["say"]})
+
+    # 5) 源 PDF 不在本机：状态 ok 但所有重跑都跑不了（实测四本书的 render 都是这种）
+    if not inp.get("pdf") or not os.path.isfile(
+            inp["pdf"] if os.path.isabs(inp["pdf"])
+            else os.path.join(root, str(inp["pdf"]).replace("/", os.sep))):
+        if any(st.get("status") == "ok" for st in stages):
+            problems.append({"level": "info", "kind": "no_source_pdf",
+                             "say": "源 PDF 不在本机：产物齐全，但 render/textlayer/ocr "
+                                    "全部重跑不了"})
+
+    blocked = bool(problems and any(p["level"] == "error" for p in problems))
+    res = {
+        "schema": "bookflow.status", "schema_version": 1,
+        "run": {
+            "id": rid,
+            "path": mf.rel(repo or paths.repo_root(), root) or ".",
+            "layout": sm.get("layout") or paths.layout_of(root),
+            "title": sm.get("title") or "",
+            "pages": sm.get("pages") or 0,
+            "progress": sm.get("progress") or {},
+            "source_pdf": inp.get("pdf") or "",
+            "input_sha256": (inp.get("sha256") or "")[:12],
+        },
+        "stages": [{k: st.get(k) for k in
+                    ("stage", "status", "at", "count", "detail",
+                     "can_run", "why_not", "inferred", "elapsed")}
+                   for st in stages],
+        "ocr": {"dirs": ocr, "chosen": chosen, "chosen_reason": chosen_why},
+        "decisions": decisions,
+        "qa": qa_state,
+        "artifacts": _artifacts(root),
+        "next": nxt,
+        "blocked": blocked,
+        "problems": problems,
+    }
+    if with_doctor:
+        res["doctor"] = doctor()
+    return res
+
+
+def to_text(st):
+    """人读版。与 collect() 同一份数据，不另算一套。"""
+    L = []
+    r = st["run"]
+    L.append("== %s（%s）" % (r["title"] or r["id"], r["id"]))
+    pr = r.get("progress") or {}
+    L.append("   布局 %s ｜ %d 页 ｜ 进度 %s/%s（%s%%）%s"
+             % (r["layout"], r["pages"], pr.get("done"), pr.get("total"),
+                pr.get("percent"), ("｜当前 " + pr["current"]) if pr.get("current") else ""))
+    if r.get("source_pdf"):
+        L.append("   源 PDF %s ｜ 指纹 %s" % (r["source_pdf"], r["input_sha256"]))
+    else:
+        L.append("   源 PDF 未记录")
+
+    L.append("")
+    L.append("-- 阶段 --")
+    for s in st["stages"]:
+        mark = {"ok": "OK  ", "degraded": "DEGR", "failed": "FAIL",
+                "skipped": "SKIP", "missing": "--  "}.get(s["status"], s["status"])
+        flag = "" if s.get("can_run") else "  [跑不了]"
+        L.append("   %s %-9s %-4s %s%s"
+                 % (mark, s["stage"], s.get("count") if s.get("count") is not None else "",
+                    (s.get("detail") or "")[:70], flag))
+        if not s.get("can_run") and s.get("why_not"):
+            L.append("        ↳ %s" % s["why_not"])
+
+    L.append("")
+    L.append("-- OCR 目录 --")
+    for d in st["ocr"]["dirs"]:
+        prod = ", ".join("%s×%d" % (k, v) for k, v in (d["producers"] or {}).items())
+        L.append("   %-13s %4d 页 ｜ 覆盖 %d/%d ｜ %s ｜ %s%s"
+                 % (d["name"], d["pages"], d["covered"], d["want"], d["updated"],
+                    prod or "（无 producer）",
+                    "" if d["in_priority"] else "  [不参与选源]"))
+    ch = st["ocr"]
+    L.append("   选源：%s" % (ch["chosen"] or "（无）"))
+    if ch["chosen_reason"]:
+        L.append("        %s" % ch["chosen_reason"])
+
+    L.append("")
+    L.append("-- 待裁决 --")
+    d = st["decisions"]
+    if not d.get("present"):
+        L.append("   %s" % (d.get("hint") or d.get("error") or "没有裁决表"))
+    else:
+        stt = d.get("stats") or {}
+        L.append("   %d 条（未裁决 %d）｜A %d / B %d / C %d ｜revision %d ｜可切片 %d 条"
+                 % (d["total"], d["pending"], stt.get("A", 0), stt.get("B", 0),
+                    stt.get("C", 0), d["revision"], d["locatable"]))
+        s = d.get("source") or {}
+        L.append("   来源：A=%s ｜ B=%s ｜ 分桶 %s"
+                 % (s.get("a") or "?", s.get("b") or "?", s.get("bucket") or "-"))
+
+    L.append("")
+    L.append("-- 质检 --")
+    q = st["qa"]
+    stored = q.get("stored") or {}
+    if stored.get("issue_counts"):
+        L.append("   计数 %s" % ", ".join("%s=%d" % kv
+                                        for kv in sorted(stored["issue_counts"].items())))
+    for k, v in (stored.get("lists") or {}).items():
+        L.append("   %-14s 报告里 %d 条（上限 %d）" % (k, v["kept"], v["cap"]))
+    rc = q.get("recount") or {}
+    if rc.get("available"):
+        L.append("   重算 book.md：段落异常 %d 条 %s（%.1f ms）"
+                 % (rc["para_total"],
+                    dict(rc["para_kinds"]) if rc.get("para_kinds") else "",
+                    rc.get("elapsed_ms") or 0))
+        for it in (rc.get("para_sample") or [])[:8]:
+            L.append("      p%-4s L%-6s %-12s %s"
+                     % (it.get("page") if it.get("page") is not None else "-",
+                        it.get("line"), it.get("kind"), it.get("text")))
+        nd = rc.get("notes") or {}
+        if nd.get("issues"):
+            L.append("   脚注闭合问题 %d 处" % len(nd["issues"]))
+    else:
+        L.append("   %s" % (rc.get("why") or "没有重算"))
+
+    L.append("")
+    L.append("-- 产物 --")
+    for f in st["artifacts"]["report"]:
+        L.append("   %-20s %8.1f KB  %s" % (f["name"], f["bytes"] / 1024.0, f["path"]))
+    ep = st["artifacts"].get("epub")
+    if ep:
+        L.append("   成品 %s（%.1f KB）%s" % (ep["name"], ep["bytes"] / 1024.0, ep["path"]))
+    for sh in st["artifacts"].get("sheets") or []:
+        L.append("   切片图 %s：%s 条（start %s，跳过 %s）"
+                 % (sh.get("name"), sh.get("count"), sh.get("start"), sh.get("skipped")))
+
+    L.append("")
+    L.append("-- 问题 --")
+    if not st["problems"]:
+        L.append("   （无）")
+    for p in st["problems"]:
+        L.append("   [%s] %s" % (p["level"], p["say"]))
+
+    L.append("")
+    L.append("-- 下一步 --")
+    L.append("   %s" % st["next"]["say"])
+    if st.get("doctor"):
+        dr = st["doctor"]
+        L.append("")
+        L.append("-- 环境 --")
+        L.append("   Python %s ｜ %s" % (dr["python_version"], dr["python"]))
+        if dr["missing"]:
+            L.append("   缺：%s" % ", ".join(dr["missing"]))
+            for s, names in sorted(dr["blocked_stages"].items()):
+                L.append("     %-10s 跑不了（缺 %s）" % (s, ", ".join(names)))
+        else:
+            L.append("   依赖齐全")
+    return "\n".join(L)
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+def main(argv=None):
+    stdio.utf8_stdio()
+    ap = argparse.ArgumentParser(
+        prog="status.py",
+        description="一本书的机器可读状态汇总：阶段、OCR 目录、待裁决、质检、下一步")
+    ap.add_argument("--work", default="", help="run id（如 lacan）或工作目录")
+    ap.add_argument("--all", action="store_true", help="汇总 runs/ 下全部 run")
+    ap.add_argument("--json", action="store_true", help="stdout 只输出 JSON")
+    ap.add_argument("--check", action="store_true", help="附带环境自检（依赖与外部命令）")
+    ap.add_argument("--repo", default="", help="仓库根（默认本文件所在目录）")
+    a = ap.parse_args(argv)
+    repo = a.repo or paths.repo_root()
+
+    if a.all:
+        ids = runs.list_ids(repo)
+        if not ids:
+            sys.stderr.write("runs/ 下没有发现任何 run：%s\n" % paths.runs_root())
+            return 2
+        got = [x for x in (collect(i, repo, a.check) for i in ids) if x]
+        if a.json:
+            sys.stdout.write(json.dumps({"schema": "bookflow.status.all",
+                                         "schema_version": 1,
+                                         "runs": got}, ensure_ascii=False, indent=1))
+            sys.stdout.write("\n")
+            return 0
+        for st in got:
+            print(to_text(st))
+            print("")
+        return 0
+
+    if not a.work:
+        ap.error("需要 --work（run id 或目录），或用 --all 汇总全部")
+        return 1
+    st = collect(a.work, repo, a.check)
+    if st is None:
+        sys.stderr.write("找不到 run：%s（runs/ 下有：%s）\n"
+                         % (a.work, ", ".join(runs.list_ids(repo)) or "（无）"))
+        return 2
+    if a.json:
+        sys.stdout.write(json.dumps(st, ensure_ascii=False, indent=1))
+        sys.stdout.write("\n")
+    else:
+        print(to_text(st))
+    if st["blocked"]:
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

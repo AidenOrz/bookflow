@@ -1855,6 +1855,50 @@ def _record_command(work, stage):
     except Exception as e:        # noqa: BLE001
         sys.stderr.write("  ！命令记录失败（不影响本次运行）：%s\n" % e)
 
+def _agent_stage(a):
+    """status / doctor 两个「给机器用」的阶段。
+
+    为什么它们不进 `manifest.STAGES`、也不包 `stage_manifest.stage`：
+    三者都**不产出成书**，只读文件或产出一张对照图。把它们记进 manifest 会让
+    进度条从 9 步变 12 步，而一本书的"完成"仍然只由那 9 步决定——
+    进度条多两步不表示更准，只表示要重新解释一遍。
+
+    三个入口都遵同一个契约：`--json` 时 stdout 只有一份 JSON，人读信息走 stderr。
+    """
+    import status as _status
+
+    if a.stage == "doctor":
+        d = _status.doctor()
+        if a.as_json:
+            print(json.dumps(d, ensure_ascii=False, indent=1))
+        else:
+            print("Python %s ｜ %s" % (d["python_version"], d["python"]))
+            for it in d["items"]:
+                tag = "OK  " if it["ok"] else ("--  " if it.get("optional") else "MISS")
+                tail = it.get("path") or it.get("fix") or ""
+                print("   %s %-12s %-34s %s" % (tag, it["name"], it["why"], tail))
+            if d["missing_required"]:
+                print("\n缺必需项：%s" % ", ".join(d["missing_required"]))
+                for s, names in sorted(d["blocked_stages"].items()):
+                    print("   %-10s 跑不了（缺 %s）" % (s, ", ".join(names)))
+            else:
+                print("\n必需依赖齐全。")
+        return 0 if d["ok"] else 3
+
+    if a.stage == "status":
+        # status 自己处理 --work 缺省与 --all-runs，所以这里只转发参数。
+        argv = []
+        if a.work:
+            argv += ["--work", a.work]
+        if a.all_runs or not a.work:
+            argv += ["--all"]
+        if a.as_json:
+            argv += ["--json"]
+        if a.check:
+            argv += ["--check"]
+        return _status.main(argv)
+
+
 def build_args(**kw):
     """造一个阶段函数认识的 args 命名空间（测试与 WebUI 共用）。
 
@@ -1873,6 +1917,8 @@ def build_args(**kw):
         "ocr_alt": "", "from_": "disagree", "out": "", "merge": False,
         "do_import": "", "only": "eyes", "conservative_fix": False,
         "limit_pages": 0, "port": 0, "no_open": False,
+        # status / doctor 两个给 agent 用的阶段
+        "as_json": False, "all_runs": False, "check": False,
         "_explicit_textlayer": False, "stage": "",
     }
     defaults.update(kw)
@@ -1883,7 +1929,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=["render", "textlayer", "ocr", "repair", "layout",
                                       "md", "audit", "epub", "all", "prune", "disagree",
-                                      "decisions", "table", "verify", "ui"])
+                                      "decisions", "table", "verify", "ui",
+                                      # 下面三个是**给 agent 的入口**，不产出成书：
+                                      #   status  一本书/全部书的机器可读状态汇总
+                                      #   doctor  只做环境自检（等价于 status --check 的缺省部分）
+                                      "status", "doctor"])
     ap.add_argument("--pdf", help="源 PDF")
     ap.add_argument("--work", default="", help="工作目录（ui 阶段可省略）")
     ap.add_argument("--title", default="")
@@ -1943,10 +1993,27 @@ def main():
                          "产出的是一本**残书**，只适合看排版，不要拿去交付")
     ap.add_argument("--port", type=int, default=0, help="ui 阶段：监听端口（0=自动挑）")
     ap.add_argument("--no-open", action="store_true", help="ui 阶段：不自动打开浏览器")
+    # ---- status 阶段的参数 ----
+    # 这个阶段是**给 agent 用的**，所以要点是「一条命令拿到机器可读结果」：
+    # --json 时 stdout 只有一份 JSON，人读的进度与告警一律走 stderr。
+    # 不加这个开关，agent 只能 grep 一堆中文行，而那正是本次要消灭的"自己写脚本解析"。
+    ap.add_argument("--json", dest="as_json", action="store_true",
+                    help="status 阶段：stdout 只输出 JSON（给程序读）")
+    ap.add_argument("--all-runs", dest="all_runs", action="store_true",
+                    help="status 阶段：汇总 runs/ 下全部书目")
+    ap.add_argument("--check", action="store_true",
+                    help="status 阶段：附带环境自检（依赖与外部命令，缺什么会让哪个阶段跑不了）")
     a = ap.parse_args()
 
     # 参数校验放在建目录之前：参数错了就一个字节都别写，
     # 否则用户看到的是"多了一个空工作目录 + 一条报错"，还得手工清。
+    # ---- status / doctor：给 agent 的两个入口 ----
+    # 必须放在「--work 必填」「check_env 拦依赖」之前：
+    #   * doctor 的用途就是在依赖缺失时也能跑完并说清缺什么，被 check_env 拦下就没意义了；
+    #   * status 只读文件、不 import OCR 依赖（它按需 import bookflow）；
+    if a.stage in ("status", "doctor"):
+        return _agent_stage(a)
+
     # ui 阶段不需要 --work，也不需要 PDF：它起的是本地面板，工作目录从界面里选
     if a.stage == "ui":
         sys.path.insert(0, os.path.join(HERE, "webui"))
@@ -2072,4 +2139,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # 退出码要走回调用方：status/doctor 两个给 agent 用的阶段是**用退出码说话**的
+    # （0 成功 / 2 找不到 run 或没有可切条目 / 3 有阻塞项）。写死 main() 而不 sys.exit，
+    # 这三种语义在 shell 里全部退化成 0，agent 就只能去 grep 中文输出——那正好是要消灭的事。
+    # 其余阶段的 main() 返回 None，sys.exit(None) 即 0，行为一字不变。
+    sys.exit(main())

@@ -55,6 +55,15 @@ $py = "python"
 # 只重排版（改了 layout.py 之后，秒级）
 & $py bookflow.py md --work ./run1 --title "书名"
 
+# 这本书现在到哪一步了（人读）
+& $py bookflow.py status --work runs/lacan
+
+# 给 agent 读：stdout 只有一份 JSON
+& $py bookflow.py status --all-runs --json
+
+# 环境自检：缺什么会让哪个阶段跑不了
+& $py bookflow.py doctor
+
 # 跑测试
 & $py -m unittest discover -s tests -v
 ~~~
@@ -77,7 +86,8 @@ $py = "python"
 | `assets/style.css` | 成书样式表 |
 | `cover.py` / `check_epub.py` | 封面裁切 / EPUB 结构校验 |
 | `jsonio.py` | JSON 读写工具（原子写、句柄安全） |
-| `tests/` | 回归测试（**401 个用例**，全部来自真实踩坑） |
+| `status.py` | **状态汇总与环境自检**：一条命令说清「到哪一步、卡在哪、下一步做什么」（给人与 agent 共用） |
+| `tests/` | 回归测试（**426 个用例**，全部来自真实踩坑） |
 | `input/` `runs/` `dist/` | 输入落档 / 新书工作目录 / 交付物（均不入库） |
 | `pages/` `ocr*/` `out/` | 旧平铺布局的运行产物（已 `.gitignore`，不入库） |
 
