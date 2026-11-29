@@ -391,8 +391,45 @@ GET 返回 `revision`，POST 必须带 `base_revision`，**缺了直接 400**—
 key 是 `page@y0`，实测 p-060「情况 A / 情况 B」、p-262「2 / 3」两两同 key。而 `validate()` 拒绝
 **整份**文件，1515 条里 2 条撞车就把其余全挡住。修法：`_doc()` 统一给撞车的后几条补 `#n`。
 **加 tag 而不是合并**——两条是不同的字，合并等于丢一半证据；tag 只参与 key，不影响回填。
-## 容易误判的地方
+### 87. 只读 `report.json` 的清单会低估问题量一到两个数量级
+实测 lacan 的 `qa.para_issues` 存 **60** 条（`qa.py:182` 的上限），重算 `book.md` 是 **619** 条
+（SHORT_PARA 182 / NO_END_PUNCT 406 / DUP_PARA 31）；sengguan 542、guixun 216。
+`issue_counts` 那一份**只统计 check_pages**，段落异常根本没有全量口径。
+修法：`status.py` 两支都报（`stored` + `recount`），并把差值标 `truncated`；
+`webui/server.report_view()` 投影出 `issues`/`counts`/`truncated`/`lower_bound`。
+重算只要 1~12 ms/本，没有不算的理由。
 
+### 88. `report_view()` 读 `qa.issues`，而 `make_md.py` 从来没写过这个键
+实测四本书 `GET /api/runs/*/report` 的 `qa.issues` 全是 **0 条**，成品页永远显示「没有质检问题」。
+而 `make_md.py` 写的是 `para_issues`/`short_lines`/`low_score`/`sparse_pages`/`cross_page_sample`。
+这就是「接口约定的字段名与实际产物不一致」——两份代码各自都对，拼起来是静默漏报。
+修法：从真实存在的键**投影**，并给 `counts` 说明哪些是下界。
+
+### 89. 租约与 `revision` 是两个正交的概念，混在一起会互相破坏
+`revision` 答「内容改过几次」，租约答「现在谁在改」。领一次锁就 `revision+1` 的话，
+所有开着的校对页立刻 409（正是租约要消除的拉锯）。
+实现上靠 `decisions.write()` 的 `_decision_signature`（只看 key/verdict/replacement/status）天然成立，
+但它是**约定**，所以有逐字节用例钉着：acquire 前后 `revision` 不变、1515 条裁决序列化相同。
+
+### 90. `decisions.write()` 默认保留磁盘上的租约（`keep_lease=True`）
+回填（`apply_decisions.writeback`）、`make_table --import`、`decisions` 重跑都是**无关写盘**，
+它们把别人的锁静默删掉，等于在人家干活时把门拆了。只有 `lease.release()` 传 `False` 才真删。
+
+### 91. 状态命令的「必经阶段」不能包含可选阶段，否则每天给假待办
+`textlayer`/`layout`/`verify` 都不是必经：实测四本里三本文字层不可用、hegel 的 `layout` 一条页 JSON
+都没有，但四本都出了 EPUB。第一版把它们算进去，四本里三本报「下一步：跑 textlayer」。
+`ESSENTIAL` 只留 `render/ocr/md/audit/epub`。同一类错误：`doctor` 把 `pypdf`/`tesseract`
+算进 `blocked_stages`，于是在一台一切正常的机器上说「epub 跑不了」。**自检说一次假话就没人信了。**
+
+### 92. 批量对照图必须「图 + 索引」成对产出，否则模型答的「3) B」无处回填
+`make_review.py` 只出图不出映射，且喂 `decisions.json` 会 `KeyError: slice(0, None, None)`
+（顶层是 dict，不是 list）。真实队列 1515 条因此一张批量图都没有。
+`review_sheet.py` 出 `review-NNNN.png` + `review-NNNN.json`，`tiles[].no` 1 基且与图上红字号一致，
+定位失败的进 `skipped[]` 带原因（旧实现是静默 `continue` = 丢证据）。
+拼图参数实测：`context=1` + 统一 1200 宽 → 单条中位 2087×269 / 73 KB，20 条一批 1200×4878 / 1719 KB；
+`context=5`（`crop_png` 默认）拼 20 条是 1200×14501，模型吃不下。
+
+## 容易误判的地方
 - **「成书汉字变少」不等于丢了内容**：段落边界变化、版权页去重都会减少字数。核对用不重叠的固定
   长度块做包含检查，别用相邻行 diff。
 - **脚注锚定率低 ≠ 算法差**：OCR 漏识别上标小字，改匹配规则无效。

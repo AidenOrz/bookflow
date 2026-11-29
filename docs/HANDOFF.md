@@ -1,6 +1,131 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-11-28
+更新时间：2026-11-29
+
+## 2026-11-29：补齐「人机协同」这一层 —— 状态命令、切片图、交接锁
+
+用户判断上一轮审阅的结论成立：项目做完了「人单独用」的大半，但「配合 agent 一起校对」
+基本没开始。本轮只做**接入层**，不动流水线算法（改一行 layout.py 的验收成本太高，
+而且现在还没有 bench 兜底）。
+
+### 1. 为什么先做接入层（三条实测依据）
+
+| 缺口 | 实测证据 |
+|---|---|
+| agent 只能自己翻目录 | `runs/` 下四本书、每本 3~6 个 OCR 目录，而「目录存在 ≠ 阶段跑完」（`sengguan/work/ocr_text` 只剩一个 `_textlayer.meta`），也 ≠ 覆盖全书（`ocr_layout` 可能只 1 页却压住有全书的 `ocr_fix`） |
+| agent 只能自己解析报告 | `report.json` 的 `qa.para_issues` **最多 60 条**且**没有全量计数**。实测 lacan 存 60 条，重算 `book.md` 是 **619** 条（SHORT_PARA 182 / NO_END_PUNCT 406 / DUP_PARA 31）；sengguan 542、guixun 216 |
+| 待裁决队列给不了模型 | `make_review.py` 只能吃 `audit.json`（list），喂 `decisions.json` 当场 `KeyError: slice(0, None, None)`。真实队列（lacan 1515 条）**没有任何批量切片图**；单条 `/crop` 默认 `context=5` 是 2087×2452 / 168 KB，1500 条约 250 MB |
+
+### 2. `status.py` + `bookflow.py status|doctor|review`
+
+新增 `status.py`（纯标准库）。`--json` 时 stdout **只有一份 JSON**，人读信息走 stderr；
+退出码 `0/2/3` 分别是「无阻塞 / 找不到 run / 有阻塞项」。
+
+它做三件 report.json 做不到的事：
+1. **两支都报**：`stored`（report.json 存了什么，含每份清单的 `kept` 与上限 `cap`）
+   ＋ `recount`（重算 book.md 的全量）＋ `delta.truncated`。重算实测 1~12 ms/本，值得现算。
+2. **行号 → PDF 页码**：用 `layout.page_map` 二分（与 `audit.page_of` 同口径）。
+3. **OCR 目录覆盖率 + 选源**：选源直接调 `bookflow.ocr_dir()`，不重写顺序
+   （抄一份就会出现「状态说能跑、md 读了另一份」，本项目栽过两次）。
+
+`next.stage` 的必经集合只有 `render/ocr/md/audit/epub`。**textlayer/layout/verify 不算**：
+实测四本里三本文字层不可用、hegel 的 layout 一条页 JSON 都没有，但四本都出了 EPUB。
+算进必经，命令就会永远说「下一步：跑 textlayer」——第一版正是这么错的，四本里三本给出假待办。
+
+`doctor` 区分**必需**与**可选**（`pypdf`、`tesseract` 是可选的）。第一版把它们算进
+`blocked_stages`，于是在一台一切正常的机器上说「epub 跑不了」，而 `epub3.py` 是纯标准库。
+
+### 3. `AGENTS.md`
+
+新建。它不是教程，是**契约**：铁律（不许 ls 判进度、不许手改 decisions.json、
+不许只读截断清单）、三个入口的字段与退出码、五个 WebUI 端点、租约约定、L0~L3 分级与停止条件、
+一份典型的 agent 工作循环（status → review → 判 → 提交 → preview → apply → 回 status）。
+
+### 4. 并发与协同（详见 `lease.py` 与 `webui/API.md` §4）
+
+`decisions.json` 原有的 `revision` 只解决「同时写」的原子性，回答不了「现在谁在改」。
+新增顶层可选 `lease` 块 + 每条裁决可选 `by`/`at`：
+
+- 语义边界：**租约回答「谁在改」，`revision` 回答「内容改过几次」，两者正交**——
+  acquire 不推高 revision（有测试逐字节钉住）；
+- 过期租约视为无人持有，但 `state()` 如实报 `expired: true` 与原持有者；
+- `force` 抢占记 `took_over_from`（人接管卡住的 agent）；
+- 裁决表此前**没有任何归属信息**，事后无法区分人判的与模型判的，
+  `PROMPTS.md` 那条「同一处被改两次就停下转人工」因此从未可执行。
+
+### 5. 顺带修的真 bug
+
+`report_view()` 返回 `qa.issues`，而 `make_md.py` 写进 report.json 的 `qa` 块**没有 `issues` 键**。
+实测四本书 `GET /api/runs/*/report` 的 `qa.issues` 全是 **0 条**——成品页永远显示
+「没有质检问题」，而 lacan 真实段落异常 619 条。这是本项目最怕的那种静默漏报，
+现在从 `para_issues`/`short_lines`/`low_score`/`sparse_pages`/`cross_page_sample` 投影出 `issues`。
+
+### 6. `review_sheet.py` —— 待裁决项 → 一屏 N 条
+
+`make_review.py` 是唯一的批量对照图生成器，但它只能吃 `audit.json`（list），
+喂 `decisions.json` 当场 `KeyError: slice(0, None, None)`（顶层是 dict）。于是**真实队列
+（lacan 1515 条）一张批量图都没有**，四本 `report/review.png` 全是 audit 候选（lacan 只有 27 条命中）。
+
+新增 `review_sheet.py`，产物**成对**：`report/review-NNNN.png` + `review-NNNN.json`。
+索引里 `tiles[].no` 1 基、与图上红字号一致、顺序 = `decisions.json` 顺序——
+这是「模型答『3) B』→ 回填到哪个 key」的唯一桥梁。定位失败进 `skipped[]` 带原因，
+不再像旧实现那样静默 `continue`（那是丢证据）。
+
+裁图**复用 `webui/server.py:crop_png()`** 而不是复制一份：8px 横 / 6px 纵外扩、上下带上下文、
+目标行画框，这些口径只能有一份。
+
+拼图参数实测选定 **`context=1` + 统一缩到 1200 宽 + RGB PNG**：
+
+| 参数 | 单条中位 | 20 条一批 |
+|---|---|---|
+| `context=5`（crop_png 默认） | 2087×2452 / 165 KB | 1200×14501（模型吃不下） |
+| `context=2` | 2087×478 / 114 KB | 1200×7861 / 2758 KB |
+| **`context=1`（采用）** | **2087×269 / 73 KB** | **1200×4878 / 1719 KB** |
+
+lacan 1515 条 → **76 批**（每批 20），批次高度实测中位 3801 px、最大 4946 px。
+1200 宽的理由：2087 宽缩 ×0.575 后单字 35~46 px，「己/已/巳」这类靠出头与封口的字形仍可辨。
+
+`make_review.py` 同步修好：吃 dict 输入时走 `decisions.load_any()` 归一，
+audit 老用法**逐字节不变**（有 golden 用例）。
+
+### 验收（全部实跑）
+
+- `python -X utf8 -m unittest discover -s tests -q` → **Ran 498 tests, OK**
+  （原 400 + status 22 + lease 44 + review_sheet 28 + report_qa 4）。
+- `bookflow.py status --all` 四本逐本可读；`--json` 输出被 `json.loads` 直接吃掉（有子进程用例钉住）。
+- `doctor` 在本机两个解释器上分别验过：anaconda（无 rapidocr/rapid_layout/jieba）如实报缺项且
+  **退出码 3**；`E:\ocr-venv`（必需齐全、只缺可选的 tesseract）退出码 0，不误报。
+- **真机验证租约**：`runs/lacan` 上 acquire → `revision` 仍是 2、1515 条裁决序列化不变；
+  我方抢占后 `took_over_from=agent:test`；错 token release 返回 2 且文件一字节未动。
+- **真机验证切片图**：`review_sheet --work runs/lacan --n 20` → 1200×4878 / 1719 KB，
+  看图确认 20 个编号与行一一对应。
+- **真机验证质检修复**：lacan `report_view().qa` 从 **0 条**变成 160 条明细 / 190 条计数
+  （`truncated: true`，`lower_bound` 标出段落异常是下界）。
+
+### 下一步
+
+1. **1515 条真人过一轮**——这是第一份来源干净、口径明确的队列，值得验校对页的实际节奏
+   （一屏能看多少条、5 行上下文够不够）。这条只能靠人。
+2. `bench.py` + 10 页 fixture 仍未做（IMPROVEMENT-PLAN §5.2 排最高优先级）。
+   在没有它之前，动 layout.py 的验收只能靠重跑真书，而四本的 OCR 中间产物不入库。
+3. 脚注 a′/c2（预期 +102 条弹窗）仍未做。
+
+### 本轮留下的四个待定（都不影响现有功能，需要拍板）
+
+| # | 事项 | 现状 | 两种选择 |
+|---|---|---|---|
+| 1 | `/report` 的 `qa.total` 是 `counts` 求和 = **下界**（段落异常真值要重算 book.md） | 用 `lower_bound` 标出哪些 kind 是下界 | 让接口直接给真值（每次 `/report` 多读一遍 book.md，实测 1~12 ms） or 保持下界 |
+| 2 | `counts` 里没有 `CROSS_PAGE` 键 | 跨页全量（lacan 58 处）只在 `lower_bound` 里标下界 | 加独立字段，或前端别把它并进合计 |
+| 3 | `decisions.write(keep_lease=True)`：无关写盘（回填 / `make_table --import` / decisions 重跑）**保留**磁盘上的锁 | 已实现，有 3 条用例 | 语义上是对的（不该在人家干活时拆门），但这是新增语义，需确认 |
+| 4 | **跨进程没有文件锁**：`lease._LOCK` 只串行化本进程（WebUI 多标签页安全） | CLI 与 WebUI 同时 acquire 时最后一次写盘者赢；真正的写入互斥仍由 `revision` 闸门负责 | 要真加锁得先定 Windows 上的实现（`msvcrt.locking` / 命名互斥体），超出本轮 |
+
+### 本轮的口径分歧（已按「谁都别猜」处理）
+
+- `review_sheet --only eyes|noise` 会**过滤掉未定位条目**（没有 y0 就画不出图，留着只会变成一堆
+  `skipped` 把真条目挤出一屏）；`make_table.render` 则让它们永远排最前。`--only all` 时
+  `review_sheet` 收进来并要求它们进 `skipped`。这是刻意的偏离，写在 docstring 与用例名里。
+- `make_review.py` 喂 `decisions.json` 时仍需显式给 `--ocr/--pages`（没做从 `--work` 自动推导，
+  那会动它的 CLI 契约）。
 
 ## 2026-11-28：lacan 分歧队列重做（第二 OCR 换实现）+ 并发与定位修正
 
