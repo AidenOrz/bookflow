@@ -18,6 +18,17 @@ const QA_LEVEL = {
   info: { label: "提示", cls: "badge-neutral" }
 };
 
+// 质检问题的类型名 -> 人话。键是**稳定枚举**（后端 qa.py 的代码名），
+// 值与 docs/AGENTS.md 的 problems.kind 用词对齐，两边不各起一套名字。
+// 缺项时直接显示原代码名，不隐藏——一个没人认得的类型也比一行空白好。
+const QA_KIND_LABELS = {
+  EMPTY_PAGE: "整页无文字", SPARSE_PAGE: "页面过空", SHORT_LINE: "可疑短行",
+  LOW_SCORE: "低置信行", SHORT_PARA: "过短段落", NO_END_PUNCT: "段末无标点",
+  DUP_PARA: "重复段落", 断句被切开: "段落被页尾切开", 疑似连读: "疑似两段连读",
+  FN_NO_DEF: "脚注缺定义", FN_NO_REF: "脚注缺引用", FN_DUP_REF: "脚注重复引用",
+  DASH_SUSPECT: "破折号可疑"
+};
+
 function qaBadge(level) {
   const cfg = QA_LEVEL[level] || QA_LEVEL.info;
   return el("span", { class: "badge " + cfg.cls, text: cfg.label });
@@ -204,24 +215,58 @@ export function mount(ctx) {
   }
 
   // ============ 渲染：质检问题 ============
+  //
+  // 两个数字必须都在场：`issues` 是**后端投影出来的样本清单**（其中段落异常来自
+  // report.json 里上限 60 条的 `para_issues`、短行/低置信各 40 条），
+  // `counts` 是**全量计数**（来自 qa.issue_counts，没有上限）。
+  //
+  // 实测教训：后端一度只返回 `issues: []`（因为 report.json 的 qa 块根本没有 `issues` 键），
+  // 于是这一页永远显示「没有质检问题」，而 lacan 真实段落异常 619 条。
+  // 只显示样本条数会重演同一个谎：60 条不是 619 条。所以两处分开写，
+  // 并在 `truncated` 为真时把话说破。
   function renderQa(rep) {
     clear(qaHost);
-    const issues = (rep.qa && Array.isArray(rep.qa.issues)) ? rep.qa.issues : [];
-    const counts = { error: 0, warn: 0, info: 0 };
+    const qa = (rep && rep.qa) || {};
+    const issues = Array.isArray(qa.issues) ? qa.issues : [];
+    const allCounts = (qa.counts && typeof qa.counts === "object") ? qa.counts : {};
+    const truncated = qa.truncated === true;
+    const byLevel = { error: 0, warn: 0, info: 0 };
     issues.forEach((it) => {
       const lv = it && it.level ? it.level : "info";
-      counts[lv] = (counts[lv] || 0) + 1;
+      byLevel[lv] = (byLevel[lv] || 0) + 1;
     });
+    const kindTotal = Object.keys(allCounts).reduce(
+      (n, k) => n + (Number(allCounts[k]) || 0), 0);
+
     qaHost.appendChild(el("div", { class: "card-head" },
       el("h2", { class: "card-title", text: "质检问题" }),
       el("span", { class: "card-sub",
-        text: "共 " + fmt.num(issues.length) + " 条"
-          + (issues.length ? "（错误 " + counts.error + " · 警告 " + counts.warn + " · 提示 " + counts.info + "）" : "") })
+        text: kindTotal
+          ? "检出 " + fmt.num(kindTotal) + " 条；下表是其中 " + fmt.num(issues.length) + " 条明细"
+          : "明细 " + fmt.num(issues.length) + " 条" }),
+      el("span", { class: "spacer" }),
+      (byLevel.error || byLevel.warn)
+        ? el("span", { class: "card-sub",
+            text: "本页 错误 " + byLevel.error + " · 警告 " + byLevel.warn })
+        : null
     ));
+
+    // 全量计数按类型铺一排：人一眼就知道"这 60 条明细之外还有什么"。
+    const kindKeys = Object.keys(allCounts).filter((k) => Number(allCounts[k]) > 0);
+    if (kindKeys.length) {
+      qaHost.appendChild(el("div", { class: "op-manifest-meta" },
+        kindKeys.map((k) => el("span", { class: "chip",
+          text: QA_KIND_LABELS[k] ? QA_KIND_LABELS[k] + " " + fmt.num(allCounts[k])
+                                  : k + " " + fmt.num(allCounts[k]) }))));
+    }
 
     if (!issues.length) {
       qaHost.appendChild(el("div", { class: "card-body" },
-        emptyState("没有质检问题", "report.json 的 qa.issues 是空的，说明这本书没有检出异常。")));
+        kindTotal
+          ? emptyState("有 " + fmt.num(kindTotal) + " 条计数，但没有可展示的明细",
+              "后端只给了全量计数（report.json 的 qa.issue_counts），明细清单是空的。"
+              + "重跑 md 阶段可以重新生成明细。")
+          : emptyState("没有质检问题", "report.json 的 qa 计数全是 0，说明这本书没有检出异常。")));
       return;
     }
 
@@ -229,15 +274,23 @@ export function mount(ctx) {
       el("thead", null, el("tr", null,
         el("th", { style: { width: "80px" }, text: "等级" }),
         el("th", { style: { width: "90px" }, text: "页码" }),
+        el("th", { style: { width: "150px" }, text: "类型" }),
         el("th", { text: "说明" })
       )),
       el("tbody", null, issues.map((it) => el("tr", null,
         el("td", null, qaBadge(it && it.level)),
         el("td", { class: "mono faint", text: it && it.page !== undefined && it.page !== null ? String(it.page) : "—" }),
+        el("td", { class: "muted", text: (it && QA_KIND_LABELS[it.kind]) || (it && it.kind) || "—" }),
         el("td", { text: it && it.text ? String(it.text) : "" })
       )))
     );
     qaHost.appendChild(el("div", { class: "op-table-wrap" }, table));
+    if (truncated) {
+      qaHost.appendChild(el("div", { class: "card-foot" },
+        el("span", { class: "faint xs",
+          text: "明细清单有上限（段落异常 60 条、短行/低置信各 40 条）：上表是样本，不是全量。"
+            + "全量请以上面的计数为准，或用 `bookflow.py status` 看重算结果。" })));
+    }
   }
 
   // ============ 渲染：执行记录 ============

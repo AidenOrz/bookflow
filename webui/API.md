@@ -246,9 +246,53 @@ data: {"job_id":"job-1","status":"done","rc":0}
  "toc": {"entries": 103, "matched": 101, "source": "bookmarks",
          "tree": [{"level":1,"title":"第一部分 酷刑","page":15,"printed_page":3,"score":0.98}]},
  "notes": {"total": 243, "linked": 110, "orphan": 133, "pages": 88},
- "qa": {"issues": [{"level":"warn","page":52,"text":"整页空缺"}]},
+ "qa": {"issues": [{"level":"error","page":3,"kind":"EMPTY_PAGE","text":"整页无文字"}],
+       "counts": {"EMPTY_PAGE": 9, "SPARSE_PAGE": 6, "SHORT_LINE": 70, "LOW_SCORE": 5,
+                  "SHORT_PARA": 16, "NO_END_PUNCT": 41, "DUP_PARA": 3,
+                  "断句被切开": 14, "疑似连读": 26},
+       "total": 150, "truncated": true,
+       "lower_bound": ["断句被切开", "疑似连读", "SHORT_PARA", "NO_END_PUNCT", "DUP_PARA"]},
  "figures": {"made": 121, "files": 121}}
 ```
+
+### qa 投影规则（`report.json` 的 qa 块里**没有** `issues` 键）
+
+必须说清楚，因为这条曾经是一个**静默漏报**：旧版 `report_view()` 直接
+`qa.get("issues") or []`，而 `make_md.py` 写进 `report.json` 的 qa 块只有
+`para_issues / short_lines / low_score / sparse_pages / cross_page_sample` 加
+`issue_counts / pages / cjk_chars / total_chars`。实测四本书 `GET /api/runs/*/report`
+的 `qa.issues` **全是 0 条**，成品页永远显示「没有质检问题」，而 lacan 的真实段落异常
+是 **619 条**、sengguan **542 条**——越有问题的书，界面越干净。
+
+所以后端从那些键**投影**出 `issues`，每项 `{level, page, kind, text}`：
+
+| 来源 | kind | level | page |
+|---|---|---|---|
+| `sparse_pages` | `EMPTY_PAGE` / `SPARSE_PAGE` | error | 1 基 PDF 页号 |
+| `low_score` | `LOW_SCORE` | warn | 1 基 PDF 页号 |
+| `short_lines` | `SHORT_LINE` | warn | 1 基 PDF 页号 |
+| `cross_page_sample` | `断句被切开` / `疑似连读` | warn | 上页 1 基页号 |
+| `para_issues` | `SHORT_PARA` / `DUP_PARA` / `NO_END_PUNCT` | info | **null** |
+| `notes.issues` | `FN_NO_DEF` / `FN_NO_REF` / `FN_DUP_REF` | info | **null** |
+| `dashes.suspect` | `DASH_SUSPECT` | warn | **null** |
+
+- `kind` 保留**原始代码名**（不是"体检问题/段落异常"这种人话分类）：前端与 `status.py`
+  都要按它分类，改名等于把两边一起改。
+- **`para_issues` 的页码必须是 `null`**：它的第二列是 `book.md` 的**行号**，不是页码。
+  把它当页码显示会指到完全无关的页（实测 lacan 首条行号 4，那一段在扉页，第 4 页上根本没有）。
+- `counts` 是各 kind 的**真实条数**，取 `qa.issue_counts`（qa.py 落盘的全量计数），
+  不是清单长度——清单本身有上限（`para_issues` 60、`short_lines`/`low_score` 各 40、
+  `cross_page_sample` 40），拿清单长度当条数会少报一个量级。
+- `truncated: true` 表示**至少一份清单顶到上限**（这是下界判断：不重算 `book.md`
+  就无法知道确切的越界条数，而这条路径不重算正文）。`lower_bound` 列出哪些 kind 的
+  `counts` 只是下界（段落异常不在 `issue_counts` 里，只能数截断后的清单）。
+- `total` 就是 `counts` 求和，**与前端「检出 N 条」同一口径**。`counts` 必须是一个**划分**：
+  同一批问题不能在两个 kind 里各算一次（早先这里额外给过一个 `CROSS_PAGE` 键，它在数值上等于
+  「断句被切开 + 疑似连读」之和，前端再把 counts 加起来就整体翻倍）。
+- `total` 是**下界**：段落异常那几类的 `counts` 只是截断后的清单长度（lacan 清单 60 条、
+  真值 619 条），而**不重算 `book.md` 就拿不到真值**。`lower_bound` 非空时 `total` 一定小报
+  ——两个字段必须一起看，想看真值走 `status.py` 或 `qa.txt`。宁可给一个标了「下界」的数，
+  也不给一个看起来精确、实际少一个量级的数：后者正是这条接口最初的那个 bug（0 条）。
 
 ### GET /api/runs/{id}/markdown?path=book.md
 返回纯文本（`text/plain; charset=utf-8`），用于「阅读预览」。

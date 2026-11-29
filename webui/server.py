@@ -746,6 +746,209 @@ def page_png(run_root, page, box=None):
 # ---------------------------------------------------------------------------
 # 报告投影
 # ---------------------------------------------------------------------------
+# qa.py 的各份清单在 report.json 里**都是截断的**（qa.py:179-184）：
+# para_issues 最多 60、short_lines / low_score 各 40、cross_page_sample 最多 40，
+# 只有 sparse_pages 是全量（最多也就十几条）。所以「条数」必须取 issue_counts，
+# 清单长度只能当样本用——否则界面会把 619 个段落异常报成 60 个，
+# 而那正是本项目最怕的静默漏报。
+QA_LIST_CAPS = {"para_issues": 60, "short_lines": 40, "low_score": 40,
+                "cross_page_sample": 40}
+
+# kind -> 严重度。左边是 qa.py 真正写出来的代码名（check_pages / check_paragraphs 的
+# 第一元素），右边是界面要的 level。
+QA_LEVELS = {
+    # 整页没有文字/只剩几行：正文整段消失，必须当错误看
+    "EMPTY_PAGE": "error", "SPARSE_PAGE": "error",
+    # 低置信、可疑短行、跨页断句：可能是真问题也可能是版式噪声，警告
+    "LOW_SCORE": "warn", "SHORT_LINE": "warn",
+    "断句被切开": "warn", "疑似连读": "warn",
+    # 其余（SHORT_PARA / DUP_PARA / NO_END_PUNCT / FN_* / DASH_SUSPECT）都是提示级：
+    # 中文书里段落短、句末不带标点是常态，按错误报会让界面一片红、没人再看。
+}
+
+
+def _qa_page_no(v):
+    """qa 里的页下标 -> 1 基 PDF 页号。取不到返回 None。
+
+    check_pages / check_coverage 给的是**页下标**（0 基），界面必须显示人翻得开的
+    1 基页号；而 para_issues 的第一个位置是 **book.md 的行号**，不是页码，
+    把它当页码显示是纯粹的误导（实测 lacan 的 para_issues 首条行号 4，若当页码
+    会指到第 4 页，实际那一行在扉页）。这类条目一律 page=None。
+    """
+    try:
+        return int(v) + 1
+    except (TypeError, ValueError):
+        return None
+
+
+def qa_issues(qa):
+    """把 report.json 的 qa 块投影成 issues 数组。**不重算 book.md**（那要去读正文、
+    几毫秒到几十毫秒，而这是一条渲染路径）。
+
+    为什么必须投影：report.json 的 qa 块里根本没有 issues 键——它有 para_issues /
+    short_lines / low_score / sparse_pages / cross_page_sample。旧版 report_view 直接
+    `qa.get("issues") or []`，于是四本书的 GET /api/runs/*/report 全都返回 0 条，
+    成品页永远显示「没有质检问题」，而实测 lacan 的真实段落异常是 619 条
+    （report 里只存了前 60 条）、sengguan 542 条。这是最坏的一类静默漏报：
+    越有问题的书，界面越干净。
+
+    每项 {level, page, kind, text}：
+    * level ∈ error|warn|info，见 QA_LEVELS；
+    * page 是 1 基 PDF 页号，取不到（段落异常只有行号 / 脚注问题没有页）时是 None；
+    * kind 保留**原始代码名**（EMPTY_PAGE / SHORT_PARA / 断句被切开 …），
+      前端与 status.py 都要能按它分类；
+    * text 是人话片段，原样来自 qa.py 的第三列。
+    """
+    out = []
+    if not isinstance(qa, dict):
+        return out
+    for item in qa.get("sparse_pages") or []:
+        kind, page, text = _qa_triple(item)
+        out.append({"level": QA_LEVELS.get(kind, "info"), "page": _qa_page_no(page),
+                    "kind": kind, "text": text})
+    for key in ("low_score", "short_lines"):
+        for item in qa.get(key) or []:
+            kind, page, text = _qa_triple(item)
+            out.append({"level": QA_LEVELS.get(kind, "info"), "page": _qa_page_no(page),
+                        "kind": kind, "text": text})
+    # 跨页样本是四元组 (上页下标, 类型, 上页末行, 下页首行)，不是三元组。
+    for item in qa.get("cross_page_sample") or []:
+        if not isinstance(item, (list, tuple)) or len(item) < 4:
+            continue
+        kind = str(item[1] or "")
+        out.append({"level": QA_LEVELS.get(kind, "info"), "page": _qa_page_no(item[0]),
+                    "kind": kind,
+                    "text": "%s ‖ %s" % (item[2] or "", item[3] or "")})
+    # 段落异常是 (代码, book.md 行号, 文本)：行号不是页码，page 一律 None（见 _qa_page_no）。
+    for item in qa.get("para_issues") or []:
+        kind, line, text = _qa_triple(item)
+        out.append({"level": QA_LEVELS.get(kind, "info"), "page": None,
+                    "kind": kind, "text": text})
+    # 脚注闭合问题（FN_NO_DEF / FN_NO_REF / FN_DUP_REF）与破折号体检。
+    notes = qa.get("notes") or {}
+    for item in notes.get("issues") or []:
+        kind, n, text = _qa_triple(item)
+        out.append({"level": QA_LEVELS.get(kind, "info"), "page": None, "kind": kind,
+                    "text": ("%s ×%s" % (text, n)) if kind == "FN_DUP_REF" else text})
+    dashes = qa.get("dashes") or {}
+    if dashes.get("suspect"):
+        out.append({"level": "warn", "page": None, "kind": "DASH_SUSPECT",
+                    "text": "「一一」%s 处 ｜ 「——」%s 处：疑为破折号被认成两个「一」"
+                            % (dashes.get("yi"), dashes.get("dash"))})
+    return out
+
+
+def _qa_issue_list(qa):
+    """最终要返回的 issues：优先用 report.json 里显式的 issues（未来的 make_md 可能直接写），
+    否则从 qa.py 现有的那几份清单投影。两个来源只能二选一，否则同一批问题会列两遍。
+
+    counts 与 total 也必须走同一个入口，不然「列表 60 条、计数 70 条」这种自相矛盾
+    会出现在同一个响应里——那比少报更难查。
+    """
+    qa = qa if isinstance(qa, dict) else {}
+    explicit = qa.get("issues")
+    if isinstance(explicit, list) and explicit:
+        out = []
+        for it in explicit:
+            if isinstance(it, dict):
+                out.append({"level": it.get("level") or "info",
+                            "page": it.get("page"),
+                            "kind": str(it.get("kind") or ""),
+                            "text": str(it.get("text") or "")})
+        if out:
+            return out
+    return qa_issues(qa)
+
+
+def qa_counts(qa):
+    """各 kind 的**真实**条数。
+
+    `qa.issue_counts` 是 qa.py 落盘的全量 Counter（check_pages 那一支的逐类计数，
+    不受清单上限影响），所以它是各 kind 条数的唯一权威来源——清单长度只是截断后的
+    样本，拿它当条数会少报一个量级（lacan 段落异常清单 60 条 vs 真实 619 条）。
+
+    **这个字典必须是一个划分**：同一批问题只能落在一个 kind 里，前端会把它们加起来
+    显示「检出 N 条」。早先这里多给过一个 `CROSS_PAGE` 键（= `qa.cross_page_breaks`），
+    而它数值上等于「断句被切开 + 疑似连读」，前端一加就整体翻倍——实测 lacan 190 变 248。
+
+    两个例外，且都**如实标注**而不是猜：
+    * 跨页样本（断句被切开 / 疑似连读）的全量总数在 `qa.cross_page_breaks`，没有按类型
+      拆分。所以这两个 kind 的计数是**下界**（= 样本条数），由 qa_lower_bound() 标出来——
+      补一个合计键不等于补上真数，只会把同一批数据算两遍。
+    * 脚注问题（FN_*）与 DASH_SUSPECT 不在 issue_counts 里，但 qa.py 也没截断它们
+      （notes.issues 是完整列表、破折号是一个布尔量），所以清单长度就是真值。
+    """
+    qa = qa if isinstance(qa, dict) else {}
+    raw = qa.get("issue_counts") or {}
+    counts = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            try:
+                counts[str(k)] = int(v)
+            except (TypeError, ValueError):
+                continue
+    issues = _qa_issue_list(qa)
+    for item in issues:
+        if item["kind"] not in counts:
+            counts[item["kind"]] = sum(1 for i in issues if i["kind"] == item["kind"])
+    return counts
+
+
+# 哪些 kind 的条数只能是**下界**：它们的来源清单本身有上限（QA_LIST_CAPS），
+# 而 issue_counts 里又没有它们的全量计数。
+#   * 段落异常三兄弟来自 para_issues（上限 60）——issue_counts 只统计 check_pages，
+#     根本不含它们，所以 lacan 的 SHORT_PARA 真实 182 条而清单里只有 60 条里的若干；
+#   * 跨页两兄弟来自 cross_page_sample（上限 40），全量只有不分类的 cross_page_breaks。
+# 脚注问题与破折号**不在**这个集合里：qa.py 没截断它们，清单长度就是真值。
+QA_LOWER_BOUND_KINDS = ("SHORT_PARA", "DUP_PARA", "NO_END_PUNCT",
+                        "断句被切开", "疑似连读")
+
+
+def qa_lower_bound(qa):
+    """counts 里**哪些 kind 只是下界**（清单被截断，真数可能更多）。
+
+    必须单独给出来，不能靠调用方自己记：不然「counts 是真实条数」这句话对段落异常
+    就是假话——lacan 的清单是 60 条而真实是 619 条。
+
+    判据用**固定的 kind 白名单**（QA_LOWER_BOUND_KINDS）而不是"不在 issue_counts 里"：
+    后者会把脚注问题（FN_*）也算成下界，而 qa.py 从来没截断过它们——那是另一种
+    「标注失真」，标注多了和下界少报一样让人不再相信这个字段。
+    """
+    qa = qa if isinstance(qa, dict) else {}
+    present = set(i["kind"] for i in _qa_issue_list(qa))
+    return [k for k in QA_LOWER_BOUND_KINDS if k in present]
+
+
+def _qa_total(qa):
+    """全书问题条数 —— 一个**下界**（清单被截断时真值更大）。
+
+    口径就是 `counts` 求和，与前端 `kindTotal` 完全一致：**counts 必须是一个划分**，
+    同一批问题不能在两个 kind 里各算一次（早先这里多给过一个 CROSS_PAGE 键，它把
+    本来就是「断句被切开 + 疑似连读」之和的跨页总数又加了一遍，前端合计直接翻倍）。
+
+    为什么只能是下界：段落异常的真值要重算 book.md 才能得到（lacan 清单 60 条、
+    真值 619 条），而这条渲染路径**不重算正文**。所以调用方必须同时看 `lower_bound`：
+    它非空就说明 total 会小报，想看真值走 status.py / qa.txt。
+    宁可给一个标了「下界」的数，也不给一个看起来精确、实际少一个量级的数。
+    """
+    qa = qa if isinstance(qa, dict) else {}
+    return sum(qa_counts(qa).values())
+
+
+def _qa_triple(item):
+    """qa 清单项 -> (kind, page_or_line, text)。形状不对时给空串而不是抛。
+
+    qa.py 的每一份清单都是三元组，但 report.json 是外部可编辑的文件（有人手改过、
+    或来自更老版本的 qa.py），一个坏元素没有资格让整页 500。
+    """
+    if not isinstance(item, (list, tuple)):
+        return str(item or ""), None, ""
+    kind = str(item[0]) if len(item) > 0 and item[0] is not None else ""
+    where = item[1] if len(item) > 1 else None
+    text = str(item[2]) if len(item) > 2 and item[2] is not None else ""
+    return kind, where, text
+
+
 def report_view(run_root):
     rep = {}
     p = os.path.join(paths.report_dir(run_root), "report.json")
@@ -775,7 +978,23 @@ def report_view(run_root):
                   "linked": (lay.get("notes") or {}).get("linked", 0),
                   "orphan": (lay.get("notes") or {}).get("orphan", 0),
                   "pages": (lay.get("notes") or {}).get("pages", 0)},
-        "qa": {"issues": qa.get("issues") or []},
+        # qa.issues 是**投影**出来的，不是 report.json 里原有的键（那边根本没有）；
+        # counts 是全量真数、truncated 标明清单被截断过。三件事缺一不可：
+        # 只给截断清单 = 把 619 条报成 60 条；只给 counts = 界面没东西可列。
+        "qa": {"issues": _qa_issue_list(qa),
+               "counts": qa_counts(qa),
+               # 清单达到上限就"可能被截断"（这是**下界判断**：不重算 book.md 就
+               # 无法知道确切的越界条数，而重算要走整本正文）。宁可标 true 让人去
+               # 看 qa.txt / status.py，也不要让一个被砍掉 559 条的清单看起来完整。
+               "truncated": any(len(qa.get(k) or []) >= cap
+                                for k, cap in QA_LIST_CAPS.items()),
+               # total 是**下界**：清单被截断时真值更大（段落异常 lacan 是 60 vs 619）。
+               # lower_bound 非空就说明 total 会小报——两个字段必须一起看，
+               # 单给 total 会变成另一种"看起来精确的漏报"。
+               "total": _qa_total(qa),
+               # 只标"这些 kind 的计数是下界"，不把它们从 counts 里拿掉：
+               # 拿掉就等于界面上一片空白，而下界也远好过没有数。
+               "lower_bound": qa_lower_bound(qa)},
         "figures": {"made": figures.get("made", 0),
                     "files": len(figures.get("files") or [])},
     }
