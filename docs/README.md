@@ -400,12 +400,12 @@ EPUB3 有专门的脚注语义，主流阅读器（Apple Books / Thorium / Kobo�
 python -m unittest discover -s tests -v
 ~~~
 
-**426 个用例**（test_textlayer_cli 53 + test_layout 48 + test_decisions 47 +
-test_stage_run 38 + test_textlayer 28 + test_webui 27 + test_split_disagree 24 +
-test_status 22 + test_migrate_layout 20 + test_run_ocr2 14 + test_paths 15 +
-test_make_table 13 + test_outline_robust 13 + test_epub3 12 + test_layout_tiers 11 +
-test_manifest_stage 11 + test_pagedoc 11 + test_pdf_robust 11 + test_report_qa 4 +
-test_smallfixes 4）。
+**498 个用例**（test_textlayer_cli 53 + test_layout 48 + test_lease 48 +
+test_decisions 47 + test_stage_run 38 + test_review_sheet 28 + test_textlayer 28 +
+test_webui 27 + test_split_disagree 24 + test_status 22 + test_migrate_layout 20 +
+test_run_ocr2 14 + test_paths 15 + test_make_table 13 + test_outline_robust 13 +
+test_epub3 12 + test_layout_tiers 11 + test_manifest_stage 11 + test_pagedoc 11 +
+test_pdf_robust 11 + test_smallfixes 4）。
 
 用例数少不代表查得少：同一判据的正例/反例/边界合进一个方法用 `subTest` 分跑。
 2026-11-20 那轮精简时，**303 个用例执行 2483 次断言**，比合并前 450 个用例的

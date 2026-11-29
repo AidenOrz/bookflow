@@ -97,6 +97,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | `jsonio.py` | IO 工具 | with 包住句柄；写临时文件再 rename。**所有**产物写入都该走它（含 `audit` / `disagree` / `cmp_ocr`），页级 JSON 走 `pagedoc.write` |
 | `pagedoc.py` | **数据契约** | 页级 JSON 与 report.json 的 `schema`/`schema_version`/`producer`；老文件兼容、新版本拒绝；`stamp`/`read`/`check`/`describe` |
 | `status.py` | **状态汇总与自检（给人与 agent 共用）** | 一条命令回答「跑到哪、卡在哪、下一步做什么」。数据来源逐项复用 `runs.stage_list()` / `paths` / `decisions` / `bookflow.ocr_dir()`，**不重写任何判据**。两个只有它做得到的事：① 把 report.json 的**截断清单**与重算 book.md 的**全量**并排报出（实测 lacan 存 60 条、真 619 条）；② 把段落异常从 book.md 行号换成 PDF 页码（走 `layout.page_map` 二分，与 `audit.page_of` 同口径）。`--json` 时 stdout 只有一份 JSON；退出码 0/2/3 各有语义 |
+| `review_sheet.py` | **待裁决项 → 一屏 N 条对照图** | 竖拼 `review-NNNN.png` + 索引 `review-NNNN.json`（`tiles[].no` 与图上编号一致、`skipped[]` 记定位失败及原因）。裁图口径**复用 `webui.server.crop_png()`**，不复制一份——同一件事写在两个地方，本项目已因此栽过两次 |
 
 ## 4. 数据契约
 

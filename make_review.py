@@ -40,6 +40,72 @@ def page_image(name, pages_dir):
     return None
 
 
+def _line_box(idx, page, y0, tol=2.0):
+    """按 (页名, y0) 在本页行索引里找那一行，返回 (x0, x1, y1)；找不到返回三个 None。
+
+    为什么需要它：decisions.json 的条目只有 page/y0/A/B，**没有 x0/x1**（回填是按 y0
+    整行覆盖，用不到左右边界）。而拼图要按左右边界裁，所以必须回 OCR 行索引里补。
+    容差 2.0 与 webui/server.py 的 crop_png 认行用的阈值一致——两处口径不同会让
+    「图里画的是这一行、回填改的是另一行」，而两边退出码都是 0。
+    """
+    if y0 is None:
+        return None, None, None
+    try:
+        want = float(y0)
+    except (TypeError, ValueError):
+        return None, None, None
+    best, bestd = None, None
+    for name, L in idx:
+        if page and os.path.basename(str(page)) != os.path.basename(str(name)):
+            continue
+        try:
+            d0 = abs(float(L.get("y0", 0)) - want)
+        except (TypeError, ValueError):
+            continue
+        if bestd is None or d0 < bestd:
+            best, bestd = L, d0
+    if best is None or bestd is None or bestd > tol:
+        return None, None, None
+    return best.get("x0"), best.get("x1"), best.get("y1")
+
+
+def _rows_from_doc(path, idx):
+    """dict 输入（decisions.json / disagree.json）-> 本脚本消费的行（page/y0/x0/x1/A/B）。
+
+    **原来为什么崩**：旧代码 hits = jsonio.read(...) 之后直接 hits[a.start:]。
+    audit.json 顶层是 list，切片正常；而 decisions.json 顶层是
+    {"version":..,"source":..,"revision":..,"decisions":[...]}，hits 变成 dict 之后
+    dict 不接受 slice 键，当场抛：
+        KeyError: slice(0, None, None)
+    实测复现于 --audit runs/lacan/review/decisions.json（1515 条真实待裁决队列），
+    于是那 1515 条一条批量对照图都没有——这正是本次要修的东西。
+
+    归一**复用 decisions.load_any**：三路候选（decisions/audit/disagree）转成同一
+    schema 的逻辑在 decisions.py 里只有那一份实现，这里自己拼字段等于再抄一遍，
+    抄出来的下一次就会分叉（本项目已有多次同类教训）。
+    """
+    import decisions as dec
+    doc = dec.load_any(path)
+    rows, lost = [], []
+    for e in doc.get("decisions") or []:
+        page, y0 = e.get("page"), e.get("y0")
+        r = {"page": page, "y0": y0, "A": e.get("A") or "", "B": e.get("B") or "",
+             "verdict": e.get("verdict") or "?"}
+        x0, x1, y1 = _line_box(idx, page, y0)
+        if x0 is None:
+            # 定位不到的条目**不能静默丢**（那是丢证据）：喊一声，让它进 stderr 给人看。
+            lost.append("%s（page=%s, y0=%s）" % (e.get("key") or "?", page, y0))
+            continue
+        r["x0"], r["x1"], r["y1"] = x0, x1, y1
+        rows.append(r)
+    if lost:
+        sys.stderr.write("  ！%d 条在 %s 里定位不到行，未进拼图（不静默丢）：\n"
+                         % (len(lost), path))
+        for s in lost[:10]:
+            sys.stderr.write("      " + s + "\n")
+    return rows
+
+
 hits = jsonio.read(a.audit)
 # 建索引：每页每行的文本
 idx = []
@@ -47,6 +113,12 @@ for f in sorted(glob.glob(os.path.join(a.ocr, "*.json"))):
     d = jsonio.read(f)
     for L in d["lines"]:
         idx.append((os.path.basename(f).replace(".json", ""), L))
+
+# dict 输入（decisions.json / disagree.json 那种 {"source",...} 形态）先归一成行。
+# 这一步必须放在切片之前：旧版没有它，hits[a.start:] 对 dict 抛 KeyError 当场崩。
+from_doc = isinstance(hits, dict)
+if from_doc:
+    hits = _rows_from_doc(a.audit, idx)
 
 if a.verdict:
     hits = [h for h in hits if h.get("verdict") == a.verdict]
@@ -63,6 +135,12 @@ for h in picked:
         used.add(key)
         p = page_image(h["page"], a.pages)
         if not p:
+            # 页图缺失也是「定位失败」的一种，同样用 skipped 的待遇：报到 stderr。
+            # **只在 dict 输入时喊**：audit 老用法的 stdout/出图必须逐字节不变（有回归用例），
+            # 而它本来就走这条 continue——那是既有行为，不在本次修复范围内。
+            if from_doc:
+                sys.stderr.write("  ！缺页图 %s，跳过 %s\n"
+                                 % (h["page"], h.get("key") or h["page"]))
             continue
         img = Image.open(p).convert("RGB")
         crop = img.crop((max(0, int(h["x0"]) - 8), max(0, int(h["y0"]) - 6),

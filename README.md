@@ -33,6 +33,7 @@ PDF→EPUB 其实是**两个异质任务**：像素→文字（OCR，占 80% 工
 | [docs/LAYOUT.md](docs/LAYOUT.md) | **目录分层与输出规范（已实现）**：三种布局、四类产物边界、manifest、迁移工具 |
 | [docs/IO-CONVENTIONS.md](docs/IO-CONVENTIONS.md) | 上面那份规范的**论证与实测依据**（问题清单、命名规则、迁移路线） |
 | [webui/API.md](webui/API.md) | WebUI 前后端 API 契约（已冻结） |
+| [AGENTS.md](AGENTS.md) | **给 AI agent 的接入契约**：标准入口、状态 JSON 字段、退出码、协同约定 |
 | [PROMPTS.md](PROMPTS.md) | 分级裁决策略与提示词（L0~L3） |
 | [REVIEW.md](REVIEW.md) | 2026-11-12 的审阅报告（问题清单与证据） |
 | [docs/REVIEW-2026-11-18.md](docs/REVIEW-2026-11-18.md) | 2026-11-18 的审阅报告（6 项，已全部修复） |
@@ -64,6 +65,9 @@ $py = "python"
 # 环境自检：缺什么会让哪个阶段跑不了
 & $py bookflow.py doctor
 
+# 把待裁决项切成「一屏 20 条」的对照图 + 索引，交给多模态模型
+& $py bookflow.py review --work runs/lacan --n 20 --json
+
 # 跑测试
 & $py -m unittest discover -s tests -v
 ~~~
@@ -87,7 +91,8 @@ $py = "python"
 | `cover.py` / `check_epub.py` | 封面裁切 / EPUB 结构校验 |
 | `jsonio.py` | JSON 读写工具（原子写、句柄安全） |
 | `status.py` | **状态汇总与环境自检**：一条命令说清「到哪一步、卡在哪、下一步做什么」（给人与 agent 共用） |
-| `tests/` | 回归测试（**426 个用例**，全部来自真实踩坑） |
+| `review_sheet.py` | **待裁决项 → 一屏 N 条的对照图 + 索引**（给多模态模型的批量输入） |
+| `tests/` | 回归测试（**498 个用例**，全部来自真实踩坑） |
 | `input/` `runs/` `dist/` | 输入落档 / 新书工作目录 / 交付物（均不入库） |
 | `pages/` `ocr*/` `out/` | 旧平铺布局的运行产物（已 `.gitignore`，不入库） |
 

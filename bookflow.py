@@ -1856,7 +1856,7 @@ def _record_command(work, stage):
         sys.stderr.write("  ！命令记录失败（不影响本次运行）：%s\n" % e)
 
 def _agent_stage(a):
-    """status / doctor 两个「给机器用」的阶段。
+    """status / doctor / review 三个「给机器用」的阶段。
 
     为什么它们不进 `manifest.STAGES`、也不包 `stage_manifest.stage`：
     三者都**不产出成书**，只读文件或产出一张对照图。把它们记进 manifest 会让
@@ -1898,6 +1898,26 @@ def _agent_stage(a):
             argv += ["--check"]
         return _status.main(argv)
 
+    # review：切片图必须由 review_sheet.py 产出（它复用 server.crop_png 的裁图口径，
+    # 本文件不该再抄一份）。这里只做参数翻译。
+    import review_sheet
+    if not a.work:
+        sys.exit("review 阶段需要 --work（run id 或工作目录）")
+    # run id 归一：`status` 已经能接受裸 id（`--work lacan`），review 不能例外——
+    # 同一套命令行里两个命令对同一个参数要求两种写法，是纯粹的记忆负担。
+    # 解析交给 status._resolve_any（它同时认 runs/<id>、绝对路径、.），失败就原样传下去，
+    # 让 review_sheet 自己报「找不到工作目录」——那里的话更贴近它自己的用法。
+    work = _status._resolve_any(a.work, paths.repo_root()) or a.work
+    argv = ["--work", work, "--start", str(a.start), "--n", str(a.n),
+            "--only", a.only]
+    if a.as_json:
+        argv += ["--json"]
+    if a.list_only:
+        argv += ["--list"]
+    if a.out_dir:
+        argv += ["--out-dir", a.out_dir]
+    return review_sheet.main(argv)
+
 
 def build_args(**kw):
     """造一个阶段函数认识的 args 命名空间（测试与 WebUI 共用）。
@@ -1917,8 +1937,9 @@ def build_args(**kw):
         "ocr_alt": "", "from_": "disagree", "out": "", "merge": False,
         "do_import": "", "only": "eyes", "conservative_fix": False,
         "limit_pages": 0, "port": 0, "no_open": False,
-        # status / doctor 两个给 agent 用的阶段
+        # status / review / doctor 三个给 agent 用的阶段
         "as_json": False, "all_runs": False, "check": False,
+        "start": 0, "n": 20, "list_only": False, "out_dir": "",
         "_explicit_textlayer": False, "stage": "",
     }
     defaults.update(kw)
@@ -1932,8 +1953,9 @@ def main():
                                       "decisions", "table", "verify", "ui",
                                       # 下面三个是**给 agent 的入口**，不产出成书：
                                       #   status  一本书/全部书的机器可读状态汇总
+                                      #   review  把待裁决候选切成「一屏 N 条」的对照图 + 索引
                                       #   doctor  只做环境自检（等价于 status --check 的缺省部分）
-                                      "status", "doctor"])
+                                      "status", "review", "doctor"])
     ap.add_argument("--pdf", help="源 PDF")
     ap.add_argument("--work", default="", help="工作目录（ui 阶段可省略）")
     ap.add_argument("--title", default="")
@@ -1993,25 +2015,34 @@ def main():
                          "产出的是一本**残书**，只适合看排版，不要拿去交付")
     ap.add_argument("--port", type=int, default=0, help="ui 阶段：监听端口（0=自动挑）")
     ap.add_argument("--no-open", action="store_true", help="ui 阶段：不自动打开浏览器")
-    # ---- status 阶段的参数 ----
-    # 这个阶段是**给 agent 用的**，所以要点是「一条命令拿到机器可读结果」：
+    # ---- status / review 阶段的参数 ----
+    # 这两个阶段是**给 agent 用的**，所以要点是「一条命令拿到机器可读结果」：
     # --json 时 stdout 只有一份 JSON，人读的进度与告警一律走 stderr。
     # 不加这个开关，agent 只能 grep 一堆中文行，而那正是本次要消灭的"自己写脚本解析"。
     ap.add_argument("--json", dest="as_json", action="store_true",
-                    help="status 阶段：stdout 只输出 JSON（给程序读）")
+                    help="status/review 阶段：stdout 只输出 JSON（给程序读）")
     ap.add_argument("--all-runs", dest="all_runs", action="store_true",
                     help="status 阶段：汇总 runs/ 下全部书目")
     ap.add_argument("--check", action="store_true",
                     help="status 阶段：附带环境自检（依赖与外部命令，缺什么会让哪个阶段跑不了）")
+    ap.add_argument("--start", type=int, default=0,
+                    help="review 阶段：从第几条候选开始（默认 0）")
+    ap.add_argument("--n", type=int, default=20,
+                    help="review 阶段：这一批切多少条（默认 20，对应 PROMPTS.md 的「一屏 20~40 条」）")
+    ap.add_argument("--list-only", dest="list_only", action="store_true",
+                    help="review 阶段：只列批次规划，不出图")
+    ap.add_argument("--out-dir", default="",
+                    help="review 阶段：切片图与索引的落地目录（默认 report/）")
     a = ap.parse_args()
 
     # 参数校验放在建目录之前：参数错了就一个字节都别写，
     # 否则用户看到的是"多了一个空工作目录 + 一条报错"，还得手工清。
-    # ---- status / doctor：给 agent 的两个入口 ----
+    # ---- status / doctor / review：给 agent 的三个入口 ----
     # 必须放在「--work 必填」「check_env 拦依赖」之前：
     #   * doctor 的用途就是在依赖缺失时也能跑完并说清缺什么，被 check_env 拦下就没意义了；
     #   * status 只读文件、不 import OCR 依赖（它按需 import bookflow）；
-    if a.stage in ("status", "doctor"):
+    #   * review 要 Pillow（裁图），但它自己会说缺什么，不该被 check_env 按 ocr 阶段拦。
+    if a.stage in ("status", "doctor", "review"):
         return _agent_stage(a)
 
     # ui 阶段不需要 --work，也不需要 PDF：它起的是本地面板，工作目录从界面里选
@@ -2139,7 +2170,7 @@ def main():
 
 
 if __name__ == "__main__":
-    # 退出码要走回调用方：status/doctor 两个给 agent 用的阶段是**用退出码说话**的
+    # 退出码要走回调用方：status/doctor/review 三个给 agent 用的阶段是**用退出码说话**的
     # （0 成功 / 2 找不到 run 或没有可切条目 / 3 有阻塞项）。写死 main() 而不 sys.exit，
     # 这三种语义在 shell 里全部退化成 0，agent 就只能去 grep 中文输出——那正好是要消灭的事。
     # 其余阶段的 main() 返回 None，sys.exit(None) 即 0，行为一字不变。
