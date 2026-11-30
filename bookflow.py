@@ -1906,6 +1906,27 @@ def _agent_stage(a):
             argv += ["--check"]
         return _status.main(argv)
 
+    if a.stage == "judge":
+        import decisions as _dec
+        argv = []
+        if a.work:
+            argv += ["--work", a.work]
+        if a.out:
+            argv += ["--decisions", a.out]
+        if getattr(a, "input_file", ""):
+            argv += ["--input", a.input_file]
+        if getattr(a, "base_revision", None) is not None:
+            argv += ["--base-revision", str(a.base_revision)]
+        if getattr(a, "lease_token", ""):
+            argv += ["--lease-token", a.lease_token]
+        if getattr(a, "actor", ""):
+            argv += ["--actor", a.actor]
+        if getattr(a, "force_l3", False):
+            argv += ["--force-l3"]
+        if a.as_json:
+            argv += ["--json"]
+        return _dec.submit_cli(argv)
+
     # review：切片图必须由 review_sheet.py 产出（它复用 server.crop_png 的裁图口径，
     # 本文件不该再抄一份）。这里只做参数翻译。
     import review_sheet
@@ -1954,6 +1975,8 @@ def build_args(**kw):
         "as_json": False, "all_runs": False, "check": False,
         "start": 0, "n": 20, "list_only": False, "out_dir": "",
         "tiles": False, "review_from": "",
+        "input_file": "", "base_revision": None, "lease_token": "",
+        "actor": "", "force_l3": False,
         "_explicit_textlayer": False, "stage": "",
     }
     defaults.update(kw)
@@ -1965,11 +1988,12 @@ def main():
     ap.add_argument("stage", choices=["render", "textlayer", "ocr", "repair", "layout",
                                       "md", "audit", "epub", "all", "prune", "disagree",
                                       "decisions", "table", "verify", "ui",
-                                      # 下面三个是**给 agent 的入口**，不产出成书：
+                                      # 下面四个是**给 agent 的入口**，不产出成书：
                                       #   status  一本书/全部书的机器可读状态汇总
                                       #   review  把待裁决候选切成「一屏 N 条」的对照图 + 索引
+                                      #   judge   无头批量提交裁决（带 revision 与 lease 保护）
                                       #   doctor  只做环境自检（等价于 status --check 的缺省部分）
-                                      "status", "review", "doctor"])
+                                      "status", "review", "judge", "doctor"])
     ap.add_argument("--pdf", help="源 PDF")
     ap.add_argument("--work", default="", help="工作目录（ui 阶段可省略）")
     ap.add_argument("--title", default="")
@@ -2049,6 +2073,16 @@ def main():
                     help="review 阶段：切片图与索引的落地目录（默认 report/）")
     ap.add_argument("--tiles", action="store_true",
                     help="review 阶段：额外把每条单独导出成单条切片 PNG")
+    ap.add_argument("--input", dest="input_file", default="",
+                    help="judge 阶段：提交裁决的 JSON 文件路径（或 - 从 stdin 读）")
+    ap.add_argument("--base-revision", dest="base_revision", default=None,
+                    help="judge 阶段：并发保护基线 revision")
+    ap.add_argument("--lease-token", dest="lease_token", default="",
+                    help="judge 阶段：活跃租约 token")
+    ap.add_argument("--actor", default="",
+                    help="judge 阶段：提交者归属（如 agent:claude / 人:小王）")
+    ap.add_argument("--force-l3", dest="force_l3", action="store_true",
+                    help="judge 阶段：允许覆盖已锁定的 L3 条目")
     a = ap.parse_args()
     if a.stage == "review":
         if a.from_ == "queue":
@@ -2064,12 +2098,13 @@ def main():
 
     # 参数校验放在建目录之前：参数错了就一个字节都别写，
     # 否则用户看到的是"多了一个空工作目录 + 一条报错"，还得手工清。
-    # ---- status / doctor / review：给 agent 的三个入口 ----
+    # ---- status / doctor / review / judge：给 agent 的四个入口 ----
     # 必须放在「--work 必填」「check_env 拦依赖」之前：
     #   * doctor 的用途就是在依赖缺失时也能跑完并说清缺什么，被 check_env 拦下就没意义了；
     #   * status 只读文件、不 import OCR 依赖（它按需 import bookflow）；
-    #   * review 要 Pillow（裁图），但它自己会说缺什么，不该被 check_env 按 ocr 阶段拦。
-    if a.stage in ("status", "doctor", "review"):
+    #   * review 要 Pillow（裁图），但它自己会说缺什么，不该被 check_env 按 ocr 阶段拦；
+    #   * judge 只读写 decisions.json，不跑 OCR/渲染。
+    if a.stage in ("status", "doctor", "review", "judge"):
         return _agent_stage(a)
 
     # ui 阶段不需要 --work，也不需要 PDF：它起的是本地面板，工作目录从界面里选

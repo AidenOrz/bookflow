@@ -430,111 +430,22 @@ def _item_view(run_root, run_id, e):
             # 归属：谁判的、什么时候。没有就是空串（1515 条 lacan 裁决里一条都没有），
             # 界面对空串不显示即可——补一个 null 反而让前端到处判两种"空"。
             "by": e.get("by") or "", "at": e.get("at") or "",
+            "level": e.get("level") or "L1",
+            "history": e.get("history") or [],
+            "conflict_locked": bool(e.get("conflict_locked")),
             "crop_url": crop, "page_url": page_url}
 
 
-def apply_updates(run_root, updates, base_revision=None, lease_token=None, actor=None):
-    """把前端的裁决写进 decisions.json。**校验失败整份不写**（与 table --import 同口径）。
-
-    `base_revision` 是并发闸门：前端提交时必须带上它**打开页面时看到的** revision，
-    与磁盘上的不一致就整批拒绝（返回 conflict）。
-
-    为什么整批拒绝而不是逐条合并：`/decisions` 是「读—改—整份写回」，人打开页面后
-    AI 提交了一批结果、人再提交旧页面里的结果，就会把 AI 的新裁决整条覆盖掉。
-    逐条合并听起来更好，但两边都改过同一条时还是要人决定「谁对」——而那正是
-    应该被显式看见的冲突，不该由代码替人挑一边。
-
-    `lease_token` 是交接锁的令牌（见 lease.py / API.md §4 租约）：给了就必须与裁决表
-    上那枚一致。**没有活跃租约时 token 可有可无**——不带 token 且没人持锁，行为与
-    本模块出现之前一字不差，这条是硬约束（仓库里三本旧书的裁决表还没有 lease 块）。
-    有活跃租约却没带 token（或带错）→ 409，理由里写清是谁、持到什么时候。
-
-    `actor` 是「谁判的」，只在**真的改了裁决内容**时写进条目的 `by`。有活跃租约时
-    优先用租约的 owner（那才是这批活的归属），否则用 actor，再缺省 "webui"。
-
-    返回 (changed, skipped, errors, conflict)，conflict 为 None 表示没有冲突；
-    有冲突时前三个值都无意义（一个字节都没写）。conflict 带 `kind`，取值 `revision`
-    或 `lease`：两种冲突的处置动作完全不同（刷新重提 vs 等/接管），糊成一句等于让人
-    去猜——而猜错的方向恰好是"拿新 revision 把旧判定又提交一遍"。
-    """
-    doc, path = _load_decisions(run_root)
-    if doc is None:
+def apply_updates(run_root, updates, base_revision=None, lease_token=None, actor=None,
+                  force_l3=False):
+    """把前端的裁决写进 decisions.json（委托 decisions.submit，与 CLI 同锁同契约）。"""
+    path = paths.decisions_path(run_root)
+    if not os.path.exists(path):
         return 0, 0, ["找不到裁决表 %s（先跑 decisions 阶段）" % path], None
-    # 两道闸门，**revision 在前、租约在后**，且都在任何写盘之前。顺序不能反：
-    # revision 不一致时你的视图整个是旧的，此时报「谁在改」给的是一个可能已经
-    # 过时的答案，正确的下一步永远是"先刷新"。刷新之后租约自然跟着更新，那时
-    # 再判租约才有意义。这条与 lease.acquire() 里的顺序保持一致（同一套语义不写两遍）。
-    cur = dec.revision_of(doc)
-    if base_revision is not None and int(base_revision) != cur:
-        return 0, 0, [], {
-            "kind": "revision",
-            "expected": int(base_revision),
-            "actual": cur,
-            "reason": "裁决表在你打开页面之后被别人改过（revision %s → %s）。"
-                      "为避免覆盖别人的结果，这一批没有写盘：请刷新后重新确认。"
-        }
-    lease_conflict = lease_mod.check(doc, lease_token)
-    if lease_conflict:
-        return 0, 0, [], {
-            "kind": "lease",
-            "reason": "裁决表正被 %s 改（%s）：这一批没有写盘。同一时间只允许一方改，"
-                      "请等它释放/超时（或由人在校对页接管）。"
-                      % ((lease_conflict.get("holder") or {}).get("owner") or "?",
-                         lease_mod.describe(lease_conflict.get("holder"))),
-            "holder": lease_conflict.get("holder"),
-        }
-    # 归属取谁：活跃租约的 owner 优先（这批活是它领的），否则用请求体的 actor。
-    # 两个都没有时用 "webui"——写下一个来源，好过留空让人以为"没人判过"。
-    lease_state = lease_mod.state(doc)
-    who = (lease_state.get("owner") if lease_state.get("active") else "") or \
-          (str(actor).strip() if actor else "") or "webui"
-    at = _now()
-    by_key = {e.get("key"): e for e in (doc.get("decisions") or [])}
-    errors, changed, skipped = [], 0, 0
-    for u in updates or []:
-        k = u.get("key")
-        e = by_key.get(k)
-        if e is None:
-            errors.append("键不存在：%s" % k)
-            continue
-        v = u.get("verdict")
-        repl = u.get("replacement")
-        if v not in dec.VERDICTS and v != "":
-            errors.append("%s：判定取值非法 %r" % (k, v))
-            continue
-        if v == "C" and not (repl or "").strip():
-            errors.append("%s：判定 C 但没给「替换整行」" % k)
-            continue
-        if v in ("A", "B", "?") and (repl or "").strip():
-            errors.append("%s：判定 %s 时不能同时给替换整行" % (k, v))
-            continue
-        if v in ("B", "C") and e.get("y0") is None:
-            errors.append("%s：这一条没有行坐标 y0，回填会被跳过；请在表格里补上行 y0" % k)
-            continue
-        if not v:
-            skipped += 1
-            continue
-        if e.get("verdict") == v and e.get("replacement") == (repl if v == "C" else None):
-            skipped += 1
-            continue
-        e["verdict"] = v
-        e["replacement"] = repl if v == "C" else None
-        e["status"] = "pending"          # 判定变了，上次的「已应用」不再作数
-        # 只有**真的变了**才盖归属戳：没变的条目保留原来的 by/at，那是历史。
-        # 抹掉它等于伪造审计记录——事后复盘「这一条谁判的」会全部指向最后一次
-        # 无关的整份写回。
-        e["by"] = who
-        e["at"] = at
-        changed += 1
-    if errors:
-        return 0, skipped, errors, None
-    if changed:
-        probs = dec.validate(doc)
-        if probs:
-            return 0, skipped, ["合入后裁决表不合法，未写盘：" + p for p in probs[:20]], None
-        # write() 内部会 bump revision：落盘成功即宣告「文件又前进了一版」
-        doc = dec.write(path, doc)
-    return changed, skipped, [], None
+    res = dec.submit(path, updates, base_revision=base_revision,
+                     lease_token=lease_token, actor=actor or "",
+                     default_actor="webui", now=_now(), force_l3=force_l3)
+    return res["changed"], res["skipped"], res["errors"], res["conflict"]
 
 
 def plan_view(run_root, limit=20):
@@ -1435,12 +1346,19 @@ class Handler(BaseHTTPRequestHandler):
                 # 而绕过它的人恰恰是**不知道**有这层保护的人。宁可 400 说清楚。
                 return _err(self, "缺少 base_revision（提交裁决必须带上打开清单时看到的 "
                                   "revision，见 API.md §4）", 400)
-            changed, skipped, errors, conflict = apply_updates(
-                root, body.get("updates") or [], base_revision=base,
+            p_dec = paths.decisions_path(root)
+            if not os.path.exists(p_dec):
+                return _err(self, "裁决没有写盘（1 处问题）", 400,
+                            detail="找不到裁决表 %s（先跑 decisions 阶段）" % p_dec)
+            res = dec.submit(
+                p_dec, body.get("updates") or [], base_revision=base,
                 # lease_token 可选：没有租约时它与不传完全等价（老前端不用改）；
                 # 有人持锁而不带 token 会被 409 拦下，理由里写清是谁持到什么时候。
                 lease_token=body.get("lease_token"),
-                actor=body.get("actor") or "")
+                actor=body.get("actor") or "",
+                default_actor="webui", now=_now(),
+                force_l3=bool(body.get("force_l3")))
+            conflict = res.get("conflict")
             if conflict:
                 if conflict.get("kind") == "lease":
                     holder = conflict.get("holder") or {}
@@ -1449,12 +1367,18 @@ class Handler(BaseHTTPRequestHandler):
                 return _err(self, conflict["reason"], 409,
                             detail="revision %s -> %s" % (conflict["expected"],
                                                          conflict["actual"]))
+            errors = res.get("errors") or []
             if errors:
                 return _err(self, "裁决没有写盘（%d 处问题）" % len(errors), 400,
                             detail=" | ".join(errors[:20]))
-            doc, _p = _load_decisions(root)
-            return _json(self, {"changed": changed, "skipped": skipped, "errors": [],
-                                "revision": dec.revision_of(doc) if doc else None})
+            return _json(self, {
+                "changed": res["changed"], "skipped": res["skipped"], "errors": [],
+                "revision": res["revision"],
+                "escalated_l3": res["escalated_l3"],
+                "confirm_rate": res["confirm_rate"],
+                "remaining_pending": res["remaining_pending"],
+                "stop_hints": res["stop_hints"],
+            })
 
         if rest == ["crop"] and method == "GET":
             # context 缺省时**不能**传 None 进去：那会覆盖掉函数默认值，

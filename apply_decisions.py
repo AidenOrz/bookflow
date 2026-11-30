@@ -335,12 +335,20 @@ def writeback(doc, items, decisions_path):
             updated[it["entry"]["key"]] = "applied"
         elif it["kind"] == "missing":
             updated[it["entry"]["key"]] = "missing"
-    for e in doc.get("decisions") or []:
-        if e.get("key") in updated:
-            e["status"] = updated[e["key"]]
-        elif e.get("verdict") in ("A", "?"):
-            e["status"] = e.get("status") or "pending"
-    dec.write(decisions_path, doc)
+    with dec.locked(decisions_path):
+        disk = None
+        if os.path.exists(decisions_path):
+            try:
+                disk = dec.read(decisions_path)
+            except (ValueError, OSError):
+                disk = None
+        target = disk if isinstance(disk, dict) else doc
+        for e in target.get("decisions") or []:
+            if e.get("key") in updated:
+                e["status"] = updated[e["key"]]
+            elif e.get("verdict") in ("A", "?"):
+                e["status"] = e.get("status") or "pending"
+        dec.write(decisions_path, target)
 
 
 # ---------------------------------------------------------------------------

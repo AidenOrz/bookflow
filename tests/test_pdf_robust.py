@@ -174,7 +174,8 @@ class TestStdioEncoding(unittest.TestCase):
         need = ["repair.py", "audit.py", "disagree.py", "apply_decisions.py",
                 "make_review.py", "cmp_ocr.py", "check_epub.py", "cover.py",
                 "make_md.py", "make_epub.py", "run_layout.py", "run_ocr.py",
-                "run_ocr2.py", "status.py", "review_sheet.py", "lease.py"]
+                "run_ocr2.py", "status.py", "review_sheet.py", "lease.py",
+                "decisions.py"]
         for name in need:
             with self.subTest(script=name):
                 with open(os.path.join(ROOT, name), encoding="utf-8") as f:

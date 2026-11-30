@@ -977,5 +977,149 @@ class TestCliCompat(unittest.TestCase):
             self.assertEqual(before, read_bytes(p))
 
 
+class TestSubmitAndLock(unittest.TestCase):
+    """无头裁决提交、跨进程锁、改判历史与 L3 自动升级（PROMPTS.md 停止条件）。"""
+
+    def _mk_doc(self, d, n=6):
+        import paths
+        root = os.path.join(d, "run-a")
+        paths.ensure_tiered(root)
+        ents = [dec.make_decision("p-%03d.png" % i, 100.0 * i,
+                                  A="原文%d" % i, B="改后%d" % i, verdict="?")
+                for i in range(1, n + 1)]
+        dp = paths.decisions_path(root)
+        dec.write(dp, dec.merge(ents))
+        return root, dp
+
+    def test_cross_process_lock_creates_and_cleans_lockfile(self):
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            lock_p = dp + ".lock"
+            with dec.locked(dp):
+                self.assertTrue(os.path.exists(lock_p))
+            self.assertFalse(os.path.exists(lock_p))
+
+    def test_stale_lockfile_is_recovered(self):
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            lock_p = dp + ".lock"
+            with open(lock_p, "w", encoding="utf-8") as f:
+                f.write("999999\n0\n")
+            # 把锁文件 mtime 拨回 120 秒前，模拟被强杀进程的陈旧锁
+            old_t = time.time() - 120
+            os.utime(lock_p, (old_t, old_t))
+            with dec.locked(dp, timeout=1.0, stale_seconds=10.0):
+                self.assertTrue(os.path.exists(lock_p))
+            self.assertFalse(os.path.exists(lock_p))
+
+    def test_submit_cli_and_bookflow_judge_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, dp = self._mk_doc(d, n=2)
+            rev = dec.revision_of(dec.read(dp))
+            inp = os.path.join(d, "ans.json")
+            jsonio.write(inp, {
+                "base_revision": rev,
+                "actor": "agent:claude",
+                "updates": [{"key": "p-001.png@100", "verdict": "B"}],
+            })
+            r = subprocess.run(
+                [sys.executable, "-X", "utf8", os.path.join(ROOT, "bookflow.py"),
+                 "judge", "--work", root, "--input", inp, "--json"],
+                capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            got = json.loads(r.stdout)
+            self.assertTrue(got["ok"])
+            self.assertEqual(got["changed"], 1)
+            self.assertEqual(got["revision"], rev + 1)
+            doc = dec.read(dp)
+            self.assertEqual(doc["decisions"][0]["verdict"], "B")
+            self.assertEqual(doc["decisions"][0]["by"], "agent:claude")
+
+    def test_submit_cli_conflict_returns_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, dp = self._mk_doc(d, n=1)
+            import lease
+            res = lease.acquire(dp, "人:小王", role="human")
+            self.assertTrue(res["ok"])
+            inp = os.path.join(d, "ans.json")
+            jsonio.write(inp, [{"key": "p-001.png@100", "verdict": "B"}])
+            r = subprocess.run(
+                [sys.executable, "-X", "utf8", os.path.join(ROOT, "decisions.py"),
+                 "submit", "--work", root, "--input", inp,
+                 "--base-revision", str(res["revision"]), "--json"],
+                capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+            self.assertEqual(r.returncode, 2)
+            got = json.loads(r.stdout)
+            self.assertEqual(got["conflict"]["kind"], "lease")
+
+    def test_repeated_edits_record_history_and_escalate_to_l3(self):
+        """同一处被改两次 -> 记录 history，自动升 L3 并拦截 agent 再次覆盖。"""
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            rev = dec.revision_of(dec.read(dp))
+            # 第 1 次判：agent 判 B（首次判，不写 history）
+            r1 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "B"}],
+                            base_revision=rev, actor="agent:a")
+            self.assertEqual(r1["escalated_l3"], [])
+            self.assertNotIn("history", dec.read(dp)["decisions"][0])
+
+            # 第 2 次改判：人改为 A（history 记 1 条）
+            r2 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                            base_revision=r1["revision"], actor="人:小王")
+            self.assertEqual(r2["escalated_l3"], [])
+            e2 = dec.read(dp)["decisions"][0]
+            self.assertEqual(len(e2["history"]), 1)
+            self.assertEqual(e2["history"][0]["verdict"], "B")
+
+            # 第 3 次改判（即被改了两次）：agent 又改回 B -> 触发升级 L3 + 锁定
+            r3 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "B"}],
+                            base_revision=r2["revision"], actor="agent:b")
+            self.assertEqual(r3["escalated_l3"], ["p-001.png@100"])
+            e3 = dec.read(dp)["decisions"][0]
+            self.assertEqual(e3["level"], "L3")
+            self.assertTrue(e3["conflict_locked"])
+            self.assertEqual(len(e3["history"]), 2)
+
+            # 锁定后 agent 再提交同一条必须被拦
+            r4 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                            base_revision=r3["revision"], actor="agent:c")
+            self.assertFalse(r4["ok"])
+            self.assertTrue(any("锁定为 L3" in er for er in r4["errors"]))
+
+            # 人工仍可改判（不受 agent 锁限制）
+            r5 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                            base_revision=r3["revision"], actor="人:小王")
+            self.assertTrue(r5["ok"])
+
+    def test_stop_hints_report_low_confirm_rate_and_low_remaining(self):
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=6)
+            rev = dec.revision_of(dec.read(dp))
+            # 5 条全判 ?（确认率 0% < 30%）
+            ups = [{"key": "p-%03d.png@%d" % (i, 100 * i), "verdict": "?"}
+                   for i in range(1, 6)]
+            # 第 1 条原本就是 ?，加上 B 先改一条确保 changed > 0 且 5 条中 1 条 B (20% < 30%)
+            ups[0]["verdict"] = "B"
+            r = dec.submit(dp, ups, base_revision=rev, actor="agent:claude")
+            self.assertTrue(r["ok"])
+            self.assertAlmostEqual(r["confirm_rate"], 0.2, places=3)
+            self.assertTrue(any("30%" in h for h in r["stop_hints"]))
+            # 再改 3 条成 B，剩余待裁决 = 2 (<5)
+            ups2 = [{"key": "p-%03d.png@%d" % (i, 100 * i), "verdict": "B"}
+                    for i in range(2, 5)]
+            r2 = dec.submit(dp, ups2, base_revision=r["revision"], actor="agent:claude")
+            self.assertEqual(r2["remaining_pending"], 2)
+            self.assertTrue(any("<5" in h for h in r2["stop_hints"]))
+
+    def test_bad_base_revision_returns_error_not_crash(self):
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "B"}],
+                           base_revision="not-an-int")
+            self.assertFalse(r["ok"])
+            self.assertTrue(any("整数" in er for er in r["errors"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

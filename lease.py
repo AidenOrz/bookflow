@@ -319,7 +319,7 @@ def acquire(path, owner, role="human", ttl_minutes=TTL_DEFAULT_MIN, keys=None,
         except (TypeError, ValueError):
             return _conflict("argument", "base_revision 不是整数：%r" % (base_revision,))
 
-    with _LOCK:
+    with _LOCK, dec.locked(path):
         doc, why = _load(path)
         if doc is None:
             kind = "missing" if "找不到裁决表" in why else "io"
@@ -392,7 +392,7 @@ def release(path, token):
     token = str(token or "").strip()
     if not token:
         return _conflict("argument", "缺少 token（release 必须带 acquire 拿到的那个 token）")
-    with _LOCK:
+    with _LOCK, dec.locked(path):
         doc, why = _load(path)
         if doc is None:
             kind = "missing" if "找不到裁决表" in why else "io"
@@ -425,7 +425,7 @@ def extend(path, token, ttl_minutes=None):
     token = str(token or "").strip()
     if not token:
         return _conflict("argument", "缺少 token（extend 必须带 acquire 拿到的那个 token）")
-    with _LOCK:
+    with _LOCK, dec.locked(path):
         doc, why = _load(path)
         if doc is None:
             kind = "missing" if "找不到裁决表" in why else "io"
