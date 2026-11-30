@@ -1927,9 +1927,22 @@ def _agent_stage(a):
             argv += ["--json"]
         return _dec.submit_cli(argv)
 
-    # review：切片图必须由 review_sheet.py 产出（它复用 server.crop_png 的裁图口径，
+    # review：切片图与回复解析必须由 review_sheet.py 产出（它复用 server.crop_png 的裁图口径，
     # 本文件不该再抄一份）。这里只做参数翻译。
     import review_sheet
+    if getattr(a, "parse", False):
+        sheet = getattr(a, "sheet", "") or ""
+        if not sheet:
+            sys.exit("review --parse 需要 --sheet <review-XXXX.json>")
+        argv = ["parse", "--sheet", sheet]
+        if getattr(a, "input_file", ""):
+            argv += ["--input", a.input_file]
+        if a.out:
+            argv += ["--out", a.out]
+        if a.as_json:
+            argv += ["--json"]
+        return review_sheet.main(argv)
+
     if not a.work:
         sys.exit("review 阶段需要 --work（run id 或工作目录）")
     # run id 归一：`status` 已经能接受裸 id（`--work lacan`），review 不能例外——
@@ -1942,6 +1955,12 @@ def _agent_stage(a):
     rfrom = getattr(a, "review_from", "") or ""
     if rfrom:
         argv += ["--from", rfrom]
+    if getattr(a, "pending", False):
+        argv += ["--pending"]
+    if getattr(a, "group", ""):
+        argv += ["--group", a.group]
+    if getattr(a, "by", ""):
+        argv += ["--by", a.by]
     if getattr(a, "tiles", False):
         argv += ["--tiles"]
     if a.as_json:
@@ -1975,6 +1994,8 @@ def build_args(**kw):
         "as_json": False, "all_runs": False, "check": False,
         "start": 0, "n": 20, "list_only": False, "out_dir": "",
         "tiles": False, "review_from": "",
+        "pending": False, "group": "", "by": "",
+        "parse": False, "sheet": "",
         "input_file": "", "base_revision": None, "lease_token": "",
         "actor": "", "force_l3": False,
         "_explicit_textlayer": False, "stage": "",
@@ -2073,8 +2094,18 @@ def main():
                     help="review 阶段：切片图与索引的落地目录（默认 report/）")
     ap.add_argument("--tiles", action="store_true",
                     help="review 阶段：额外把每条单独导出成单条切片 PNG")
+    ap.add_argument("--pending", action="store_true",
+                    help="review 阶段：只切未裁决条目（verdict=='?' 且 status=='pending'）")
+    ap.add_argument("--group", default="",
+                    help="review 阶段：只切指定错字对分组（如 已→己）")
+    ap.add_argument("--by", default="",
+                    help="review 阶段：按归属过滤（none / agent / rule / human / 具体名字）")
+    ap.add_argument("--parse", action="store_true",
+                    help="review 阶段：把 P1 文本/JSON 回复结合 --sheet 索引转成 judge 提交 JSON")
+    ap.add_argument("--sheet", default="",
+                    help="review --parse 阶段：review-XXXX.json 索引路径")
     ap.add_argument("--input", dest="input_file", default="",
-                    help="judge 阶段：提交裁决的 JSON 文件路径（或 - 从 stdin 读）")
+                    help="judge / review --parse 阶段：输入文件路径（或 - 从 stdin 读）")
     ap.add_argument("--base-revision", dest="base_revision", default=None,
                     help="judge 阶段：并发保护基线 revision")
     ap.add_argument("--lease-token", dest="lease_token", default="",

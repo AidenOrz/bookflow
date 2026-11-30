@@ -1159,7 +1159,10 @@ def submit(path, updates, base_revision=None, lease_token=None, actor="",
             judged_total += 1
             if v in ("A", "B", "C"):
                 judged_non_q += 1
-            if e.get("verdict") == v and e.get("replacement") == (repl if v == "C" else None):
+            want_level = u.get("level") if u.get("level") in LEVELS else None
+            if (e.get("verdict") == v
+                    and e.get("replacement") == (repl if v == "C" else None)
+                    and (not want_level or want_level == (e.get("level") or "L1"))):
                 skipped += 1
                 continue
 
