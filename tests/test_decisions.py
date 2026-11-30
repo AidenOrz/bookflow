@@ -1121,5 +1121,75 @@ class TestSubmitAndLock(unittest.TestCase):
             self.assertTrue(any("整数" in er for er in r["errors"]))
 
 
+class TestCollabAndL2Rule(unittest.TestCase):
+    """L2 正则规则预览/应用与协同分布统计（高频率错字对 + 排除守卫）。"""
+
+    def _mk_freq_doc(self, tmp):
+        root = os.path.join(tmp, "run-freq")
+        os.makedirs(os.path.join(root, "review"), exist_ok=True)
+        dp = os.path.join(root, "review", "decisions.json")
+        ents = [
+            dec.make_decision("p-001.png", 100.0, A="已经发生", B="己经发生", verdict="?"),
+            dec.make_decision("p-002.png", 100.0, A="已经足够", B="己经足够", verdict="?"),
+            dec.make_decision("p-003.png", 100.0, A="自己知道", B="自己知道", verdict="A"),
+            dec.make_decision("p-004.png", 100.0, A="已经结束", B="己经结束", verdict="?"),
+            dec.make_decision("p-005.png", 100.0, A="已经到达", B="己经到达", verdict="?"),
+            dec.make_decision("p-006.png", 100.0, A="已经完成", B="其他表达", verdict="?"),
+            dec.make_decision("p-007.png", 100.0, A="自己已经来了", B="自己己经来了", verdict="?"),
+        ]
+        ents[4]["need_line_confirm"] = True
+        ents[5]["conflict_locked"] = True
+        ents[5]["level"] = "L3"
+        doc = dec.merge(ents)
+        dec.write(dp, doc)
+        return root, dp
+
+    def test_collab_stats_counts_and_high_freq_groups(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-dec-collab-") as d:
+            _root, dp = self._mk_freq_doc(d)
+            doc = dec.read(dp)
+            st = dec.collab_stats(doc)
+            self.assertEqual(st["actors"]["unjudged"], 6)
+            self.assertEqual(st["actors"]["machine"], 1)
+            self.assertEqual(st["l3_pending"], 1)
+            self.assertEqual(st["escalated"], 1)
+            self.assertEqual(st["need_line_confirm"], 1)
+            self.assertEqual(len(st["high_freq_groups"]), 1)
+            g = st["high_freq_groups"][0]
+            self.assertEqual(g["group"], "已→己")
+            self.assertEqual(g["total"], 5)
+            self.assertEqual(g["pending"], 5)
+
+    def test_preview_and_apply_rule_respects_exclude_and_guards(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-dec-rule-") as d:
+            root, dp = self._mk_freq_doc(d)
+            doc = dec.read(dp)
+            # 预览把「已经」替换为「己经」，排除「自己」；
+            # ents[4] 有 need_line_confirm、ents[5] 有 conflict_locked 必须自动跳过，
+            # ents[6] 含「自己」必须进 excluded，所以只命中 p-001, p-002, p-004 共 3 条。
+            prev = dec.preview_rule(doc, r"已经", "己经", exclude=r"自己")
+            self.assertTrue(prev["ok"])
+            self.assertEqual(prev["matched"], 3)
+            self.assertEqual(prev["excluded"], 1)
+            self.assertEqual(prev["skipped_reasons"]["need_line_confirm"], 1)
+            self.assertEqual(prev["skipped_reasons"]["conflict_locked"], 1)
+            self.assertTrue(all(it["verdict"] == "B" for it in prev["items"]))
+
+            # 应用并走 revision 保护
+            res = dec.apply_rule(dp, r"已经", "己经", prev["revision"],
+                                 exclude=r"自己", actor="rule:yi-ji")
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["changed"], 3)
+            self.assertEqual(res["revision"], prev["revision"] + 1)
+            after = dec.read(dp)
+            by_key = {e["key"]: e for e in after["decisions"]}
+            self.assertEqual(by_key["p-001.png@100"]["level"], "L2")
+            self.assertEqual(by_key["p-001.png@100"]["by"], "rule:yi-ji")
+            # 排除的与锁定的原样保持 ?
+            self.assertEqual(by_key["p-005.png@100"]["verdict"], "?")
+            self.assertEqual(by_key["p-006.png@100"]["verdict"], "?")
+            self.assertEqual(by_key["p-007.png@100"]["verdict"], "?")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

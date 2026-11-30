@@ -433,5 +433,48 @@ class TestCliStages(_Tmp):
         self.assertEqual(rc, 2)
 
 
+class TestStatusCollabAndCompare(unittest.TestCase):
+    """status 新增协同分布（levels/collab/high_freq_groups）与 --compare 前后对比。"""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix=".tmp-status-cmp-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def test_status_exposes_collab_and_compare_diff(self):
+        root = _mk_run(self.d, name="cmp-book")
+        _write_report(root, md="正文第一段。", qa={"issue_counts": {"SHORT_PARA": 1}, "cjk_chars": 100})
+        ents = [dec.make_decision("p-001.png", float(100 * i),
+                                  A="已经这样%d" % i, B="己经这样%d" % i, verdict="?")
+                for i in range(1, 6)]
+        ents[0]["verdict"] = "B"
+        ents[0]["by"] = "agent:claude"
+        ents[1]["level"] = "L3"
+        dp = paths.decisions_path(root)
+        dec.write(dp, dec.merge(ents))
+
+        st1 = st.collect(root, repo=self.d)
+        self.assertEqual(st1["decisions"]["collab"]["agent"], 1)
+        self.assertEqual(st1["decisions"]["l3_pending"], 1)
+        self.assertEqual(st1["decisions"]["high_freq_groups"][0]["group"], "已→己")
+
+        snap = os.path.join(self.d, "before.json")
+        jsonio.write(snap, st1)
+
+        # 改写一条待定与正文指标后再比
+        dec.submit(dp, [{"key": "p-001.png@300", "verdict": "B"}],
+                   base_revision=st1["decisions"]["revision"], actor="人:小王")
+        _write_report(root, md="正文第一段，补充了几字。", qa={"issue_counts": {}, "cjk_chars": 108})
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = st.main(["--work", root, "--repo", self.d, "--compare", snap, "--json"])
+        self.assertEqual(rc, 0)
+        st2 = json.loads(buf.getvalue())
+        cmp = st2["compare"]
+        self.assertEqual(cmp["metrics"]["pending"]["delta"], -1)
+        self.assertEqual(cmp["metrics"]["cjk_chars"]["delta"], 8)
+        self.assertEqual(cmp["metrics"]["para_total"]["delta"], -1)
+
+
 if __name__ == "__main__":
     unittest.main()

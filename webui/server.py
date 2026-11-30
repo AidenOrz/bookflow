@@ -353,6 +353,7 @@ def decisions_view(run_root, run_id, only="eyes"):
                 # 没有裁决表 = 没有租约（租约只能住在裁决表里）。这里给 state({})
                 # 而不是省掉这个键：契约里它永远存在，前端不必到处判 undefined。
                 "lease": lease_mod.state({}),
+                "collab": dec.collab_stats({}),
                 "path": mf.rel(run_root, path) if path else ""}
     import make_table as mt          # 复用项目的分组口径，不重写一套
     items = doc.get("decisions") or []
@@ -403,6 +404,7 @@ def decisions_view(run_root, run_id, only="eyes"):
             # 现在谁在改这张表。校对页据此显示「agent 正在处理到 00:40」并禁用提交；
             # 缺失/过期也如实给（expired=true 表示上一个持有者已超时，不是"没人"）。
             "lease": lease_mod.state(doc),
+            "collab": dec.collab_stats(doc),
             "missing": False, "path": mf.rel(run_root, path)}
 
 
@@ -1433,6 +1435,83 @@ class Handler(BaseHTTPRequestHandler):
         # ---- 租约：谁在改这张裁决表（见 lease.py / API.md §4） ----
         if rest == ["lease"] and method in ("GET", "POST", "DELETE"):
             return self._lease_api(method, root)
+
+        # ---- 人机协同汇总与 L2 规则预览/应用（见 PROMPTS.md L2） ----
+        if rest == ["collab"] and method == "GET":
+            doc, p_dec = _load_decisions(root)
+            if doc is None:
+                if not os.path.exists(p_dec):
+                    return _json(self, {"missing": True, "revision": 0,
+                                        "lease": lease_mod.state({}),
+                                        "collab": dec.collab_stats({})})
+                return _err(self, "裁决表读不出来：%s" % p_dec, 500)
+            return _json(self, {
+                "missing": False,
+                "revision": dec.revision_of(doc),
+                "lease": lease_mod.state(doc),
+                "collab": dec.collab_stats(doc),
+            })
+
+        if rest == ["rule", "preview"] and method == "POST":
+            body = self._json_body()
+            if not isinstance(body, dict):
+                return _err(self, "请求体必须是 JSON 对象", 400)
+            doc, p_dec = _load_decisions(root)
+            if doc is None:
+                return _err(self, "找不到裁决表 %s（先跑 decisions 阶段）" % p_dec, 404)
+            prev = dec.preview_rule(
+                doc,
+                body.get("pattern") or "",
+                body.get("replacement") if body.get("replacement") is not None else "",
+                exclude=body.get("exclude") or "",
+                group=body.get("group") or "",
+                only=body.get("only") or "eyes",
+                include_judged=bool(body.get("include_judged")),
+            )
+            if not prev.get("ok"):
+                return _err(self, prev.get("error") or "规则无效", 400)
+            out = dict(prev)
+            out.pop("updates", None)
+            return _json(self, out)
+
+        if rest == ["rule", "apply"] and method == "POST":
+            body = self._json_body()
+            if not isinstance(body, dict):
+                return _err(self, "请求体必须是 JSON 对象", 400)
+            base = body.get("base_revision")
+            if base is None:
+                return _err(self, "缺少 base_revision（批量应用规则必须带打开清单时的 revision）", 400)
+            if body.get("confirm") is not True:
+                return _err(self, "缺少 confirm=true（批量按规则改写裁决表必须显式确认）", 400)
+            p_dec = paths.decisions_path(root)
+            if not os.path.exists(p_dec):
+                return _err(self, "找不到裁决表 %s（先跑 decisions 阶段）" % p_dec, 404)
+            res = dec.apply_rule(
+                p_dec,
+                body.get("pattern") or "",
+                body.get("replacement") if body.get("replacement") is not None else "",
+                base,
+                exclude=body.get("exclude") or "",
+                group=body.get("group") or "",
+                only=body.get("only") or "eyes",
+                include_judged=bool(body.get("include_judged")),
+                lease_token=body.get("lease_token"),
+                actor=body.get("actor") or "rule:l2",
+                now=_now(),
+            )
+            conflict = res.get("conflict")
+            if conflict:
+                if conflict.get("kind") == "lease":
+                    holder = conflict.get("holder") or {}
+                    return _err(self, conflict["reason"], 409,
+                                detail="持有者：%s" % (holder.get("owner") or "?"))
+                return _err(self, conflict["reason"], 409,
+                            detail="revision %s -> %s" % (conflict["expected"], conflict["actual"]))
+            errors = res.get("errors") or []
+            if errors:
+                return _err(self, "L2 规则没有写盘（%d 处问题）" % len(errors), 400,
+                            detail=" | ".join(errors[:20]))
+            return _json(self, res)
 
         if rest == ["manifest"] and method == "GET":
             return _json(self, mf.read(root))

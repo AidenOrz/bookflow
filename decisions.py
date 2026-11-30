@@ -62,7 +62,7 @@ import stdio
 
 SCHEMA_VERSION = 1
 VERDICTS = ("A", "B", "C", "?")
-LEVELS = ("L1", "L3")
+LEVELS = ("L0", "L1", "L2", "L3")
 STATUSES = ("pending", "applied", "missing")
 
 # 默认来源标记：a/b 是两版 OCR 的目录名（disagree.py 的 --a/--b 默认值），
@@ -1337,10 +1337,325 @@ def submit_cli(argv=None):
     return 0
 
 
+# ---------------------------------------------------------------------------
+# 协同分布统计与 L2 规则预览 / 批量应用（对应 PROMPTS.md L2）
+# ---------------------------------------------------------------------------
+
+def _actor_kind(entry):
+    by = (entry.get("by") or "").strip()
+    if not by:
+        return "unjudged" if (entry.get("verdict") or "?") == "?" else "machine"
+    low = by.lower()
+    if low.startswith("agent:") or low.startswith("agent/"):
+        return "agent"
+    if low.startswith("rule:") or low.startswith("rule/"):
+        return "rule"
+    return "human"
+
+
+def collab_stats(doc, freq_threshold=5):
+    """汇总裁决表的人/AI/规则协同分布、分级分布、升级锁定数与高频可归纳规则组。"""
+    import make_table as mt
+
+    items = (doc or {}).get("decisions") or []
+    actors = {"unjudged": 0, "machine": 0, "agent": 0, "rule": 0, "human": 0}
+    levels = {"L0": 0, "L1": 0, "L2": 0, "L3": 0}
+    l3_pending = 0
+    escalated = 0
+    need_line_confirm = 0
+    by_groups = {}
+
+    for e in items:
+        ak = _actor_kind(e)
+        actors[ak] = actors.get(ak, 0) + 1
+        lv = e.get("level") or "L1"
+        if lv not in levels:
+            lv = "L1"
+        levels[lv] += 1
+        v = e.get("verdict") or "?"
+        if lv == "L3" and v == "?":
+            l3_pending += 1
+        if e.get("conflict_locked"):
+            escalated += 1
+        if e.get("need_line_confirm"):
+            need_line_confirm += 1
+
+        if mt.classify(e) == "eyes":
+            g = mt.group_of(e)
+            bucket = by_groups.setdefault(g, {"total": 0, "pending": 0, "samples": []})
+            bucket["total"] += 1
+            if v == "?" and (e.get("status") or "pending") == "pending":
+                bucket["pending"] += 1
+                if len(bucket["samples"]) < 5:
+                    bucket["samples"].append({
+                        "key": e.get("key"),
+                        "page": e.get("page"),
+                        "A": e.get("A") or "",
+                        "B": e.get("B") or "",
+                    })
+
+    high_freq = []
+    for g, info in by_groups.items():
+        if info["total"] >= freq_threshold and info["pending"] > 0:
+            high_freq.append({
+                "group": g,
+                "total": info["total"],
+                "pending": info["pending"],
+                "samples": info["samples"],
+            })
+    high_freq.sort(key=lambda x: (-x["pending"], -x["total"], x["group"]))
+
+    return {
+        "total": len(items),
+        "actors": actors,
+        "levels": levels,
+        "l3_pending": l3_pending,
+        "escalated": escalated,
+        "need_line_confirm": need_line_confirm,
+        "high_freq_groups": high_freq[:20],
+    }
+
+
+def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
+                 include_judged=False, max_preview=50):
+    """L2 正则规则干跑预览：受 conflict_locked / need_line_confirm / exclude 保护。
+
+    不碰原文与 OCR 目录，只生成指向 decisions.json 待裁决条目的更新建议（level='L2'）；
+    若替换结果恰好等于 B 侧则记 verdict='B'，否则记 verdict='C' + replacement。
+    """
+    import make_table as mt
+
+    if not pattern:
+        return {"ok": False, "error": "pattern 不能为空"}
+    try:
+        rx = re.compile(pattern)
+    except re.error as e:
+        return {"ok": False, "error": "pattern 正则非法：%s" % e}
+    ex_rx = None
+    if exclude:
+        try:
+            ex_rx = re.compile(exclude)
+        except re.error as e:
+            return {"ok": False, "error": "exclude 正则非法：%s" % e}
+
+    want_group = (group or "").strip()
+    matches = []
+    excluded_sample = []
+    excluded_count = 0
+    skipped_reasons = {}
+
+    def _bump(reason):
+        skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+
+    for e in (doc or {}).get("decisions") or []:
+        if e.get("y0") is None or not e.get("page"):
+            _bump("unlocated")
+            continue
+        if e.get("conflict_locked"):
+            _bump("conflict_locked")
+            continue
+        if e.get("need_line_confirm"):
+            _bump("need_line_confirm")
+            continue
+        kind = mt.classify(e)
+        if kind in ("same", "unlocated"):
+            _bump(kind)
+            continue
+        if only != "all" and kind != only:
+            _bump("other_kind")
+            continue
+        g = mt.group_of(e)
+        if want_group and g != want_group:
+            _bump("other_group")
+            continue
+        v = e.get("verdict") or "?"
+        st = e.get("status") or "pending"
+        if not include_judged and not (v == "?" and st == "pending"):
+            _bump("already_judged")
+            continue
+
+        src_text = e.get("A") or ""
+        if not rx.search(src_text):
+            continue
+        if ex_rx and ex_rx.search(src_text):
+            excluded_count += 1
+            if len(excluded_sample) < 10:
+                excluded_sample.append({"key": e.get("key"), "page": e.get("page"), "A": src_text})
+            continue
+        try:
+            new_text = rx.sub(replacement, src_text)
+        except re.error as e:
+            return {"ok": False, "error": "replacement 模板非法：%s" % e}
+        if new_text == src_text:
+            continue
+
+        b_text = e.get("B") or ""
+        if new_text == b_text:
+            verdict = "B"
+            repl = None
+        else:
+            verdict = "C"
+            repl = new_text
+        matches.append({
+            "key": e.get("key"),
+            "page": e.get("page"),
+            "y0": e.get("y0"),
+            "group": g,
+            "A": src_text,
+            "B": b_text,
+            "new": new_text,
+            "verdict": verdict,
+            "replacement": repl,
+        })
+
+    updates = []
+    rule_note = "L2规则: %s -> %s%s" % (pattern, replacement,
+                                        ("（排除 %s）" % exclude) if exclude else "")
+    for m in matches:
+        upd = {"key": m["key"], "verdict": m["verdict"], "level": "L2", "note": rule_note}
+        if m["replacement"] is not None:
+            upd["replacement"] = m["replacement"]
+        updates.append(upd)
+
+    return {
+        "ok": True,
+        "revision": revision_of(doc),
+        "pattern": pattern,
+        "replacement": replacement,
+        "exclude": exclude or "",
+        "group": want_group,
+        "only": only,
+        "matched": len(matches),
+        "excluded": excluded_count,
+        "excluded_sample": excluded_sample,
+        "skipped_reasons": skipped_reasons,
+        "items": matches[:max_preview],
+        "updates": updates,
+    }
+
+
+def apply_rule(path, pattern, replacement, base_revision, exclude="", group="",
+               only="eyes", include_judged=False, lease_token=None,
+               actor="rule:l2", now=None):
+    """把 L2 规则匹配结果按 submit() 事务写入裁决表（受 revision/lease/L3 锁保护）。"""
+    if not os.path.exists(path):
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["找不到裁决表 %s（先跑 decisions 阶段）" % path],
+                "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+    try:
+        doc = read(path)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["裁决表读不出来：%s" % e],
+                "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+
+    prev = preview_rule(doc, pattern, replacement, exclude=exclude, group=group,
+                        only=only, include_judged=include_judged)
+    if not prev.get("ok"):
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": [prev.get("error") or "规则无效"],
+                "conflict": None, "revision": revision_of(doc),
+                "matched": 0, "excluded": 0}
+
+    if not prev["updates"]:
+        res = submit(path, [], base_revision=base_revision, lease_token=lease_token,
+                     actor=actor or "rule:l2", default_actor="rule:l2", now=now)
+        res["matched"] = 0
+        res["excluded"] = prev["excluded"]
+        res["excluded_sample"] = prev["excluded_sample"]
+        res["skipped_reasons"] = prev["skipped_reasons"]
+        return res
+
+    res = submit(path, prev["updates"], base_revision=base_revision,
+                 lease_token=lease_token, actor=actor or "rule:l2",
+                 default_actor="rule:l2", now=now)
+    res["matched"] = prev["matched"]
+    res["excluded"] = prev["excluded"]
+    res["excluded_sample"] = prev["excluded_sample"]
+    res["skipped_reasons"] = prev["skipped_reasons"]
+    return res
+
+
+def rule_cli(argv=None):
+    """CLI 入口：预览或批量应用 L2 规则。退出码：0 成功 / 1 参数错 / 2 并发冲突。"""
+    stdio.utf8_stdio()
+    ap = argparse.ArgumentParser(
+        prog="decisions.py rule",
+        description="L2 正则规则预览/批量应用到裁决表（默认干跑）")
+    ap.add_argument("--work", default="", help="run id（如 lacan）或工作目录")
+    ap.add_argument("--decisions", default="", help="裁决表路径")
+    ap.add_argument("--pattern", required=True, help="匹配 A 侧原行的正则表达式")
+    ap.add_argument("--replacement", required=True, help="替换字符串（支持正则分组）")
+    ap.add_argument("--exclude", default="", help="排除正则表达式（命中则跳过）")
+    ap.add_argument("--group", default="", help="限定错字对分组（如 已→己）")
+    ap.add_argument("--only", default="eyes", choices=["eyes", "noise", "all"])
+    ap.add_argument("--include-judged", action="store_true", help="也包含已非待定的条目")
+    ap.add_argument("--apply", action="store_true", help="真正写入裁决表（默认仅干跑预览）")
+    ap.add_argument("--base-revision", dest="base_revision", default=None,
+                    help="应用时的并发基线 revision")
+    ap.add_argument("--lease-token", dest="lease_token", default="")
+    ap.add_argument("--actor", default="rule:l2")
+    ap.add_argument("--json", dest="as_json", action="store_true")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as ex:
+        return 0 if ex.code in (0, None) else 1
+
+    path = _resolve_decisions_path(a.work, a.decisions)
+    if not path or not os.path.exists(path):
+        sys.stderr.write("参数错：找不到裁决表\n")
+        return 1
+
+    if not a.apply:
+        doc = read(path)
+        prev = preview_rule(doc, a.pattern, a.replacement, exclude=a.exclude,
+                            group=a.group, only=a.only, include_judged=a.include_judged)
+        if not prev.get("ok"):
+            sys.stderr.write("规则错：%s\n" % prev.get("error"))
+            return 1
+        out = dict(prev)
+        out.pop("updates", None)
+        if a.as_json:
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+        else:
+            print("L2 规则预览：命中 %d 条（排除 %d 条），revision=%d"
+                  % (out["matched"], out["excluded"], out["revision"]))
+            for it in out["items"][:10]:
+                print("  [%s] %s: %s -> %s" % (it["verdict"], it["key"], it["A"], it["new"]))
+        return 0
+
+    if a.base_revision is None:
+        sys.stderr.write("参数错：--apply 必须带 --base-revision\n")
+        return 1
+    res = apply_rule(path, a.pattern, a.replacement, a.base_revision,
+                     exclude=a.exclude, group=a.group, only=a.only,
+                     include_judged=a.include_judged,
+                     lease_token=a.lease_token or None, actor=a.actor)
+    if res.get("conflict"):
+        if a.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+        sys.stderr.write("  ！冲突：%s\n" % res["conflict"].get("reason"))
+        return 2
+    if not res.get("ok"):
+        if a.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+        for err in res.get("errors") or []:
+            sys.stderr.write("  ！%s\n" % err)
+        return 1
+    if a.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+    else:
+        print("已按规则写入 %d 条（命中 %d / 排除 %d），revision=%d"
+              % (res["changed"], res["matched"], res["excluded"], res["revision"]))
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "submit":
         return submit_cli(argv[1:])
+    if argv and argv[0] == "rule":
+        return rule_cli(argv[1:])
     return submit_cli(argv)
 
 

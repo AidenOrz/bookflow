@@ -302,6 +302,7 @@ def _decisions(root):
         if e.get("by"):
             by[str(e["by"])] += 1
     src = doc.get("source") or {}
+    collab = dec.collab_stats(doc)
     out = {
         "present": True,
         "path": mf.rel(root, p),
@@ -321,6 +322,13 @@ def _decisions(root):
                    "bucket": src.get("bucket") or ""},
         # 归属：有人判过的才出现。人机协同必须能事后区分"谁判的"。
         "by": dict(by),
+        # 协同口径：分级、AI/规则/人工分布、多次改判升级数、高频可归纳组
+        "levels": collab["levels"],
+        "l3_pending": collab["l3_pending"],
+        "escalated": collab["escalated"],
+        "need_line_confirm": collab["need_line_confirm"],
+        "collab": collab["actors"],
+        "high_freq_groups": collab["high_freq_groups"],
     }
     try:
         import lease
@@ -773,6 +781,16 @@ def to_text(st):
                  % (s.get("a") or "?", s.get("b") or "?", s.get("bucket") or "-"))
         if d.get("by"):
             L.append("   归属：%s" % ", ".join("%s×%d" % (k, v) for k, v in d["by"].items()))
+        col = d.get("collab") or {}
+        if any(col.get(k) for k in ("agent", "rule", "human")):
+            L.append("   协同：AI %d / 规则 %d / 人工 %d / 未判 %d（L3 待定 %d，改判锁定 %d）"
+                     % (col.get("agent", 0), col.get("rule", 0), col.get("human", 0),
+                        col.get("unjudged", 0), d.get("l3_pending", 0), d.get("escalated", 0)))
+        hfg = d.get("high_freq_groups") or []
+        if hfg:
+            L.append("   高频组（≥5次，适合 L2 规则）：%s"
+                     % "、".join("%s(%d待/%d)" % (g["group"], g["pending"], g["total"])
+                                 for g in hfg[:5]))
         ls = d.get("lease") or {}
         if ls.get("active"):
             L.append("   租约：%s（%s）到 %s" % (ls.get("owner"), ls.get("role"),
@@ -826,6 +844,15 @@ def to_text(st):
     L.append("")
     L.append("-- 下一步 --")
     L.append("   %s" % st["next"]["say"])
+    if st.get("compare"):
+        cmp = st["compare"]
+        L.append("")
+        L.append("-- 变更验收对比 --")
+        for k in ("pending", "missing", "applied", "cjk_chars", "para_total", "note_broken"):
+            if k in cmp.get("metrics", {}):
+                m = cmp["metrics"][k]
+                L.append("   %-12s %s -> %s（%+d）"
+                         % (k, m["before"], m["after"], m["delta"]))
     if st.get("doctor"):
         dr = st["doctor"]
         L.append("")
@@ -840,6 +867,44 @@ def to_text(st):
     return "\n".join(L)
 
 
+def qa_snapshot(st):
+    """提取 status 结果里的关键验收指标，供回填前后对比。"""
+    dec_st = (st or {}).get("decisions") or {}
+    st_map = dec_st.get("status") or {}
+    qa = (st or {}).get("qa") or {}
+    stored = qa.get("stored") or {}
+    rc = qa.get("recount") or {}
+    notes_st = stored.get("notes") or {}
+    anchor = stored.get("note_anchor") or {}
+    para_total = (rc.get("para_total") if rc.get("available")
+                  else ((stored.get("para_issues") or {}).get("kept") or 0))
+    return {
+        "pending": int(dec_st.get("pending") or 0),
+        "applied": int(st_map.get("applied") or 0),
+        "missing": int(st_map.get("missing") or 0),
+        "cjk_chars": int(stored.get("cjk_chars") or 0),
+        "para_total": int(para_total or 0),
+        "note_broken": len(notes_st.get("issues") or []),
+        "note_anchor_rate": anchor.get("rate"),
+    }
+
+
+def diff_summary(before_st, after_st):
+    """计算回填/重编前后的质量指标变化（验收用）。"""
+    b = qa_snapshot(before_st)
+    a = qa_snapshot(after_st)
+    metrics = {}
+    for k in ("pending", "applied", "missing", "cjk_chars", "para_total", "note_broken"):
+        metrics[k] = {"before": b[k], "after": a[k], "delta": a[k] - b[k]}
+    return {
+        "before_revision": ((before_st or {}).get("decisions") or {}).get("revision"),
+        "after_revision": ((after_st or {}).get("decisions") or {}).get("revision"),
+        "note_anchor_before": b["note_anchor_rate"],
+        "note_anchor_after": a["note_anchor_rate"],
+        "metrics": metrics,
+    }
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -852,6 +917,8 @@ def main(argv=None):
     ap.add_argument("--all", action="store_true", help="汇总 runs/ 下全部 run")
     ap.add_argument("--json", action="store_true", help="stdout 只输出 JSON")
     ap.add_argument("--check", action="store_true", help="附带环境自检（依赖与外部命令）")
+    ap.add_argument("--compare", default="",
+                    help="可选：提供变更前的 status --json 文件路径，输出前后指标对比")
     ap.add_argument("--repo", default="", help="仓库根（默认本文件所在目录）")
     a = ap.parse_args(argv)
     repo = a.repo or paths.repo_root()
@@ -881,6 +948,13 @@ def main(argv=None):
         sys.stderr.write("找不到 run：%s（runs/ 下有：%s）\n"
                          % (a.work, ", ".join(runs.list_ids(repo)) or "（无）"))
         return 2
+    if a.compare:
+        try:
+            before_st = jsonio.read(a.compare)
+        except (OSError, ValueError) as e:
+            sys.stderr.write("读不出对比基准 %s：%s\n" % (a.compare, e))
+            return 1
+        st["compare"] = diff_summary(before_st, st)
     if a.json:
         sys.stdout.write(json.dumps(st, ensure_ascii=False, indent=1))
         sys.stdout.write("\n")

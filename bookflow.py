@@ -1904,6 +1904,8 @@ def _agent_stage(a):
             argv += ["--json"]
         if a.check:
             argv += ["--check"]
+        if getattr(a, "compare", ""):
+            argv += ["--compare", a.compare]
         return _status.main(argv)
 
     if a.stage == "judge":
@@ -1991,7 +1993,7 @@ def build_args(**kw):
         "do_import": "", "only": "eyes", "conservative_fix": False,
         "limit_pages": 0, "port": 0, "no_open": False,
         # status / review / doctor 三个给 agent 用的阶段
-        "as_json": False, "all_runs": False, "check": False,
+        "as_json": False, "all_runs": False, "check": False, "compare": "",
         "start": 0, "n": 20, "list_only": False, "out_dir": "",
         "tiles": False, "review_from": "",
         "pending": False, "group": "", "by": "",
@@ -2084,6 +2086,8 @@ def main():
                     help="status 阶段：汇总 runs/ 下全部书目")
     ap.add_argument("--check", action="store_true",
                     help="status 阶段：附带环境自检（依赖与外部命令，缺什么会让哪个阶段跑不了）")
+    ap.add_argument("--compare", default="",
+                    help="status 阶段：对比变更前的 status --json 快照文件，输出指标变化")
     ap.add_argument("--start", type=int, default=0,
                     help="review 阶段：从第几条候选开始（默认 0）")
     ap.add_argument("--n", type=int, default=20,
