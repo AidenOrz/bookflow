@@ -247,14 +247,47 @@
 
 /* ---------- 状态提示 ---------- */
 .pr-banner {
-  display: flex; align-items: center; gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-5);
-  font-size: var(--fs-sm);
+  display: flex; flex-direction: column;
   border-bottom: 1px solid var(--border);
   flex: 0 0 auto;
 }
+.pr-banner[hidden] { display: none; }
+.pr-banner-row {
+  display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap;
+  padding: var(--sp-2) var(--sp-5);
+  font-size: var(--fs-sm);
+}
+.pr-banner-row + .pr-banner-row { border-top: 1px solid var(--border); }
 .pr-banner-warn { background: var(--warn-soft); color: var(--warn); }
 .pr-banner-info { background: var(--accent-soft); color: var(--accent); }
+.pr-banner-err { background: var(--err-soft, rgba(220, 38, 38, .12)); color: var(--err, #dc2626); }
+
+/* 阶段筛选 pills & 归属历史 */
+.pr-stage-pills {
+  display: flex; flex-wrap: wrap; gap: 4px;
+  padding: var(--sp-2); border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+.pr-pill {
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--fg-muted);
+  border-radius: 999px; padding: 2px 8px; font-size: var(--fs-xs); cursor: pointer;
+}
+.pr-pill:hover { color: var(--fg); border-color: var(--fg-faint); }
+.pr-pill.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
+
+.pr-meta-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-bottom: var(--sp-2); font-size: var(--fs-xs); color: var(--fg-muted);
+}
+.pr-history {
+  margin-top: var(--sp-2); padding: var(--sp-2) var(--sp-3);
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); font-size: var(--fs-xs); color: var(--fg-muted);
+}
+.pr-history-item { padding: 2px 0; }
+.pr-rule-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: var(--sp-3); }
+.pr-rule-form { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.pr-rule-form .full { grid-column: 1 / -1; }
 
 /* ---------- 未定位条目说明 ---------- */
 .pr-unloc-note {

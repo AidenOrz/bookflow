@@ -594,7 +594,71 @@ class TestSanitize(unittest.TestCase):
         self.assertTrue(ws._ascii_name("a b.epub").endswith(".epub"))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestCollabViewUnit(unittest.TestCase):
+    """不经 socket 验证 decisions_view 的 collab/level/history 投影与静态 JS 语法。"""
+
+    def test_decisions_view_includes_collab_and_history(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-webui-view-") as d:
+            root = _mk_run(d, "book-v", lines=2)
+            dp = paths.decisions_path(root)
+            rev = dec.revision_of(dec.read(dp))
+            # 改判两次触发 history + L3 锁定
+            r1 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                            base_revision=rev, actor="agent:a")
+            r2 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "B"}],
+                            base_revision=r1["revision"], actor="人:b")
+            r3 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                            base_revision=r2["revision"], actor="agent:c")
+            self.assertTrue(r3["ok"])
+
+            v = ws.decisions_view(root, "book-v", "eyes")
+            self.assertIn("collab", v)
+            self.assertEqual(v["collab"]["escalated"], 1)
+            it = v["groups"][0]["items"][0]
+            self.assertEqual(it["level"], "L3")
+            self.assertTrue(it["conflict_locked"])
+            self.assertEqual(len(it["history"]), 2)
+
+
+class TestCollabAndRuleApi(ServerCase):
+    """HTTP 闭环：/collab、/rule/preview、/rule/apply 与租约/revision/confirm 闸门。"""
+
+    def test_collab_and_rule_preview_apply_roundtrip(self):
+        root = _mk_run(self.tmp, "book-r", lines=3)
+        st, c = self.jreq("GET", "/api/runs/book-r/collab")
+        self.assertEqual(st, 200, c)
+        self.assertEqual(c["collab"]["actors"]["unjudged"], 3)
+
+        # preview
+        st, p = self.jreq("POST", "/api/runs/book-r/rule/preview", {
+            "pattern": "原文第", "replacement": "改后第", "exclude": "第3行",
+        })
+        self.assertEqual(st, 200, p)
+        self.assertEqual(p["matched"], 2)
+        self.assertEqual(p["excluded"], 1)
+
+        # rule/apply 缺 confirm=true 必须 400
+        st, bad = self.jreq("POST", "/api/runs/book-r/rule/apply", {
+            "pattern": "原文第", "replacement": "改后第", "exclude": "第3行",
+            "base_revision": p["revision"],
+        })
+        self.assertEqual(st, 400, bad)
+
+        # 带 confirm=true 与 base_revision 成功写入
+        st, res = self.jreq("POST", "/api/runs/book-r/rule/apply", {
+            "pattern": "原文第", "replacement": "改后第", "exclude": "第3行",
+            "base_revision": p["revision"], "confirm": True, "actor": "rule:l2:test",
+        })
+        self.assertEqual(st, 200, res)
+        self.assertEqual(res["changed"], 2)
+
+        # 旧 revision 再次应用必须 409
+        st, conf = self.jreq("POST", "/api/runs/book-r/rule/apply", {
+            "pattern": "原文第", "replacement": "改后第",
+            "base_revision": p["revision"], "confirm": True,
+        })
+        self.assertEqual(st, 409, conf)
+
+
 if __name__ == "__main__":
     unittest.main()

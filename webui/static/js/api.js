@@ -139,9 +139,14 @@ export function getDecisions(runId, only) {
 // baseRevision 是并发闸门：必须是**拉取这份清单时**拿到的 revision。
 // 后端发现盘上的 revision 已经变了就返回 409 并且一个字节都不写——
 // 「人打开页面后 AI 提交了一批结果、人再提交旧页面里的结果」正是它要挡的场景。
-export function postDecisions(runId, updates, baseRevision) {
+export function postDecisions(runId, updates, baseRevision, opts) {
+  const o = opts || {};
   const body = { updates: updates };
   if (baseRevision !== undefined && baseRevision !== null) body.base_revision = baseRevision;
+  const tok = o.leaseToken || o.lease_token;
+  if (tok) body.lease_token = tok;
+  if (o.actor) body.actor = o.actor;
+  if (o.forceL3 || o.force_l3) body.force_l3 = true;
   return request("/api/runs/" + encodeURIComponent(runId) + "/decisions",
     { method: "POST", body: body });
 }
@@ -151,9 +156,42 @@ export function applyPreview(runId) {
 }
 
 // 真正回填：confirm 必须为 true（确认闸门，见 API.md §4）
-export function applyRun(runId, thenStages) {
+export function applyRun(runId, thenStages, opts) {
+  const o = opts || {};
+  const body = { confirm: true, then: thenStages || ["layout", "md", "epub"] };
+  const tok = o.leaseToken || o.lease_token;
+  if (tok) body.lease_token = tok;
   return request("/api/runs/" + encodeURIComponent(runId) + "/apply",
-    { method: "POST", body: { confirm: true, then: thenStages || ["layout", "md", "epub"] } });
+    { method: "POST", body: body });
+}
+
+// ---- 租约与 L2 协同 ----
+export function getLease(runId) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/lease");
+}
+
+export function acquireLease(runId, opts) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/lease",
+    { method: "POST", body: opts || {} });
+}
+
+export function releaseLease(runId, token) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/lease",
+    { method: "DELETE", body: { token: token || "" } });
+}
+
+export function getCollab(runId) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/collab");
+}
+
+export function previewRule(runId, body) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/rule/preview",
+    { method: "POST", body: body || {} });
+}
+
+export function applyRule(runId, body) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/rule/apply",
+    { method: "POST", body: body || {} });
 }
 
 // ---- 成品 ----
