@@ -177,10 +177,15 @@ data: {"job_id":"job-1","status":"done","rc":0}
         "occ":{"line":9,"col":22,"ordinal":1,"total":2},
         "need_line_confirm": false,
         "by": "人:小王", "at": "2026-11-28T22:41:07",
+        "level": "L1", "history": [], "conflict_locked": false,
         "crop_url":"/api/runs/run-lacan/crop?page=p-021.png&y0=1436.3",
         "page_url":"/api/runs/run-lacan/page?page=p-021.png"}
      ]}
-  ]
+  ],
+  "collab": {"total": 1515, "actors": {"unjudged": 716, "machine": 799, "agent": 0, "rule": 0, "human": 0},
+             "levels": {"L0": 0, "L1": 1515, "L2": 0, "L3": 0},
+             "l3_pending": 0, "escalated": 0, "need_line_confirm": 0,
+             "high_freq_groups": []}
 }
 ```
 
@@ -214,7 +219,15 @@ data: {"job_id":"job-1","status":"done","rc":0}
              {"key":"p-031.png@994.0","verdict":"C","replacement":"整行原文改好后的完整一行"}]}
 ```
 
-返回 `{"changed": 4, "skipped": 21, "errors": [], "revision": 3}`。
+返回：
+
+```json
+{"changed": 4, "skipped": 21, "errors": [], "revision": 3,
+ "escalated_l3": [], "confirm_rate": 0.8, "remaining_pending": 712, "stop_hints": []}
+```
+
+- 请求体可选 `force_l3: true`：人工核定后覆盖已因两次改判锁定的 `conflict_locked` 条目；agent 侧未带此标志且尝试覆写 L3 锁定条目时返回 400。
+- 每次对已有归属（或已回填状态）的条目变更判定时自动向条目 `history[]` 追加旧判定；当 `history` 达 2 条时自动升级为 `level: "L3"`、`conflict_locked: true`，并在 `escalated_l3` 返回。
 
 - `lease_token` **可选**：有活跃租约时必须带上 `/lease` 拿到的那个 token，否则 409。
   没有活跃租约时带不带都一样——不带 token 且没人持锁的行为与加租约之前**一字不差**，
@@ -315,6 +328,22 @@ data: {"job_id":"job-1","status":"done","rc":0}
   （重复释放是安全的，脚本不必特判）。
 - 只有这条路能真正从文件里删掉租约。`decisions.write()` 默认「磁盘上有就沿用」，
   防止回填/decisions 重跑这类无关写盘把别人正持有的锁静默删掉。
+
+### GET /api/runs/{id}/collab
+返回当前裁决表的协同分布、`levels`、多次改判升级统计及高频错字对（`>=5` 次且含待裁决，供 L2 规则归纳）：
+
+```json
+{"missing": false, "revision": 2, "lease": {…},
+ "collab": {"total": 1515, "actors": {…}, "levels": {…},
+            "l3_pending": 0, "escalated": 0, "need_line_confirm": 0,
+            "high_freq_groups": [{"group": "已→己", "total": 23, "pending": 19, "samples": […]}]}}
+```
+
+### POST /api/runs/{id}/rule/preview
+**干跑** L2 正则规则（作用于 `A` 侧原行，自动跳过 `need_line_confirm`、`conflict_locked` 与已裁决条目；命中 `exclude` 单独统计）。请求体 `{"pattern":"已经","replacement":"己经","exclude":"自己","group":"已→己","only":"eyes"}`，返回 `matched/excluded/excluded_sample/skipped_reasons/items/revision`。
+
+### POST /api/runs/{id}/rule/apply
+批量将预览后的 L2 规则写入 `decisions.json`（不直接改 `book.md` 或页级 JSON）。请求体需带 `base_revision` 与 `confirm: true`（可选 `lease_token` / `actor`），并发/锁语义与 `POST /decisions` 一致。
 
 ### GET /api/runs/{id}/crop?page=p-021.png&y0=1436.3&height=70
 按行 y 坐标从 `pages/p-021.png` 裁一条高分辨率切片（上下各留 8px 视觉留白）。

@@ -1,6 +1,32 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-11-29
+更新时间：2026-11-30
+
+## 2026-11-30：人机协同闭环完善（跨进程锁、L2/L3 升级、回复解析与前端交互）
+
+在 2026-11-29 接入层基础上，补齐了人机多轮协同的闭环短板与真实前端缺陷：
+
+1. **协同闭环缺陷修复**：
+   - `status.py` 将 `blocked` 问题提升为 `error` 级，使 `next.can_run=False` 时退出码真实为 `3`；
+   - `bookflow.py`：`_merge_keep_status()` 保留 `by`/`at`/`history`/`L3`，`render` 阶段补齐 `count_of`，`review` 补转发 `--from` 与 `--tiles`；
+   - `review_sheet.py` 兼容裸 run id（如 `lacan`）且切图 `prefer_src` 优先 `decisions.source.a`，防止 `ocr_layout` 窄框盖掉 `ocr_fix`；
+   - `make_review.py` 按 `key` 去重保留同行多列 `#n` 条目；`test_pdf_robust.py` 纳入 `run_ocr2.py`/`status.py`/`review_sheet.py`/`lease.py`/`decisions.py`。
+2. **跨进程锁、改判 L3 升级与无头提交**：
+   - `decisions.locked(path)`（线程互斥 + `O_CREAT|O_EXCL` 锁文件 + 陈旧锁回收）统一保护 `decisions.submit()`、`lease.acquire/extend/release()`、`apply_decisions.writeback()`；
+   - `decisions.submit()` 写盘时自动追加 `history[]`，两次改判自动升为 `level="L3"` + `conflict_locked=True` 并阻止 `agent:` 覆写（仅人工或 `--force-l3` 可改）；回传 `escalated_l3` / `confirm_rate` / `remaining_pending` / `stop_hints`；
+   - 新增 `bookflow.py judge` 与 `decisions.py submit` 无头提交入口。
+3. **切片图协同过滤与 P1 回复解析**：
+   - `review_sheet.py` 与 `bookflow.py review` 支持 `--pending` / `--group` / `--by`，`tiles[]` 附带 `group/level/need_line_confirm/occ/by/note`；
+   - 新增 `review_sheet.py parse` / `bookflow.py review --parse`，把 P1 文本或 JSON 回复转为 `judge` 输入，强制拦截 `need_line_confirm` 的 A/B 判定并降级 `? + L3`。
+4. **L2 规则归纳与状态协同统计**：
+   - `decisions.py`（`collab_stats`/`preview_rule`/`apply_rule`/`rule_cli`）与 WebUI `/collab`、`/rule/preview`、`/rule/apply` 实现基于 `exclude` 与 `conflict_locked`/`need_line_confirm` 保护的批量规则写入；
+   - `status.py` 增加 `levels`/`l3_pending`/`escalated`/`collab`/`high_freq_groups` 与 `--compare <snapshot>` 前后验收对比。
+5. **WebUI 校对/成品前端升级**：
+   - 修复 `proofread.js` 原 `need_line_confirm` 多行未闭合字符串语法错误；
+   - 校对页支持 `lease` 锁定提示、强制接管、自身持锁/释放、身份名设置、`409` 租约/revision 区分且不丢本地改动、归属与改判历史展示、阶段筛选 pills、L2 规则批量弹窗；
+   - `output.js` 在 `qa.lower_bound` 非空时标出「至少 / ≥ / 下界」。
+
+---
 
 ## 2026-11-29：补齐「人机协同」这一层 —— 状态命令、切片图、交接锁
 

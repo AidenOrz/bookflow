@@ -55,7 +55,8 @@ $py = "python"
 | disagree | `disagree.py --a <主 OCR> --b <第二 OCR>` | 双引擎交叉比对，产出候选清单并**自带分桶**（han 进人工队列 / symbol、align 只作诊断）。**不在 `all` 里**：需要第二版 OCR |
 | decisions | `bookflow.py decisions --from disagree` | 把各路候选（disagree/audit/旧队列）归一成 `review/decisions.json` |
 | table | `bookflow.py table` / `--import` | 校对清单 ↔ **人填的 Markdown 表格**：只填「判定」「替换整行」两列，按词对分组、组头一次定一组 |
-| **ui** | `bookflow.py ui` | **本地 Web 工作台**：任务列表、新建任务（三方案 + 参数确认）、处理进度（SSE）、键盘驱动校对、成品检视。不需要 `--work`，任务从界面里选 |
+| **ui** | `bookflow.py ui` | **本地 Web 工作台**：任务列表、新建任务（三方案 + 参数确认）、处理进度（SSE）、键盘驱动校对（含租约锁定/接管、归属历史、L2 规则弹窗）、成品检视。不需要 `--work`，任务从界面里选 |
+| **status / review / judge / doctor** | `bookflow.py status\|review\|judge\|doctor` | **人机协同与机器可读入口**：汇总进展与协同分布（支持 `--compare`）、切对照图与解析回复（`--pending`/`--group`/`--by`/`--parse`）、无头提交裁决、依赖自检（契约见 [../AGENTS.md](../AGENTS.md)） |
 | manifest | 每个阶段自动记 | 把「这次是怎么跑出来的」写进 `<work>/manifest.json`：输入 sha256、全部参数、每阶段 status/耗时。**旁路记录，写不进去不影响出书**；WebUI 重跑阶段时反过来**从它恢复参数** |
 | 运行记录 | 每次起作业自动记 | `<work>/commands.jsonl` 追加**实际执行的完整命令行**（WebUI 与 CLI 同格式）。`manifest.params` 是归一后的字段集合，看不出这次带的是 `--force` 还是 `--new-run` |
 

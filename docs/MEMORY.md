@@ -458,3 +458,10 @@ key 是 `page@y0`，实测 p-060「情况 A / 情况 B」、p-262「2 / 3」两�
 无 `pages/` 那档字符更多：4 张图降级成 table 块、把图区的 OCR 文字保留了下来（汉字多 151）。
 三本书的文件字节哈希（2026-11-16 实测）：僧官 `0BA1E017…`、规训 `E5053BDD…`、黑格尔 `320A586E…`。
 **规训的哈希在本轮改动前后逐字节不变**，这是「没有副作用」的锚点。
+
+## 2026-11-30 协同开发新增事实与踩坑
+
+- **`decisions.LEVELS` 必须覆盖 `L0/L1/L2/L3`**：早先 `LEVELS = ("L1", "L3")` 会让 `_norm_entry()` 把测试与 L2 规则写入的 `"L2"` 静默抹成 `"L1"`。已扩展为 `("L0", "L1", "L2", "L3")`；同时 `decisions.submit()` 的幂等跳过判断必须检查目标 `level` 是否变化（否则将已有 `?` 升级到 `L3` 会被跳过）。
+- **可选字段零填充契约不变**：`occ`、`need_line_confirm`、`by`、`at`、`history`、`conflict_locked` 与顶层 `lease` 缺失时不补空值/null，以保持既有裁决表与无修改写盘的逐字节幂等。
+- **前端 ES module 静态语法检查**：`proofread.js` 第 474 行曾有跨行未闭合字符串导致整模块解析失败；改动 `webui/static/js/*.js` 后必跑 `node --check`。
+- **切图选源优先级**：`review_sheet.crop_tile()` 必须传 `prefer_src=doc["source"]["a"]` 给 `crop_png()`，否则 `ocr_layout` 里的窄框或不同 y0 划分会盖住产出裁决表的 `ocr_fix`。

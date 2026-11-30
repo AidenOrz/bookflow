@@ -122,3 +122,8 @@
 
 **唯一安全的形态是：模型只输出「哪一处、该用哪个字」的结构化判定，改由脚本执行。**
 这样每一处改动都能追溯、能回滚、能统计。
+
+## 实操命令对接
+
+- **P1 批量裁决**：`bookflow.py review --work <run> --pending --n 20 --json` 产对照图与索引 → 模型按 P1 格式回复 → `bookflow.py review --parse --sheet <review-XXXX.json> --input reply.txt --out parsed.json`（命中 `need_line_confirm` 自动降级 `? + L3`）→ `bookflow.py judge --work <run> --input parsed.json --actor "agent:claude"`（并发锁 + 两次改判自动升 L3 锁定 + 确认率/余量提示）。
+- **P3 规则归纳（L2）**：`bookflow.py status --work <run> --json` 查看 `decisions.high_freq_groups`（`>=5` 次）→ `decisions.py rule --work <run> --pattern ... --replacement ... --exclude ...` 干跑预览 → 加 `--apply --base-revision <R>` 写入裁决表（或 WebUI 校对页「L2 规则」弹窗）。

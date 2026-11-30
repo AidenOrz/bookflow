@@ -12,7 +12,9 @@
 python bookflow.py doctor                        # 环境能不能跑，缺什么会让哪个阶段跑不了
 python bookflow.py status --work runs/lacan      # 这本书到哪一步、卡在哪、下一步做什么
 python bookflow.py status --all-runs --json      # 同上，机器可读（stdout 只有一份 JSON）
-python bookflow.py review --work runs/lacan --n 20 --json   # 领一批待裁决项（切片图 + 索引）
+python bookflow.py review --work runs/lacan --pending --n 20 --json   # 领一批未裁决项（切片图 + 索引）
+python bookflow.py review --parse --sheet runs/lacan/report/review-0001.json --input reply.txt --json  # P1 回复转提交 JSON
+python bookflow.py judge --work runs/lacan --input parsed.json --actor agent:claude --json            # 无头提交（带锁+L3守卫）
 ```
 
 **不要**用 `ls` 翻 `work/` 目录判断进度，也不要自己写脚本解析 `report.json` /
@@ -43,6 +45,7 @@ python bookflow.py status --work <run-id|目录>        # 人读
 python bookflow.py status --work <...> --json         # 机器读
 python bookflow.py status --all-runs --json           # 全部书目
 python bookflow.py status --work <...> --check        # 附带环境自检
+python bookflow.py status --work <...> --compare <before.json> --json  # 对比回填/重编前后指标
 ```
 
 **退出码**：`0` 无阻塞项 ｜ `2` 找不到 run ｜ `3` 有阻塞项（某阶段 failed，或下一步做不了）｜ `1` 参数错。
@@ -54,12 +57,13 @@ python bookflow.py status --work <...> --check        # 附带环境自检
 | `run` | `id/path/layout/title/pages/progress{done,total,percent,current}/source_pdf/input_sha256` |
 | `stages` | 固定 9 项（`manifest.STAGES`），每项 `stage/status/at/count/detail/can_run/why_not/inferred`。`status ∈ ok\|degraded\|failed\|skipped\|missing`；`can_run=false` 时 `why_not` 是**人话理由**（不是「缺文件」） |
 | `ocr` | `dirs[]`（每项 `name/pages/covered/want/coverage/updated/producers/in_priority`）+ `chosen`（md 实际会读哪个）+ `chosen_reason` |
-| `decisions` | `present/total/pending/stats{A,B,C,?}/status/locatable/unlocatable/source{a,b,queue_from,a_engine,b_engine,bucket}/by/lease/revision/path` |
+| `decisions` | `present/total/pending/stats{A,B,C,?}/status/locatable/unlocatable/source{a,b,queue_from,a_engine,b_engine,bucket}/by/levels{L0,L1,L2,L3}/l3_pending/escalated/need_line_confirm/collab{unjudged,machine,agent,rule,human}/high_freq_groups/lease/revision/path` |
 | `qa` | `stored`（report.json 里存了什么，含每份清单的 `kept` 与上限 `cap`）+ `recount`（重算 book.md 的全量，`para_total/para_kinds/para_sample[{kind,line,page,text}]/notes/dashes`）+ `delta{para_report,para_recount,truncated}` |
 | `artifacts` | `report[]`（文件名/字节/路径）、`epub`、`sheets[]`（已有的切片图批次） |
 | `next` | **唯一**的下一步：`{stage,status,can_run,why_not,say}` |
 | `blocked` | 布尔。为真时退出码是 3 |
 | `problems` | `[{level,kind,say}]`，`level ∈ error\|warn\|info`。`kind` 是稳定枚举：`ocr_coverage / ocr_source / stale_source / qa_truncated / note_broken / note_anchor / dash / stage_failed / blocked / no_source_pdf` |
+| `compare` | 仅 `--compare <before.json>` 时出现，含 `metrics{pending,applied,missing,cjk_chars,para_total,note_broken}` 前后差值 |
 | `doctor` | 仅 `--check` 时出现，见 2.2 |
 
 `next.stage` 的**必经集合**只有 `render/ocr/md/audit/epub`。
@@ -79,13 +83,17 @@ python bookflow.py doctor [--json]
 第一版把它们算进 `blocked_stages`，于是自检在一台一切正常的机器上说「epub 跑不了」——
 自检说一次假话，人就再也不看它了。
 
-### 2.3 `bookflow.py review` — 领一批待裁决项
+### 2.3 `bookflow.py review` / `judge` — 领一批待裁决项、解析回复与无头提交
 
 ```powershell
-python bookflow.py review --work runs/lacan --n 20 --json          # 切一批，输出索引 JSON
-python bookflow.py review --work runs/lacan --list-only            # 只做批次规划，不出图
-python bookflow.py review --work runs/lacan --start 20 --n 20       # 第二批
-python bookflow.py review --work runs/lacan --only eyes|noise|all   # 按差异类型过滤（默认 eyes）
+python bookflow.py review --work runs/lacan --pending --n 20 --json   # 只切未判项，输出索引 JSON
+python bookflow.py review --work runs/lacan --list-only               # 只做批次规划，不出图
+python bookflow.py review --work runs/lacan --group "已→己" --by agent # 按词对与归属过滤
+python bookflow.py review --work runs/lacan --start 20 --n 20 --from audit --tiles  # 切 audit 来源并导出单条图
+python bookflow.py review --work runs/lacan --only eyes|noise|all     # 按差异类型过滤（默认 eyes）
+python bookflow.py review --parse --sheet runs/lacan/report/review-0001.json --input reply.txt --out parsed.json --json
+python bookflow.py judge --work runs/lacan --input parsed.json --actor "agent:claude" --json
+python decisions.py rule --work runs/lacan --pattern "已经" --replacement "己经" --exclude "自己" [--apply --base-revision 2 --json]
 ```
 
 产物成对落在 `report/`：
@@ -95,12 +103,14 @@ report/review-0001.png     # 竖拼的对照图（一屏 N 条，模型看图用
 report/review-0001.json    # 索引：图上第 k 条 <-> 裁决 key 的唯一桥梁
 ```
 
-索引 `tiles[].no` 从 1 开始，**与图上的编号一致**，顺序与 `decisions.json` 一致。
-模型答「3) B」就对应 `tiles[2].key`。
+索引 `tiles[].no` 从 1 开始，**与图上的编号一致**，顺序与 `decisions.json` 一致，且每条附带
+`group / level / need_line_confirm / occ / by / note`。`filters` 记录本次生效过滤条件；
 **定位失败的条目全部进 `skipped[]` 并带原因**——不许静默丢（那是丢证据）。
 
-把答案写回去走 `POST /api/runs/{id}/decisions`（见 API.md §4），或先 `lease acquire`
-（见 `lease.py` / `webui/API.md` 的租约一节）。
+`review --parse` 同时支持 `PROMPTS.md` P1 行格式（`1) A ...` / `2) B ...` / `3) 待定` /
+`4) C 原字是「...」`）与 JSON 数组；命中 `need_line_confirm=true` 时会自动降级为 `? + L3`
+并警告。输出可直接喂给 `bookflow.py judge`（与 WebUI 共用 `decisions.submit()` 与跨进程文件锁），
+退出码 `0` 成功 / `1` 参数或校验错 / `2` `revision` 或 `lease` 冲突。
 
 ### 2.4 单条切片图直达
 
@@ -118,13 +128,14 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 ## 3. WebUI 接口（需要"人也在场"时用）
 
 服务：`python bookflow.py ui`（`127.0.0.1`，默认端口 8765，占用则递增）。契约全文在
-[webui/API.md](webui/API.md)，agent 只需要这五条：
+[webui/API.md](webui/API.md)，agent 主要用这几条：
 
 | 用途 | 请求 |
 |---|---|
 | 拿一本书的状态 | `GET /api/state`（等价于 `status --json`，但只在本机服务活着时可用） |
-| 领待裁决清单 | `GET /api/runs/{id}/decisions?only=eyes` |
-| 提交裁决 | `POST /api/runs/{id}/decisions`，**必须带 `base_revision`**；不一致 409 且一个字节不写 |
+| 领待裁决清单与协同分布 | `GET /api/runs/{id}/decisions?only=eyes` 或 `GET /api/runs/{id}/collab` |
+| 提交裁决 | `POST /api/runs/{id}/decisions`，**必须带 `base_revision`**（可选 `lease_token` / `actor` / `force_l3`）；不一致 409 且一个字节不写 |
+| L2 规则预览 / 应用 | `POST /api/runs/{id}/rule/preview`、`POST /api/runs/{id}/rule/apply`（需 `base_revision` + `confirm: true`） |
 | 干跑回填 | `POST /api/runs/{id}/apply/preview` |
 | 真正回填 | `POST /api/runs/{id}/apply`，**必须 `confirm: true`**，之后自动跑 layout/md/epub |
 
@@ -164,21 +175,21 @@ L0 确定性规则（脚本自动）→ L1 看图裁决（多模态模型，一�
 → L2 归纳规则（模型提炼，落成规则）→ L3 人（人名/术语/引文、原书自身可能有误、结构判断）
 ```
 
-停止条件（`PROMPTS.md` 定死的三条，agent 必须自己遵守）：本轮候选 < 5 停；
-确认率 < 30% 停（说明召回的是噪声不是错误）；同一处被改两次停，转 L3。
+停止条件（`PROMPTS.md` 定死的三条，现已由 `decisions.submit()` 自动回传与拦阻）：本轮候选 < 5 停（`stop_hints`）；
+确认率 < 30% 停（`confirm_rate`）；同一处被改两次自动记录 `history` 升级为 `level="L3"` 并设 `conflict_locked=true` 拦截 agent 再次覆盖（仅人工或 `--force-l3` 可改）。
 
 ---
 
 ## 6. 一份典型的 agent 工作循环
 
 ```
-1. status --json            -> 读 next：它说跑什么就跑什么，说 why_not 就先解决 why_not
-2. review --n 20 --json     -> 拿到 tiles[]（含 crop 图与 A/B 两侧文本）
-3. 看图/读文，逐条判 A/B/C/?  -> 只输出判定，不改原文
-4. POST /decisions（带 base_revision 或 lease_token）
+1. status --json            -> 读 next / decisions.high_freq_groups / pending
+2. review --pending --n 20  -> 拿到 tiles[]（含 crop 图、A/B 文本、need_line_confirm/occ）
+3. 看图/读文，逐条判 A/B/C/?  -> 高频组可先走 decisions.py rule 干跑 + --apply
+4. review --parse -> judge  -> 或 POST /decisions（带 base_revision / lease_token / actor）
 5. POST /apply/preview      -> 看 counts：apply / already / missing 各多少
 6. POST /apply（confirm）   -> 回填 + 自动重跑 layout/md/epub
-7. status --json            -> 回来确认 blocked=false、pending 减少、epub 更新
+7. status --compare <快照>  -> 回来确认 blocked=false、pending 减少、epub 更新与指标变化
 ```
 
 第 5 步的 `missing` 不为 0 时要停下来看：它意味着裁决表里有条目的 `y0` 在当前正文源里

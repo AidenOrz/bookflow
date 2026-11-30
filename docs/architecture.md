@@ -78,14 +78,14 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | `make_review.py` | 候选图 | 把可疑行从原图裁出拼成对照图，供人工/VLM 裁决 |
 | `disagree.py` | **双引擎**分歧 | 两版 OCR 交叉比对，词频强弱比判胜负。跑完**内置分桶**（复用 `split_disagree.classify`）：`.han` 进人工队列、`.symbol`/`.align` 只作诊断。输出 `{"source":..., "candidates":[...]}`，source 记两侧目录/引擎身份/命令行，`load_any` 会带进裁决表；两侧同引擎时 `warn_if_not_two_engines()` 告警 |
 | `apply_decisions.py` | 裁决回填 | 读 `decisions.json`，`key=page@y0` 稳定主键；**默认 dry-run**；整行覆盖支持多差异段；时间戳备份目录；三态判定（apply/already/missing）保证幂等 |
-| `decisions.py` | 裁决表适配层 | `from_disagree`/`from_audit`/`from_queue`/`merge`，把两套互不兼容的候选格式统一成 `decisions.json`；`find_cross_line()` 定位被行长切断的词；`_pick_instance()` 在同页多处同词时按上下文定位到候选真正来自的那一处（认不出 → `?` + `need_line_confirm`）。裁决条目可带 `occ{line,col,ordinal,total}`（第几处）与 `need_line_confirm`（界面禁用一键 A/B）。顶层 `revision` 是并发闸门，`write()` 按**内容是否变化**决定是否前进；`_doc()` 给撞车的 key 补 `#n` |
+| `decisions.py` | 裁决表适配与协同内核 | `from_disagree`/`from_audit`/`from_queue`/`merge`，把候选统一成 `decisions.json`；`find_cross_line()` 与 `_pick_instance()` 定位具体行与实例；`locked()` 跨进程锁文件 + 线程互斥；`submit()` 执行 revision/lease 并发检查、`history` 记录与两次改判自动升 `L3`/`conflict_locked`、停止条件遥测（`confirm_rate`/`stop_hints`）；`preview_rule()`/`apply_rule()`/`collab_stats()` 负责 L2 规则预览应用与协同统计 |
 | `make_table.py` | 裁决表 ⇄ 人填表格 | `decisions.json` → Markdown 表格（按词对分组、组头一次定一组），回读只认「行 y0／判定／替换整行」三列；`--import` 校验失败整份不写 |
 | `paths.py` | **布局解析** | 三种布局判定 + 角色到路径的映射。`is_tiered()` **不看 manifest**（见 §2.1）；`backup_dir()` 把备份从被备份目录内部搬到 `work/.backup/` |
 | `manifest.py` | **本次运行的事实源** | `manifest.json` 读写：`input.sha256` 是唯一输入身份、`stages[*].status` 取 ok/degraded/failed/skipped、`params` 供 WebUI 重跑时恢复。缺失/损坏一律返回空骨架，**绝不抛** |
 | `stage_manifest.py` | 阶段记录层 | 把阶段包一层：跑前记 running、跑完按结果记 ok/failed。记录失败只告警，不挡路。换书检测已移到 `bookflow.guard_pdf_identity()`（会 `sys.exit`，不适合放在这一层） |
 | `runs.py` | run 发现与进度 | run id 白名单校验（拒绝绝对路径与路径穿越）、9 阶段状态（manifest 权威 / 旧书推断且标 `inferred`）、进度计算（**failed 不算做完**）、`stage_runnable()` 算「这一阶段现在点运行会不会当场失败」（纯文件系统检查、绝不抛，结果进 `stages[*].can_run/why_not`） |
-| `webui/server.py` | **本地 Web 后端** | 纯标准库 `http.server` + 手写路由 + SSE。作业调度、`kill_tree` 中断、行级切片图、裁决读写闸门（校验失败整份不写）。**`/decisions` 带 `revision` 并发闸门**（缺 `base_revision` 直接 400，不一致 409 且一个字节不写）；`restore_params()`/`restore_input()` 让重跑沿用 manifest 参数；`record_command()` 把真实命令写进 `commands.jsonl`。契约见 `webui/API.md` |
-| `webui/static/` | **本地 Web 前端** | 原生 ES module，零构建零依赖，浅色主题。五页：任务列表 / 新建任务 / 处理进度 / 校对 / 成品。样式分 `css/base.css`（令牌+共用组件）+ `css/view-*.css`；`js/keys.js` 是键盘绑定的唯一事实源（默认值 + localStorage 覆盖），`js/settings.js` 是改键面板；规范见 [UI-DESIGN.md](UI-DESIGN.md) |
+| `webui/server.py` | **本地 Web 后端** | 纯标准库 `http.server` + 手写路由 + SSE。作业调度、`kill_tree` 中断、行级切片图、`decisions.submit()` 与 `/collab`、`/rule/preview`、`/rule/apply` 接口；`restore_params()`/`restore_input()`、`record_command()`。契约见 `webui/API.md` |
+| `webui/static/` | **本地 Web 前端** | 原生 ES module，零构建零依赖，浅色主题。五页：任务列表 / 新建任务 / 处理进度 / 校对（租约锁定接管、`by`/`at`/`history`/`L3` 展示、阶段筛选、L2 规则批量弹窗）/ 成品（含 `qa.lower_bound` 标注）。样式分 `css/base.css` + `css/view-*.css`；`js/keys.js` + `js/settings.js` 管理改键；规范见 [UI-DESIGN.md](UI-DESIGN.md) |
 | `tools/migrate_layout.py` | 布局迁移 | 平铺 → 分层，默认预演；`--apply` 写 `.migration-<ts>.json`，`--rollback` 按记录搬回 |
 | `tools/split_disagree.py` | **裁决候选三分类** | 把候选拆成 `han`（汉字差异，进人工队列）/`symbol`（符号、拉丁、数字，词表结构上判不出）/`align`（两版断行错位，不存在「哪个字对」）。判据复用 `make_table.segs`，阈值与 `disagree.judge()` 同口径（>3 跳过）；默认预演，`--prune` 只摘 `status=pending` 且 `verdict='?'` 的条目并先备份 |
 | `cover.py` | 封面 | 从首页裁封面，按墨迹密度去水印带；不合适的页返回 None；`alt` 属性走 `epub3.esc_attr` |
@@ -96,8 +96,8 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | `stdio.py` | 输出编码 | `utf8_stdio()`：把 stdout/stderr 强制成 UTF-8 且 `errors="replace"`。**所有会打印用户文本的脚本入口都要调**（有测试扫源码）。Windows 子进程默认 GBK，一个非 GBK 字符就能让脚本崩在半路 |
 | `jsonio.py` | IO 工具 | with 包住句柄；写临时文件再 rename。**所有**产物写入都该走它（含 `audit` / `disagree` / `cmp_ocr`），页级 JSON 走 `pagedoc.write` |
 | `pagedoc.py` | **数据契约** | 页级 JSON 与 report.json 的 `schema`/`schema_version`/`producer`；老文件兼容、新版本拒绝；`stamp`/`read`/`check`/`describe` |
-| `status.py` | **状态汇总与自检（给人与 agent 共用）** | 一条命令回答「跑到哪、卡在哪、下一步做什么」。数据来源逐项复用 `runs.stage_list()` / `paths` / `decisions` / `bookflow.ocr_dir()`，**不重写任何判据**。两个只有它做得到的事：① 把 report.json 的**截断清单**与重算 book.md 的**全量**并排报出（实测 lacan 存 60 条、真 619 条）；② 把段落异常从 book.md 行号换成 PDF 页码（走 `layout.page_map` 二分，与 `audit.page_of` 同口径）。`--json` 时 stdout 只有一份 JSON；退出码 0/2/3 各有语义 |
-| `review_sheet.py` | **待裁决项 → 一屏 N 条对照图** | 竖拼 `review-NNNN.png` + 索引 `review-NNNN.json`（`tiles[].no` 与图上编号一致、`skipped[]` 记定位失败及原因）。裁图口径**复用 `webui.server.crop_png()`**，不复制一份——同一件事写在两个地方，本项目已因此栽过两次 |
+| `status.py` | **状态汇总与自检（给人与 agent 共用）** | 一条命令回答「跑到哪、卡在哪、下一步做什么」。数据来源逐项复用 `runs.stage_list()` / `paths` / `decisions` / `bookflow.ocr_dir()`，**不重写任何判据**。除了两支对比 report.json 与 book.md、行号转 PDF 页码之外，还汇总 `decisions` 的人/AI/规则协同分布（`collab`/`levels`/`high_freq_groups`），并支持 `--compare <快照>` 输出回填/重编前后验收差值。`--json` 时 stdout 只有一份 JSON；退出码 0/2/3 各有语义 |
+| `review_sheet.py` | **待裁决项 → 一屏 N 条对照图 + P1 解析** | 竖拼 `review-NNNN.png` + 索引 `review-NNNN.json`（`tiles[].no` 与图上编号一致、附带 `group`/`level`/`need_line_confirm`/`occ`/`by`，`skipped[]` 记定位失败及原因）。支持 `--pending`/`--group`/`--by` 协同过滤；裁图**复用 `webui.server.crop_png()`** 并优先 `decisions.source.a` 目录；`parse` 子命令（`bookflow.py review --parse`）把模型 P1 文本/JSON 回复结合索引转成 `judge` 提交 JSON（`need_line_confirm` 命中 A/B 自动降级 `? + L3`） |
 | `lease.py` | **裁决表交接锁** | `decisions.json` 顶层可选 `lease{owner,role,token,since,expires,ttl_minutes,keys,took_over_from}`。语义边界：租约回答「谁在改」，`revision` 回答「内容改过几次」，**两者正交**（acquire 不推高 revision）。过期视为无人持有但如实报 `expired`，`force` 抢占记 `took_over_from` |
 
 ## 4. 数据契约
