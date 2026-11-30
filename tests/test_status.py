@@ -352,6 +352,19 @@ class TestCollect(_Tmp):
             rc = st.main(["--work", root, "--repo", self.d])
         self.assertEqual(rc, 0)
 
+    def test_blocked_true_and_exit_3_when_next_cannot_run(self):
+        """下一步必经阶段 can_run=false 时，blocked 必须为真且退出码为 3（AGENTS.md §2.1）。"""
+        root = os.path.join(self.d, "empty-run")
+        paths.ensure_tiered(root)
+        got = st.collect(root, self.d)
+        self.assertFalse(got["next"]["can_run"])
+        self.assertTrue(got["blocked"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = st.main(["--work", root, "--repo", self.d, "--json"])
+        self.assertEqual(rc, 3)
+        self.assertTrue(json.loads(buf.getvalue())["blocked"])
+
     def test_work_accepts_bare_run_id(self):
         """--work lacan 与 --work runs/lacan 都要能认（人手敲的是前者）。
 

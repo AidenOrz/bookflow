@@ -89,7 +89,8 @@ def _rows_from_doc(path, idx):
     rows, lost = [], []
     for e in doc.get("decisions") or []:
         page, y0 = e.get("page"), e.get("y0")
-        r = {"page": page, "y0": y0, "A": e.get("A") or "", "B": e.get("B") or "",
+        r = {"key": e.get("key") or "", "page": page, "y0": y0,
+             "A": e.get("A") or "", "B": e.get("B") or "",
              "verdict": e.get("verdict") or "?"}
         x0, x1, y1 = _line_box(idx, page, y0)
         if x0 is None:
@@ -129,7 +130,8 @@ for h in picked:
     if len(tiles) >= a.n:
         break
     if "A" in h and "page" in h:
-        key = (h["page"], int(h["y0"]))
+        # 优先按 key 去重（同一页同一行多列用 #2 区分，不能靠 int(y0) 合并丢列）
+        key = h.get("key") or (h["page"], round(float(h["y0"]), 1))
         if key in used:
             continue
         used.add(key)

@@ -309,7 +309,7 @@ def _key_of(e):
     return dec.key_of(e.get("page"), e.get("y0"))
 
 
-def crop_tile(root, e):
+def crop_tile(root, e, prefer_src=""):
     """切一条，返回 (PIL.Image, "") 或 (None, why)。
 
     y0 缺失是最常见的定位失败（audit 跨行词、以及 --only all 里的 unlocated 条目）。
@@ -322,7 +322,8 @@ def crop_tile(root, e):
         return None, "条目没有 page 字段"
     if y0 is None:
         return None, "没有 y0（定位不到这一行，note=%s）" % _short(e.get("note") or "无")
-    png, why = _server().crop_png(root, page, y0, height=None, context=CONTEXT)
+    png, why = _server().crop_png(root, page, y0, height=None, context=CONTEXT,
+                                  prefer_src=prefer_src)
     if not png:
         return None, why or "crop_png 没给原因"
     Image = _pillow()[0]
@@ -379,9 +380,10 @@ def build_sheet(root, kept, start, n, only, source, doc, src_path, out_dir,
     if Image is None:
         return None, "缺少 Pillow，无法出图（pip install Pillow）"
 
+    prefer_src = ((doc.get("source") or {}).get("a") or "") if isinstance(doc, dict) else ""
     skipped, imgs = [], []
     for i, e in enumerate(window):
-        img, why = crop_tile(root, e)
+        img, why = crop_tile(root, e, prefer_src=prefer_src)
         if img is None:
             skipped.append({"at": i + 1, "key": _key_of(e), "page": e.get("page"),
                             "y0": e.get("y0"), "why": why})
@@ -538,8 +540,12 @@ def main(argv=None):
 
     root = a.work
     if not os.path.isdir(root):
-        # 允许直接给 run id（如 lacan）：runs.resolve 会拒绝绝对路径与越界 id
-        root = runs.resolve(a.work) or ""
+        # 兼容裸书名（如 lacan -> runs/lacan），与 status.py / lease.py 同口径：
+        # 先按 run id 解析，找不到且不含路径分隔符时再补 runs/ 前缀。
+        cand = runs.resolve(a.work) or ""
+        if (not cand or not os.path.isdir(cand)) and "/" not in a.work and "\\" not in a.work:
+            cand = runs.resolve("runs/" + a.work) or ""
+        root = cand
     if not root or not os.path.isdir(root):
         sys.stderr.write("参数错：找不到工作目录 %r（--work 给 run id 或目录路径，"
                          "如 runs/lacan；run id 是相对仓库根的路径，不是书名）\n" % a.work)

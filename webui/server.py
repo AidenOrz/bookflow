@@ -623,7 +623,7 @@ def _bf_args(run_root):
 # ---------------------------------------------------------------------------
 # 裁剪：从页图里切出某一行
 # ---------------------------------------------------------------------------
-def crop_png(run_root, page, y0, height=None, pad=8, context=5):
+def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
     """按行 y0 从页图裁一条。找不到页图/页 JSON/行，返回 None + 原因。
 
     **不只裁那一行**：默认向上、向下各带 context 行（默认 5）。
@@ -659,7 +659,11 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5):
 
     line = None
     lines = []
-    for src_dir in ("ocr_layout", "ocr_merged", "ocr_fix", "ocr_text", "ocr"):
+    search_dirs = ("ocr_layout", "ocr_merged", "ocr_fix", "ocr_text", "ocr")
+    if prefer_src and os.path.basename(os.path.normpath(str(prefer_src))):
+        ps = os.path.basename(os.path.normpath(str(prefer_src)))
+        search_dirs = tuple([ps] + [s for s in search_dirs if s != ps])
+    for src_dir in search_dirs:
         d = os.path.join(work, src_dir)
         if not os.path.isdir(d):
             continue

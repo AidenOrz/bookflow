@@ -409,6 +409,27 @@ class TestMergeKeepStatus(unittest.TestCase):
         self.assertEqual(e["verdict"], "A")
         self.assertEqual(e["note"], "人否决")
 
+    def test_human_attribution_by_at_survives_merge(self):
+        """重跑 verify / decisions --merge 保留已有裁决时，by/at/history/L3 不能被抹掉。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L3", "note": "人工确认",
+                              "status": "applied", "by": "人:小王",
+                              "at": "2026-11-28T22:00:00",
+                              "history": [{"verdict": "A", "replacement": None,
+                                           "by": "agent:test", "at": "2026-11-28T21:00:00"}]}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "?",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["by"], "人:小王")
+        self.assertEqual(e["at"], "2026-11-28T22:00:00")
+        self.assertEqual(e["level"], "L3")
+        self.assertEqual(len(e["history"]), 1)
+
     def test_unjudged_entry_takes_new_candidate(self):
         """旧的是 ? 且没跑过 -> 用新候选（不能因为"保留人工"把备料永远冻住）。"""
         old = {"version": 1, "source": {}, "match": {},

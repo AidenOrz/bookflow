@@ -58,6 +58,7 @@
 
 运行：python -X utf8 -m unittest discover -s tests -q
 """
+import contextlib
 import json
 import os
 import shutil
@@ -72,6 +73,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 import decisions as dec          # noqa: E402
+import contextlib
 import jsonio                    # noqa: E402
 import paths                     # noqa: E402
 import review_sheet              # noqa: E402
@@ -768,6 +770,52 @@ class TestMakeReviewCompat(_TmpCase):
         self.assertEqual(p.returncode, 0, p.stderr[-1500:])
         self.assertIn("定位不到行", p.stderr)
         self.assertIn("p-002.png@9000", p.stderr)
+
+    def test_make_review_keeps_same_y0_multi_column_entries(self):
+        """同一页同一行 y0 相同、key 用 #2 区分的两列条目，make_review 不能静默丢第二条。"""
+        base, pdir, odir, _ap = self._fixture()
+        dp = os.path.join(base, "decisions.json")
+        doc = dec.from_disagree([
+            {"page": "p-001.png", "y0": 100.0, "A": "落人一", "B": "落入一", "verdict": "?"},
+            {"page": "p-001.png", "y0": 100.0, "A": "落人二", "B": "落入二", "verdict": "?"},
+        ])
+        dec.write(dp, doc)
+        out = os.path.join(base, "cols.png")
+        p = self._run(["--audit", dp, "--ocr", odir, "--pages", pdir,
+                       "--out", out, "--n", "5"])
+        self.assertEqual(p.returncode, 0, p.stderr[-1500:])
+        self.assertIn("（2 条", p.stdout)
+        self.assertIn("落人一", p.stdout)
+        self.assertIn("落人二", p.stdout)
+
+    def test_review_sheet_crop_prefers_source_a_dir(self):
+        """decisions.source.a=ocr_fix 时，即使 ocr_layout 有同 y0 的行也优先用 ocr_fix 的行框。"""
+        base = tempfile.mkdtemp(prefix=".tmp-rs-src-")
+        self.addCleanup(shutil.rmtree, base, True)
+        root = _mk_run(base, entries=[
+            dec.make_decision("p-001.png", 100.0, A="原文第1行", B="改后第1行", verdict="?")
+        ])
+        doc = dec.read(paths.decisions_path(root))
+        doc["source"]["a"] = "ocr_fix"
+        dec.write(paths.decisions_path(root), doc)
+        # 故意在 ocr_layout 放一个同 y0 但右边界只有 60（宽仅 120）的窄框；
+        # 只有真用了 ocr_fix（x0=20..380）裁出来才不会变成竖长条（原图高 >140）。
+        lo = paths.ocr_dir(root, "ocr_layout", create=True)
+        jsonio.write(os.path.join(lo, "p-001.png.json"), {
+            "name": "p-001.png", "w": 400, "h": 300,
+            "lines": [{"x0": 20, "y0": 100.0, "x1": 60, "y1": 140.0, "t": "窄", "s": 0.9}],
+        })
+        import io as _io
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = review_sheet.main(["--work", root, "--n", "5", "--json"])
+        self.assertEqual(rc, 0)
+        idx = json.loads(buf.getvalue())
+        self.assertEqual(idx["count"], 1)
+        # 400 宽裁图缩放到 1200（×3）且带 context=1（约 y=92..248，高 156 -> ×3 约 468）；
+        # 若错用了 ocr_layout 的窄框（x1=60, 宽 ~120 -> 2x 变 240 -> 再缩放到 1200 变 5x）纵横比会显著不同
+        crop = idx["tiles"][0]["crop"]
+        self.assertLess(crop["y1"] - crop["y0"], 600)
 
 
 if __name__ == "__main__":

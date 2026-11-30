@@ -930,6 +930,14 @@ def _merge_keep_status(old_doc, new_doc):
             e["verdict"] = old_v
             e["replacement"] = old.get("replacement")
             e["note"] = old.get("note") or ""
+            # 保留归属与修改历史：重跑 verify / decisions --merge 不能抹掉「谁判过、改判过几次」
+            for meta_k in ("by", "at"):
+                if old.get(meta_k):
+                    e[meta_k] = old[meta_k]
+            if old.get("history"):
+                e["history"] = list(old["history"])
+            if old.get("level") == "L3":
+                e["level"] = "L3"
         if e.get("verdict") == "C" and not e.get("replacement"):
             # 旧条目 verdict=C 却没有 replacement 是非法状态（validate 会拒绝整份），
             # 不能把它原样带过来——退回机器候选，至少它是一份自洽的条目。
@@ -1910,6 +1918,11 @@ def _agent_stage(a):
     work = _status._resolve_any(a.work, paths.repo_root()) or a.work
     argv = ["--work", work, "--start", str(a.start), "--n", str(a.n),
             "--only", a.only]
+    rfrom = getattr(a, "review_from", "") or ""
+    if rfrom:
+        argv += ["--from", rfrom]
+    if getattr(a, "tiles", False):
+        argv += ["--tiles"]
     if a.as_json:
         argv += ["--json"]
     if a.list_only:
@@ -1922,7 +1935,7 @@ def _agent_stage(a):
 def build_args(**kw):
     """造一个阶段函数认识的 args 命名空间（测试与 WebUI 共用）。
 
-    为什么需要它：阶段函数读 ~BT~a.work / a.dpi / a.text_layer~BT~ 等十几个字段，
+    为什么需要它：阶段函数读 `a.work / a.dpi / a.text_layer` 等十几个字段，
     而 argparse 是唯一的生产者。测试里手写 Namespace 会漏字段（漏一个就是
     AttributeError，且只在特定分支触发）；WebUI 里手写 Namespace 更危险——
     它会**猜**参数语义，猜错的表现是"选源悄悄变了"。
@@ -1940,6 +1953,7 @@ def build_args(**kw):
         # status / review / doctor 三个给 agent 用的阶段
         "as_json": False, "all_runs": False, "check": False,
         "start": 0, "n": 20, "list_only": False, "out_dir": "",
+        "tiles": False, "review_from": "",
         "_explicit_textlayer": False, "stage": "",
     }
     defaults.update(kw)
@@ -1995,9 +2009,9 @@ def main():
     ap.add_argument("--ocr-alt", default="",
                     help="第二版 OCR 结果子目录（相对 --work），disagree 阶段必需，如 ocr_alt。"
                          "它**不参与** OCR_DIRS 选源竞争，只作 --b 侧输入")
-    ap.add_argument("--from", dest="from_", default="disagree",
-                    choices=["disagree", "audit", "queue"],
-                    help="decisions 阶段的候选来源")
+    ap.add_argument("--from", dest="from_", default=None,
+                    choices=["disagree", "audit", "queue", "decisions"],
+                    help="decisions 阶段（disagree/audit/queue）或 review 阶段（decisions/audit/disagree）的候选来源")
     ap.add_argument("--out", default="", help="decisions 阶段的输出路径")
     ap.add_argument("--merge", action="store_true",
                     help="decisions 阶段合并进已有 decisions.json（按 page@y0 去重）")
@@ -2033,7 +2047,20 @@ def main():
                     help="review 阶段：只列批次规划，不出图")
     ap.add_argument("--out-dir", default="",
                     help="review 阶段：切片图与索引的落地目录（默认 report/）")
+    ap.add_argument("--tiles", action="store_true",
+                    help="review 阶段：额外把每条单独导出成单条切片 PNG")
     a = ap.parse_args()
+    if a.stage == "review":
+        if a.from_ == "queue":
+            sys.exit("review 阶段 --from 只支持 decisions / audit / disagree")
+        a.review_from = a.from_ or ""
+        a.from_ = "disagree"
+    else:
+        if a.from_ == "decisions":
+            sys.exit("decisions 阶段 --from 只支持 disagree / audit / queue")
+        a.review_from = ""
+        if a.from_ is None:
+            a.from_ = "disagree"
 
     # 参数校验放在建目录之前：参数错了就一个字节都别写，
     # 否则用户看到的是"多了一个空工作目录 + 一条报错"，还得手工清。
@@ -2107,7 +2134,7 @@ def main():
         # 每个阶段都过 stage_manifest.stage：它只做旁路记录（ok/degraded/failed + 耗时），
         # 失败时照常向上抛。没有这层，"跑到哪了"只能靠猜目录（IO-CONVENTIONS §2 O5）。
         stage_manifest.stage(a.work, "render", lambda: stage_render(a),
-                             count_of=lambda _r: len(_page_jsons(paths.pages_dir(a.work))))
+                             count_of=lambda _r: len(_rendered_pages(paths.pages_dir(a.work))))
         # 文字层：默认 verify（抽出来与 OCR 交叉验证）；off 时这一段一个字节都不碰。
         tl_ok = False
         if a.text_layer != "off":
