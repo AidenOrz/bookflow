@@ -438,18 +438,6 @@ def _item_view(run_root, run_id, e):
             "crop_url": crop, "page_url": page_url}
 
 
-def apply_updates(run_root, updates, base_revision=None, lease_token=None, actor=None,
-                  force_l3=False):
-    """把前端的裁决写进 decisions.json（委托 decisions.submit，与 CLI 同锁同契约）。"""
-    path = paths.decisions_path(run_root)
-    if not os.path.exists(path):
-        return 0, 0, ["找不到裁决表 %s（先跑 decisions 阶段）" % path], None
-    res = dec.submit(path, updates, base_revision=base_revision,
-                     lease_token=lease_token, actor=actor or "",
-                     default_actor="webui", now=_now(), force_l3=force_l3)
-    return res["changed"], res["skipped"], res["errors"], res["conflict"]
-
-
 def plan_view(run_root, limit=20):
     """干跑：这一趟要改什么。复用 apply_decisions.plan，**不重写判定逻辑**。"""
     import apply_decisions as ap

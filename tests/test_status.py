@@ -298,7 +298,7 @@ class TestCollect(_Tmp):
     def test_unlocatable_decisions_counted(self):
         """缺 y0 的条目要单独计数：它既不能切片，也不能回填。
 
-        apply 端对缺 y0 的 B/C 是整份拒绝的（server.apply_updates），
+        apply 端对缺 y0 的 B/C 是整份拒绝的（decisions.submit → apply_decisions），
         所以"可切片条数"与"总条数"不是一回事，必须分开报。
         """
         root = _mk_run(self.d)

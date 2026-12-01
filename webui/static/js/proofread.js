@@ -541,7 +541,7 @@ export function mount(ctx) {
       return;
     }
 
-    // 未定位条目：后端不认没有 y0 的 B/C（apply_updates 会拒绝），
+    // 未定位条目：后端不认没有 y0 的 B/C（decisions.submit 会整份拒绝），
     // 所以这里不给判定按钮，只让人看清它为什么定位失败、该去补什么。
     if (item.unlocated) {
       decideHost.appendChild(el("div", { class: "pr-loc" },
@@ -785,7 +785,7 @@ export function mount(ctx) {
     }
     const item = current();
     if (!item) return;
-    // 未定位条目没有 y0，后端 apply_updates 会整份拒绝（不是跳过这一条），
+    // 未定位条目没有 y0，后端 decisions.submit 会整份拒绝（不是跳过这一条），
     // 所以键盘也不能判它 —— 否则一次按键就能让整次提交失败。
     if (item.unlocated) {
       toast("这一条未定位（缺行坐标 y0），不能直接判定；请先在校对清单里补 y0", "warn", 6000);
@@ -956,7 +956,7 @@ export function mount(ctx) {
         if (!alive()) return;
         lastPreview = res;
         // matched = **真正会写入**的条数；表格只展示前 20 行。两者不一致时必须说出来，
-        // 否则"表里只有 20 行"就会被当成"这次只改 20 条"，而实际可能写进去一百多条。
+        // 否则"表里只有 20 行"会被当成"这次只改 20 条"，而实际可能写进去一百多条。
         const shown = Math.min((res.items || []).length, 20);
         summaryEl.textContent = "预览命中 " + fmt.num(res.matched || 0) + " 条，排除 "
           + fmt.num(res.excluded || 0) + " 条（revision=" + (res.revision ?? baseRevision) + "）"
