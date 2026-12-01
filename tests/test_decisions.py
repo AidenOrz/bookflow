@@ -1092,6 +1092,34 @@ class TestSubmitAndLock(unittest.TestCase):
                             base_revision=r3["revision"], actor="人:小王")
             self.assertTrue(r5["ok"])
 
+    def test_escalated_l3_reported_once_not_every_later_edit(self):
+        """已锁定后继续改判，**不再重复上报** escalated_l3（升级是一次性事件）。
+
+        实测复现（本函数上一版的 bug）：判定条件是 `len(hist) >= 2`，锁定之后
+        history 只会越来越长，于是第 4、5 次改动仍在 `escalated_l3` 里重复出现，
+        调用方会以为"又新锁了一批"。锁是状态，升级才是事件。
+        """
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            rev = dec.revision_of(dec.read(dp))
+            rev_step = rev
+            locked_at = None
+            for i, (who, v) in enumerate([("agent:a", "B"), ("人:小王", "A"),
+                                          ("人:小王", "B"), ("人:小王", "A"),
+                                          ("人:小王", "B")]):
+                r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": v}],
+                               base_revision=rev_step, actor=who)
+                self.assertTrue(r["ok"], r)
+                rev_step = r["revision"]
+                if r["escalated_l3"]:
+                    self.assertIsNone(locked_at, "升级上报只该出现一次")
+                    self.assertEqual(i, 2, "第 %d 次就上报了升级？" % (i + 1))
+                    locked_at = i
+            e = dec.read(dp)["decisions"][0]
+            self.assertEqual(locked_at, 2, "第 3 次提交（改判两次）触发升级")
+            self.assertTrue(e["conflict_locked"])
+            self.assertEqual(len(e["history"]), 4)
+
     def test_default_cli_and_webui_actors_count_as_agent(self):
         """**默认 actor 也算 agent**：`cli` / `webui` 不许绕过 L3 锁。
 

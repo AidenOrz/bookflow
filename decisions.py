@@ -1188,6 +1188,7 @@ def submit(path, updates, base_revision=None, lease_token=None, actor="",
             old_by = (e.get("by") or "").strip()
             old_v = e.get("verdict") or "?"
             old_repl = e.get("replacement")
+            was_locked = bool(e.get("conflict_locked"))
             if old_by or e.get("status") in ("applied", "missing"):
                 hist = list(e.get("history") or [])
                 hist_rec = {"verdict": old_v, "replacement": old_repl}
@@ -1197,8 +1198,12 @@ def submit(path, updates, base_revision=None, lease_token=None, actor="",
                     hist_rec["at"] = e["at"]
                 hist.append(hist_rec)
                 e["history"] = hist
-                # 同一处被改判 2 次（history 达 2 条）-> 自动升级 L3 并锁定给人工
-                if len(hist) >= 2:
+                # 同一处被改判 2 次（history 达 2 条）-> 自动升级 L3 并锁定给人工。
+                # **只在"首次锁定"这一次上报 escalated_l3**：锁定之后的每一次改动
+                # history 都会继续变长，若按 len(hist)>=2 每次都报，第 4、5…… 次改动会
+                # 一遍遍重报"已升级 L3"，而它早就锁着了——调用方（CLI/WebUI 提示、
+                # stop_hints）就会以为又新锁了一批。升级是**一次性事件**，不是状态。
+                if len(hist) >= 2 and not was_locked:
                     e["level"] = "L3"
                     e["conflict_locked"] = True
                     tag = "多次改判（已转 L3 人工确认）"
