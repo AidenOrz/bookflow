@@ -45,12 +45,18 @@ revision 的语义是「**裁决内容**被人改过几次」（见 decisions.wr
 同一口径。混入时区或微秒会让 since 与 expires 不可比，也会让「还有多少秒」这种
 展示值在 JSON 里长得像另一套时间格式。
 
-## 已知局限（写在代码里，不藏着）
+## 并发保护：本进程线程锁 + 跨进程锁文件
 
-acquire/release/extend 是「读—改—写」。本进程内用 `_LOCK` 串行化（WebUI 是
-ThreadingHTTPServer，两个标签页同时点「接管」必须一个赢一个输）。**跨进程**没有
-文件锁：CLI 与 WebUI 同时 acquire 时，最后一次写盘的人赢——本机单用户工具接受这个
-窗口，真正的裁决写入互斥仍由 revision 闸门负责（租约是协作提示，不是鉴权）。
+acquire/release/extend 都是「读—改—写」，所以三条都串行化在**两层**锁上：
+
+* `_LOCK`（`threading.Lock`）：WebUI 是 ThreadingHTTPServer，两个标签页同时点
+  「接管」必须一个赢一个输；
+* `decisions.locked(path)`（`O_CREAT|O_EXCL` 锁文件 + 陈旧锁回收）：CLI 与 WebUI
+  是两个进程，只靠线程锁挡不住「两边同时读到同一份 lease、各自算出赢家、后写者覆盖」。
+
+（早期版本只有 `_LOCK`，跨进程窗口靠「最后一次写盘的人赢」兜着；2026-11-30 已补上
+锁文件，本节记录的就是改完之后的行为。）租约是**协作提示**而不是鉴权：真正的裁决
+写入互斥仍由 `revision` 闸门 + `decisions.submit()` 内的同一把锁负责。
 """
 import argparse
 import datetime
@@ -290,8 +296,8 @@ def acquire(path, owner, role="human", ttl_minutes=TTL_DEFAULT_MIN, keys=None,
 
     **两种冲突必须分开报**：处置动作不同（刷新 vs 等/接管），糊成一句「冲突」等于
     让人去猜。revision 先于租约判断——你的视图整个过期时，先说「刷新」才对，
-    这时候去抢锁也是基于过期视图抢的。这与 server.apply_updates 里的顺序一致，
-    同一套语义不写两遍。
+    这时候去抢锁也是基于过期视图抢的。这与 decisions.submit() 里的顺序一致
+    （revision 闸门在前、租约在后），同一套语义不写两遍。
 
     force=True 时允许抢占活跃租约，并把原持有者记进 `lease.took_over_from`。
     它**不**绕过 base_revision：抢占是针对「agent 卡住了」的人为动作，不是对
