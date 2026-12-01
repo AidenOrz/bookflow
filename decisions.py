@@ -983,6 +983,16 @@ def _thread_lock_for(path):
         return lk
 
 
+class LockTimeout(TimeoutError):
+    """等裁决表锁超时。
+
+    **单独一个类型**而不是裸 `TimeoutError`：调用方（WebUI 路由 / CLI）要能一眼
+    把"另一进程正占着锁、等 10 秒没等到"和"代码里某个 `timeout=` 超时"分开，
+    并把它翻成 409/2（可以等一等再试）而不是 500（后端异常）。
+    继承 `TimeoutError` 是为了不破坏已有的 `except TimeoutError` 写法。
+    """
+
+
 @contextlib.contextmanager
 def locked(path, timeout=10.0, stale_seconds=60.0):
     """对裁决表路径加「线程互斥 + 原子锁文件」跨进程锁。
@@ -993,8 +1003,9 @@ def locked(path, timeout=10.0, stale_seconds=60.0):
     WebUI 同时读—改—写；单靠锁文件在 Windows 上也应该先过同进程线程锁再抢文件，
     避免同进程多句柄竞态。
 
-    超时后不静默放行（那会让两方同时写盘），而是抛 TimeoutError 让调用方报错退出；
-    陈旧锁文件（超过 stale_seconds 未删，通常是进程被强杀留下）会自动清理回收。
+    超时后不静默放行（那会让两方同时写盘），而是抛 `LockTimeout`（`TimeoutError`
+    的子类）让调用方报错退出；陈旧锁文件（超过 stale_seconds 未删，通常是进程被
+    强杀留下）会自动清理回收。
     """
     ap = os.path.abspath(path)
     os.makedirs(os.path.dirname(ap), exist_ok=True)
@@ -1020,7 +1031,8 @@ def locked(path, timeout=10.0, stale_seconds=60.0):
                 except OSError:
                     pass
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("等待裁决表锁超时（%s）：可能另一进程正占用" % lock_path)
+                    raise LockTimeout("等待裁决表锁超时（%s）：可能另一进程正占用；"
+                                      "这不是数据问题，稍后重试即可" % lock_path)
                 time.sleep(0.02)
         try:
             yield
