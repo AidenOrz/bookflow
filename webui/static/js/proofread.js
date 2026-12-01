@@ -955,8 +955,12 @@ export function mount(ctx) {
       }).then((res) => {
         if (!alive()) return;
         lastPreview = res;
+        // matched = **真正会写入**的条数；表格只展示前 20 行。两者不一致时必须说出来，
+        // 否则"表里只有 20 行"就会被当成"这次只改 20 条"，而实际可能写进去一百多条。
+        const shown = Math.min((res.items || []).length, 20);
         summaryEl.textContent = "预览命中 " + fmt.num(res.matched || 0) + " 条，排除 "
-          + fmt.num(res.excluded || 0) + " 条（revision=" + (res.revision ?? baseRevision) + "）。";
+          + fmt.num(res.excluded || 0) + " 条（revision=" + (res.revision ?? baseRevision) + "）"
+          + (res.matched > shown ? "；下表只列前 " + shown + " 条，写入的是全部 " + fmt.num(res.matched) + " 条。" : "。");
         clear(previewBox);
         const items = res.items || [];
         if (!items.length) {
