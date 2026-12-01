@@ -465,3 +465,27 @@ key 是 `page@y0`，实测 p-060「情况 A / 情况 B」、p-262「2 / 3」两�
 - **可选字段零填充契约不变**：`occ`、`need_line_confirm`、`by`、`at`、`history`、`conflict_locked` 与顶层 `lease` 缺失时不补空值/null，以保持既有裁决表与无修改写盘的逐字节幂等。
 - **前端 ES module 静态语法检查**：`proofread.js` 第 474 行曾有跨行未闭合字符串导致整模块解析失败；改动 `webui/static/js/*.js` 后必跑 `node --check`。
 - **切图选源优先级**：`review_sheet.crop_tile()` 必须传 `prefer_src=doc["source"]["a"]` 给 `crop_png()`，否则 `ocr_layout` 里的窄框或不同 y0 划分会盖住产出裁决表的 `ocr_fix`。
+
+## 2026-12-02 复盘：L3 防线的两处自伤
+
+- **"谁是 agent"必须是白名单，方向反了防线就没了**：`_is_agent_actor()` 原来只认
+  `agent:`/`agent/` 前缀，于是 CLI 默认 actor `"cli"`、WebUI 默认 `"webui"`、
+  L2 规则的 `"rule:l2:*"` 全被判成"人"。实测同一份 `conflict_locked` 条目下
+  `agent:claude` 被拦住、`cli` 与 `webui` 却 `ok=True` 写进去。
+  现在反过来：只有 `人:`/`human:` 前缀（或活跃租约 `role="human"`）算人，**其余一律按 agent**，
+  要覆盖必须显式 `--force-l3`。推论：`_actor_kind()` 的统计口径必须同源，否则
+  "提交时按 agent 拦下、统计时又算成人判"，界面上的"人机占比"就是假的。
+- **协同元信息不能挂在 verdict 分支下面**：`_merge_keep_status()` 原来只在
+  "旧 verdict != ?" 时保留 `level=L3`，`conflict_locked` 根本没搬。而
+  `review --parse` 对 `need_line_confirm` 的降级产物正是 `? + L3 + conflict_locked`——
+  跑一次 `verify`/`decisions --merge` 就退回 L1、锁变成 `None`，**退出码还是 0**。
+  约定：`by/at/history/level=L3/conflict_locked` **无条件继承**，与是否刷新 verdict 无关。
+- **升级是事件，不是状态**：`submit()` 里 `if len(hist) >= 2` 在锁定后仍成立，
+  于是第 4、5 次改动继续往 `escalated_l3` 里追加，调用方以为又新锁了一批。
+  要判 `was_locked`，只有首次升级上报一次。
+- **锁超时要翻成"可重试"，不能落 500**：`locked()` 抛的是裸 `TimeoutError`，
+  `_dispatch` 的兜底 `except Exception` 把它变成 500「后端异常」。现在有专门的
+  `decisions.LockTimeout` → 409；CLI 侧 `_lock_timeout()` → 退出码 2。
+- **回填的基准是磁盘，不是内存快照**：`apply_decisions.writeback(doc, ...)` 的 `doc`
+  是回填开始时的快照，回填期间别人提交的裁决会被整份覆盖掉。锁只保证"同时只有一方在写"，
+  **不保证"你手里的快照还新"**；锁内必须重新读盘再叠 status。

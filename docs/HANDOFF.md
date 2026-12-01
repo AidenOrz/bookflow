@@ -1,6 +1,32 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-11-30
+更新时间：2026-12-02
+
+## 2026-12-02：审阅复查后的防线修正（P1×2 + P2×4）
+
+上一轮（2026-11-30）的协同闭环功能面已达成，但审阅时实测发现**两处把 L3 防线自己打开**
+的真缺陷，以及四处文档/异常/死代码问题。本轮只修这些，不加新功能。
+
+1. **P1-1「默认写入者被当成是人」**（`decisions._is_agent_actor`）：原判据是黑名单
+   （只认 `agent:` 前缀），于是 CLI 默认 `"cli"`、WebUI 默认 `"webui"`、规则
+   `"rule:l2:*"` 全部绕过 `conflict_locked`——实测同一份锁定条目下 `agent:claude`
+   被拦、`cli`/`webui` `ok=True`。改为白名单：只有 `人:`/`human:` 前缀或活跃租约
+   `role="human"` 算人，其余一律按 agent。`_actor_kind()` 统计口径同步同源。
+2. **P1-2「合并把锁解封」**（`bookflow._merge_keep_status`）：`conflict_locked` 原来
+   根本没被保留、`level=L3` 挂在 verdict 分支里，于是 `? + L3`（`review --parse`
+   对 `need_line_confirm` 的降级产物）跑一次 `verify` 就退回 L1。改为协同元信息
+   `by/at/history/level=L3/conflict_locked` **无条件继承**，并让已锁条目按"人工领地"处理
+   （机器重跑不许改其结论）。附带修掉 `escalated_l3` 在锁定后每次改动都重复上报。
+3. **P2 清理**：`lease.py` 与 `HANDOFF` 里"跨进程没有文件锁"的过时说明已改写；删掉
+   `webui/server.py` 里零调用方的 `apply_updates()`（其行为已由 `decisions.submit()` 承担）；
+   `decisions.LockTimeout` 让锁超时映射为 **409**（原先落 500「后端异常」），CLI 退出码 2；
+   `apply_rule()` 的 `base_revision` 由"CLI 侧自觉"改为**库内硬约束**；
+   `preview_rule()` 增加 `items_total/items_truncated`，前端明说"表里只列前 20 条、
+   写入的是全部 N 条"。`apply_decisions.writeback()` 补上"以磁盘为准"的理由文档 + 2 条用例。
+
+**验收（全部实跑）**：`python -X utf8 -m unittest discover -s tests -q` → OK（skipped=2）；
+`node --check webui/static/js/{proofread,api,output}.js` 全过。
+本轮新增 7 条用例，每条都对应上面一个具体缺陷，失败时会指出"哪种静默错误又回来了"。
 
 ## 2026-11-30：人机协同闭环完善（跨进程锁、L2/L3 升级、回复解析与前端交互）
 
@@ -13,7 +39,7 @@
    - `make_review.py` 按 `key` 去重保留同行多列 `#n` 条目；`test_pdf_robust.py` 纳入 `run_ocr2.py`/`status.py`/`review_sheet.py`/`lease.py`/`decisions.py`。
 2. **跨进程锁、改判 L3 升级与无头提交**：
    - `decisions.locked(path)`（线程互斥 + `O_CREAT|O_EXCL` 锁文件 + 陈旧锁回收）统一保护 `decisions.submit()`、`lease.acquire/extend/release()`、`apply_decisions.writeback()`；
-   - `decisions.submit()` 写盘时自动追加 `history[]`，两次改判自动升为 `level="L3"` + `conflict_locked=True` 并阻止 `agent:` 覆写（仅人工或 `--force-l3` 可改）；回传 `escalated_l3` / `confirm_rate` / `remaining_pending` / `stop_hints`；
+   - `decisions.submit()` 写盘时自动追加 `history[]`，两次改判自动升为 `level="L3"` + `conflict_locked=True` 并阻止覆写（**默认按 agent 处理**，只有 `人:`/`human:` 归属或持 `role="human"` 租约算人，其余一律要 `--force-l3` 才能改；见 2026-12-02 修正）；回传 `escalated_l3` / `confirm_rate` / `remaining_pending` / `stop_hints`；
    - 新增 `bookflow.py judge` 与 `decisions.py submit` 无头提交入口。
 3. **切片图协同过滤与 P1 回复解析**：
    - `review_sheet.py` 与 `bookflow.py review` 支持 `--pending` / `--group` / `--by`，`tiles[]` 附带 `group/level/need_line_confirm/occ/by/note`；
@@ -116,8 +142,9 @@ audit 老用法**逐字节不变**（有 golden 用例）。
 
 ### 验收（全部实跑）
 
-- `python -X utf8 -m unittest discover -s tests -q` → **Ran 498 tests, OK**
-  （原 400 + status 22 + lease 44 + review_sheet 28 + report_qa 4）。
+- `python -X utf8 -m unittest discover -s tests -q` → **OK（skipped=2）**。
+  条数会随每轮新增用例变化，**不要在这里记死数字**：以命令的实际输出为准，
+  下面这些是当时那一轮的构成（原 400 + status 22 + lease 44 + review_sheet 28 + report_qa 4）。
 - `bookflow.py status --all` 四本逐本可读；`--json` 输出被 `json.loads` 直接吃掉（有子进程用例钉住）。
 - `doctor` 在本机两个解释器上分别验过：anaconda（无 rapidocr/rapid_layout/jieba）如实报缺项且
   **退出码 3**；`E:\ocr-venv`（必需齐全、只缺可选的 tesseract）退出码 0，不误报。
@@ -143,7 +170,7 @@ audit 老用法**逐字节不变**（有 golden 用例）。
 | 1 | `/report` 的 `qa.total` 是 `counts` 求和 = **下界**（段落异常真值要重算 book.md） | 用 `lower_bound` 标出哪些 kind 是下界 | 让接口直接给真值（每次 `/report` 多读一遍 book.md，实测 1~12 ms） or 保持下界 |
 | 2 | `counts` 里没有 `CROSS_PAGE` 键 | 跨页全量（lacan 58 处）只在 `lower_bound` 里标下界 | 加独立字段，或前端别把它并进合计 |
 | 3 | `decisions.write(keep_lease=True)`：无关写盘（回填 / `make_table --import` / decisions 重跑）**保留**磁盘上的锁 | 已实现，有 3 条用例 | 语义上是对的（不该在人家干活时拆门），但这是新增语义，需确认 |
-| 4 | **跨进程没有文件锁**：`lease._LOCK` 只串行化本进程（WebUI 多标签页安全） | CLI 与 WebUI 同时 acquire 时最后一次写盘者赢；真正的写入互斥仍由 `revision` 闸门负责 | 要真加锁得先定 Windows 上的实现（`msvcrt.locking` / 命名互斥体），超出本轮 |
+| 4 | ~~跨进程没有文件锁~~ **已在 2026-11-30 解决**：`decisions.locked()` 用 `O_CREAT|O_EXCL` 锁文件（10 s 超时 + 60 s 陈旧回收）保护 `lease.acquire/extend/release`、`decisions.submit`、`apply_decisions.writeback` | 现有实现是**锁文件**而不是 `msvcrt.locking`/`fcntl`：跨平台一致、便于人肉排查（`*.lock` 文件摆在旁边），代价是进程被强杀后要等 60 s 才回收 | 若日后出现"锁文件残留导致卡 60 s"的实例，再换成平台原生锁；暂不改 |
 
 ### 本轮的口径分歧（已按「谁都别猜」处理）
 

@@ -226,8 +226,9 @@ data: {"job_id":"job-1","status":"done","rc":0}
  "escalated_l3": [], "confirm_rate": 0.8, "remaining_pending": 712, "stop_hints": []}
 ```
 
-- 请求体可选 `force_l3: true`：人工核定后覆盖已因两次改判锁定的 `conflict_locked` 条目；agent 侧未带此标志且尝试覆写 L3 锁定条目时返回 400。
-- 每次对已有归属（或已回填状态）的条目变更判定时自动向条目 `history[]` 追加旧判定；当 `history` 达 2 条时自动升级为 `level: "L3"`、`conflict_locked: true`，并在 `escalated_l3` 返回。
+- 请求体可选 `force_l3: true`：人工核定后覆盖已因两次改判锁定的 `conflict_locked` 条目；未带此标志且尝试覆写 L3 锁定条目时返回 400（整份不写盘）。
+- **谁是"人"是白名单，不是黑名单**：只有 `actor` 以 `人:` / `human:` 开头，或当前活跃租约的 `role == "human"`，才算人；其余（包括缺省的 `webui` / `cli` / `rule:l2`，以及任何认不出的署名）**一律按 agent 处理**。方向不能反过来——默认当人等于给所有匿名写入者发人的权限，而 `conflict_locked` 存在的前提正是"除人以外谁都不能再改"。
+- 每次对已有归属（或已回填状态）的条目变更判定时自动向条目 `history[]` 追加旧判定；当 `history` 达 2 条时自动升级为 `level: "L3"`、`conflict_locked: true`。`escalated_l3` **只在首次升级那一次**返回（升级是事件，不是状态：锁定之后每次改动 history 都会继续变长，按长度重复上报会让调用方以为又新锁了一批）。
 
 - `lease_token` **可选**：有活跃租约时必须带上 `/lease` 拿到的那个 token，否则 409。
   没有活跃租约时带不带都一样——不带 token 且没人持锁的行为与加租约之前**一字不差**，
@@ -345,6 +346,8 @@ data: {"job_id":"job-1","status":"done","rc":0}
 ### POST /api/runs/{id}/rule/apply
 批量将预览后的 L2 规则写入 `decisions.json`（不直接改 `book.md` 或页级 JSON）。请求体需带 `base_revision` 与 `confirm: true`（可选 `lease_token` / `actor`），并发/锁语义与 `POST /decisions` 一致。
 
+`base_revision` 是**硬约束**（`decisions.apply_rule()` 内部也拒绝 `None`）：一批规则动辄几十上百条，拿过期视图应用会把期间别人的裁决整片覆盖。`preview` 的 `items` 只回前 50 条便于弹窗展示，**`matched` 才是真正会写入的条数**——两者不一致时以 `matched` 为准。
+
 ### GET /api/runs/{id}/crop?page=p-021.png&y0=1436.3&height=70
 按行 y 坐标从 `pages/p-021.png` 裁一条高分辨率切片（上下各留 8px 视觉留白）。
 返回 `image/png`。`height` 缺省按行高，可给上限。
@@ -454,6 +457,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 | 参数非法 / 契约不符 | 400 |
 | run 不存在 | 404 |
 | 有 job 正在跑，重复启动 | 409 |
+| 等裁决表锁超时（另一进程正占着，10 s 未拿到） | 409 + 说清「稍后重试即可」 |
 | 裁决表被别的持有者锁着（租约冲突 / 提交或回填时 token 不匹配） | 409 + `detail: "持有者：X"` |
 | `revision` 不一致（你的视图过期了） | 409 + `detail: "revision 2 -> 5"` |
 | 租约参数非法（owner 空、role 不在 human/agent、ttl <= 0） | 400 |

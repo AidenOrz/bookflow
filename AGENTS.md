@@ -178,6 +178,10 @@ L0 确定性规则（脚本自动）→ L1 看图裁决（多模态模型，一�
 停止条件（`PROMPTS.md` 定死的三条，现已由 `decisions.submit()` 自动回传与拦阻）：本轮候选 < 5 停（`stop_hints`）；
 确认率 < 30% 停（`confirm_rate`）；同一处被改两次自动记录 `history` 升级为 `level="L3"` 并设 `conflict_locked=true` 拦截 agent 再次覆盖（仅人工或 `--force-l3` 可改）。
 
+**"谁是人"是白名单**：只有 `actor` 以 `人:`/`human:` 开头、或当前活跃租约 `role="human"` 才算人；
+其余一律按 agent 处理——包括你不传 `--actor` 时得到的默认值 `cli` / `webui` / `rule:l2`。
+所以 `conflict_locked` 条目上想改字，要么改用人的身份，要么显式 `--force-l3`（那是一次需要你负责的确认）。
+
 ---
 
 ## 6. 一份典型的 agent 工作循环
