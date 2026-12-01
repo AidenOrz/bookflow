@@ -1570,6 +1570,11 @@ def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
         "excluded_sample": excluded_sample,
         "skipped_reasons": skipped_reasons,
         "items": matches[:max_preview],
+        # items 只是**展示用**的前 N 条，updates 才是真正会写进裁决表的全集。
+        # 两者数量不一致时必须自报，否则界面上的表格（只有 20 行）会被当成
+        # "这次只改这么多"，而实际写进去的是 matched 条——少报比多报更危险。
+        "items_total": len(matches),
+        "items_truncated": len(matches) > len(matches[:max_preview]),
         "updates": updates,
     }
 
@@ -1577,7 +1582,17 @@ def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
 def apply_rule(path, pattern, replacement, base_revision, exclude="", group="",
                only="eyes", include_judged=False, lease_token=None,
                actor="rule:l2", now=None):
-    """把 L2 规则匹配结果按 submit() 事务写入裁决表（受 revision/lease/L3 锁保护）。"""
+    """把 L2 规则匹配结果按 submit() 事务写入裁决表（受 revision/lease/L3 锁保护）。
+
+    `base_revision` 是**必填**的并发闸门：批量规则一改就是几十上百条，拿一份过期
+    视图去应用等于把期间别人的裁决整片覆盖掉。CLI 与 WebUI 两个入口本来都强制要求它，
+    但过去缺省会静默变成"不设防"——直接调库的第三个调用方（脚本、别的 agent）
+    只要漏传就绕过闸门，而且退出码仍是 0。这里把它就地补成硬约束。
+    """
+    if base_revision is None:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["apply_rule 缺少 base_revision（批量规则必须有并发基线）"],
+                "conflict": None, "revision": None, "matched": 0, "excluded": 0}
     if not os.path.exists(path):
         return {"ok": False, "changed": 0, "skipped": 0,
                 "errors": ["找不到裁决表 %s（先跑 decisions 阶段）" % path],

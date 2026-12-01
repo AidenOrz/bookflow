@@ -977,6 +977,60 @@ class TestCliCompat(unittest.TestCase):
             self.assertEqual(before, read_bytes(p))
 
 
+class TestWritebackPrefersDisk(unittest.TestCase):
+    """回填写 status 时必须**以磁盘为准**，不能拿内存快照整份覆盖。
+
+    实测复现（修之前的形态）：`apply_decisions.writeback(doc, ...)` 里的 `doc` 是
+    回填**开始时**读的那份；回填本身要改页 JSON、备份、落盘，期间 agent 可能已经
+    提交了新裁决。用内存快照写回 = 把这段时间别人的改动静默抹掉，而裁决表是全项目
+    唯一不可重建的产物。锁文件只保证"同一时刻只有一方在写"，不保证"你手里的快照还新"。
+    """
+
+    def _mk(self, d, n=3):
+        import paths
+        root = os.path.join(d, "run-wb")
+        paths.ensure_tiered(root)
+        dp = paths.decisions_path(root)
+        ents = [dec.make_decision("p-%03d.png" % i, 100.0 * i,
+                                  A="原文%d" % i, B="改后%d" % i, verdict="?")
+                for i in range(1, n + 1)]
+        dec.write(dp, dec.merge(ents))
+        return root, dp
+
+    def test_concurrent_submit_survives_writeback(self):
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk(d)
+            stale = dec.read(dp)                 # 回填开始时读的快照
+            rev = dec.revision_of(stale)
+            # 回填进行中，另一边提交了一条裁决
+            r = dec.submit(dp, [{"key": "p-002.png@200", "verdict": "B"}],
+                           base_revision=rev, actor="agent:concurrent")
+            self.assertTrue(r["ok"], r)
+            # 现在回填收尾，手里还是那份 stale 快照
+            items = [{"kind": "apply", "entry": {"key": "p-001.png@100"}}]
+            ap.writeback(stale, items, dp)
+
+            doc = dec.read(dp)
+            by = {e["key"]: e for e in doc["decisions"]}
+            self.assertEqual(by["p-001.png@100"]["status"], "applied",
+                             "本次回填的 status 要落下去")
+            self.assertEqual(by["p-002.png@200"]["verdict"], "B",
+                             "回填期间别人提交的裁决**不许**被内存快照抹掉")
+            self.assertEqual(by["p-002.png@200"]["by"], "agent:concurrent")
+
+    def test_missing_disk_falls_back_to_doc(self):
+        """裁决表读不出来时才退回调用方的 doc（总比什么都不写强）。"""
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk(d, n=1)
+            doc = dec.read(dp)
+            with open(dp, "w", encoding="utf-8") as f:
+                f.write("{ 坏掉的 JSON")
+            ap.writeback(doc, [{"kind": "apply",
+                                "entry": {"key": "p-001.png@100"}}], dp)
+            got = dec.read(dp)
+            self.assertEqual(got["decisions"][0]["status"], "applied")
+
+
 class TestSubmitAndLock(unittest.TestCase):
     """无头裁决提交、跨进程锁、改判历史与 L3 自动升级（PROMPTS.md 停止条件）。"""
 
@@ -1119,6 +1173,21 @@ class TestSubmitAndLock(unittest.TestCase):
             self.assertEqual(locked_at, 2, "第 3 次提交（改判两次）触发升级")
             self.assertTrue(e["conflict_locked"])
             self.assertEqual(len(e["history"]), 4)
+
+    def test_apply_rule_requires_base_revision(self):
+        """直接调库也必须有并发基线：缺省值不能静默变成"不设防"。
+
+        CLI 与 WebUI 两个入口本来就强制 `--base-revision` / `base_revision`，
+        所以过去缺省 `None` 只在"第三个调用方"（脚本、别的 agent 直接 import）
+        身上才暴露——而那条路径没有参数校验，漏传就绕过闸门、退出码还是 0。
+        """
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=2)
+            before = dec.revision_of(dec.read(dp))
+            r = dec.apply_rule(dp, "原文", "改后", None)
+            self.assertFalse(r["ok"])
+            self.assertTrue(any("base_revision" in er for er in r["errors"]))
+            self.assertEqual(dec.revision_of(dec.read(dp)), before, "缺基线时一个字节都不许写")
 
     def test_default_cli_and_webui_actors_count_as_agent(self):
         """**默认 actor 也算 agent**：`cli` / `webui` 不许绕过 L3 锁。
