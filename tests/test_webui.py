@@ -620,6 +620,37 @@ class TestCollabViewUnit(unittest.TestCase):
             self.assertEqual(len(it["history"]), 2)
 
 
+class TestLockTimeoutIs409(ServerCase):
+    """等裁决表锁超时 -> 409「稍后重试」，**不是** 500「后端异常」。
+
+    实测复现（修之前的形态）：`decisions.locked()` 抛的是裸 `TimeoutError`，
+    路由不捕获，落到 `_dispatch` 兜底 `except Exception` → 500「后端异常：…」，
+    前端当场把一个"另一进程正在写、等 10 秒没等到"的正常并发情况显示成后端崩了，
+    人去看日志、agent 去怀疑 bug。锁超时是**可重试的并发状态**，语义上等同租约冲突。
+    """
+
+    def test_lock_timeout_maps_to_409(self):
+        _mk_run(self.tmp, "book-lock", lines=1)
+        dp = paths.decisions_path(os.path.join(self.tmp, "book-lock"))
+        real = dec.locked
+
+        def fake_locked(path, timeout=10.0, stale_seconds=60.0):
+            # 让所有走 locked() 的路径都立刻超时（不真去抢锁，测的是**映射**）
+            raise dec.LockTimeout("等待裁决表锁超时（%s）：可能另一进程正占用；"
+                                  "这不是数据问题，稍后重试即可" % path)
+
+        rev = dec.revision_of(dec.read(dp))
+        with mock.patch.object(dec, "locked", fake_locked):
+            st, d = self.jreq("POST", "/api/runs/book-lock/decisions", {
+                "base_revision": rev,
+                "updates": [{"key": "p-001.png@100", "verdict": "B"}],
+            })
+        self.assertEqual(st, 409, d)
+        self.assertIn("锁超时", d["error"])
+        self.assertNotIn("后端异常", d["error"])
+        self.assertIs(dec.locked, real)
+
+
 class TestCollabAndRuleApi(ServerCase):
     """HTTP 闭环：/collab、/rule/preview、/rule/apply 与租约/revision/confirm 闸门。"""
 

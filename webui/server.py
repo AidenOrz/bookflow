@@ -1224,6 +1224,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._static(path)
         except ValueError as e:
             return _err(self, str(e), 400)
+        except dec.LockTimeout as e:
+            # 等裁决表锁超时 = 另一进程正占着，**不是**后端坏了：给 409 让前端
+            # 说出"稍后重试"，而不是 500「后端异常」让人去翻日志查有没有 bug。
+            # 必须放在下面的兜底 Exception 之前，否则会被吞成 500。
+            return _err(self, str(e), 409)
         except BrokenPipeError:
             return
         except Exception as e:                    # 兜底：不能让一个异常把服务打挂
