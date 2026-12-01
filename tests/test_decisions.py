@@ -1092,6 +1092,44 @@ class TestSubmitAndLock(unittest.TestCase):
                             base_revision=r3["revision"], actor="人:小王")
             self.assertTrue(r5["ok"])
 
+    def test_default_cli_and_webui_actors_count_as_agent(self):
+        """**默认 actor 也算 agent**：`cli` / `webui` 不许绕过 L3 锁。
+
+        实测复现（本函数上一版的 bug）：`_is_agent_actor` 只认 `agent:` 前缀，
+        于是同一份 conflict_locked 条目下 `agent:claude` 被拦住、而 CLI 默认的
+        `cli` 与 WebUI 默认的 `webui` 却 `ok=True` 写进去了——不看名字就写的人
+        恰好是不知道这层保护的人，防守线于是被默认值抵消。
+        """
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            doc = dec.read(dp)
+            doc["decisions"][0]["conflict_locked"] = True
+            doc["decisions"][0]["level"] = "L3"
+            dec.write(dp, doc)
+            rev = dec.revision_of(dec.read(dp))
+            for who, kw in (("agent:claude", {}),
+                            ("cli", {"default_actor": "cli"}),
+                            ("webui", {"default_actor": "webui"}),
+                            ("rule:l2", {"default_actor": "rule:l2"}),
+                            ("", {"default_actor": ""})):
+                r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                               base_revision=rev, actor=who, **kw)
+                self.assertFalse(r["ok"], "%r 不该能覆盖已锁条目" % (who or "<空>",))
+                self.assertTrue(any("锁定为 L3" in er for er in r["errors"]),
+                                "%r 的报错要说清是被 L3 锁挡住：%r"
+                                % (who or "<空>", r["errors"]))
+                self.assertEqual(dec.revision_of(dec.read(dp)), rev,
+                                 "被拦下的提交一个字节都不许写")
+
+            # 人（前缀白名单）与 --force-l3 仍可改
+            r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                           base_revision=rev, actor="人:小王")
+            self.assertTrue(r["ok"])
+            rev = r["revision"]
+            r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "B"}],
+                           base_revision=rev, actor="cli", force_l3=True)
+            self.assertTrue(r["ok"], "--force-l3 是显式确认，允许 agent 覆盖")
+
     def test_stop_hints_report_low_confirm_rate_and_low_remaining(self):
         with tempfile.TemporaryDirectory() as d:
             _root, dp = self._mk_doc(d, n=6)

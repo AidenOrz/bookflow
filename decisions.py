@@ -1040,13 +1040,31 @@ def locked(path, timeout=10.0, stale_seconds=60.0):
 # 裁决提交（WebUI POST /decisions 与 CLI judge 共用同一套校验、历史升级与停机检测）
 # ---------------------------------------------------------------------------
 
+_HUMAN_PREFIXES = ("人:", "human:", "human/")
+
+
 def _is_agent_actor(who, lease_state):
+    """这次写入的归属方，**是否算 agent**（agent 不许覆盖 conflict_locked 条目）。
+
+    默认认成 **agent**：认不出是"人"的，一律按 agent 处理——要覆盖必须由人显式
+    `force_l3=True`（CLI `--force-l3`）。方向反过来（默认当人）等于给所有匿名
+    写入者发人的权限，而 conflict_locked 存在的前提恰恰是"除了人，谁都不能再改"。
+
+    实测踩过的坑：上一版只认 `agent:` / `agent/` 前缀，于是 CLI 默认 actor
+    `"cli"`、WebUI 默认 `"webui"`、L2 规则的 `"rule:l2:<actor>"` 全被判成"人"，
+    同一份 conflict_locked 条目下 `agent:claude` 被拦住、`cli` 与 `webui`
+    却 `ok=True` 写进去了——防线存在的意义被默认值抵消。
+
+    白名单只有三种人：`人:` / `human:` 前缀，或持有 `role="human"` 的活跃租约。
+    """
     w = str(who or "").strip().lower()
-    if w.startswith("agent:") or w.startswith("agent/"):
-        return True
-    if lease_state and lease_state.get("active") and lease_state.get("role") == "agent":
-        return not (w.startswith("人:") or w.startswith("human:"))
-    return False
+    if not w:
+        return True                      # 没署名 = 不知道是谁 = 按 agent 处理
+    if w.startswith(_HUMAN_PREFIXES):
+        return False
+    if lease_state and lease_state.get("active") and lease_state.get("role") == "human":
+        return False
+    return True
 
 
 def submit(path, updates, base_revision=None, lease_token=None, actor="",
@@ -1350,7 +1368,12 @@ def _actor_kind(entry):
         return "agent"
     if low.startswith("rule:") or low.startswith("rule/"):
         return "rule"
-    return "human"
+    # 只有明确署名的人才算 human，其余（`cli` / `webui` 这类默认值）算 agent：
+    # 与 `_is_agent_actor` 同一口径，否则会出现「提交时按 agent 拦下来、统计时
+    # 又算成人判」的两套说法，而界面上的"人机占比"正是拿它算的。
+    if low.startswith(_HUMAN_PREFIXES):
+        return "human"
+    return "agent"
 
 
 def collab_stats(doc, freq_threshold=5):
