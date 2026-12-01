@@ -896,6 +896,11 @@ def _merge_keep_status(old_doc, new_doc):
 
     合并规则（每条都对应一次实测或一次明确的语义决定）：
 
+    0. **协同元信息（by / at / history / level=L3 / conflict_locked）无条件继承**，
+       与下面"保留 or 刷新 verdict"的分支**无关**。它们描述的是"谁判过、改判过几次、
+       是否已锁给人工"，机器这一轮给出什么候选都不影响这些事实。上一版把它们塞在
+       "旧 verdict != ?" 分支里，于是 `? + L3 + conflict_locked`（review --parse 对
+       need_line_confirm 的降级产物）跑一次 verify 就退回 L1、锁被静默解封。
     1. **同 key 时，旧条目的 verdict / replacement / note 优先保留。**
        dec.merge 是「后者覆盖前者」，直接拿它合并会把人工填的 verdict=C +
        replacement 整条换成机器这次的新候选——那份文件是**唯一**保存人工裁决的地方，
@@ -922,22 +927,32 @@ def _merge_keep_status(old_doc, new_doc):
         if not old:
             continue                          # 新增候选：没有旧判断可保留
         old_v = old.get("verdict") or "?"
+        # 规则 0（先于下面所有规则）：**协同元信息无条件继承**。
+        # by/at/history/level=L3/conflict_locked 记的是「谁判过、改判过几次、是否已锁给人工」，
+        # 它们跟机器这一轮给出什么候选**无关**：旧条目上有，就必须原样带过来。
+        # 实测踩过的坑（本函数上一版的 bug）：旧条目是 `? + L3 + conflict_locked`
+        # ——正是 review --parse 对 need_line_confirm 自动降级出来的形态——时，只按
+        # verdict 分支保留，会让 L3 整条退回 L1、conflict_locked 直接变成 None：
+        # 于是「同一处改判两次就锁死给人工」这道防线，在跑一次 verify 之后自己解封。
+        for meta_k in ("by", "at"):
+            if old.get(meta_k):
+                e[meta_k] = old[meta_k]
+        if old.get("history"):
+            e["history"] = list(old["history"])
+        if old.get("level") == "L3" or old.get("conflict_locked"):
+            e["level"] = "L3"
+        if old.get("conflict_locked"):
+            e["conflict_locked"] = True
         # 规则 1+3：旧条目**判过**（verdict != "?"）就整条保留人的判断——包括
         # 新候选这次退化成 "?" 的情况（机器判不出，不等于人判错了）。
         # 旧 status 是 applied/missing 也算"处理过"，同样不拿机器候选盖掉。
+        # 已 conflict_locked 的条目同理按「人工领地」处理：机器重跑只是备料，
+        # 没资格改一条已经锁给人工的判断（否则锁还在、结论却被换掉了）。
         # 规则 4：旧的是 "?" 且没跑过（pending），说明上一轮只是备料，用新候选刷新。
-        if old_v != "?" or old.get("status") in _HUMAN_STATUSES:
+        if old_v != "?" or old.get("status") in _HUMAN_STATUSES or old.get("conflict_locked"):
             e["verdict"] = old_v
             e["replacement"] = old.get("replacement")
             e["note"] = old.get("note") or ""
-            # 保留归属与修改历史：重跑 verify / decisions --merge 不能抹掉「谁判过、改判过几次」
-            for meta_k in ("by", "at"):
-                if old.get(meta_k):
-                    e[meta_k] = old[meta_k]
-            if old.get("history"):
-                e["history"] = list(old["history"])
-            if old.get("level") == "L3":
-                e["level"] = "L3"
         if e.get("verdict") == "C" and not e.get("replacement"):
             # 旧条目 verdict=C 却没有 replacement 是非法状态（validate 会拒绝整份），
             # 不能把它原样带过来——退回机器候选，至少它是一份自洽的条目。
