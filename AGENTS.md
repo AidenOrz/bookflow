@@ -48,7 +48,7 @@ python bookflow.py status --work <...> --check        # 附带环境自检
 python bookflow.py status --work <...> --compare <before.json> --json  # 对比回填/重编前后指标
 ```
 
-**退出码**：`0` 无阻塞项 ｜ `2` 找不到 run ｜ `3` 有阻塞项（某阶段 failed，或下一步做不了）｜ `1` 参数错。
+**退出码**：`0` 无阻塞项 ｜ `2` 找不到 run ｜ `3` 有阻塞项（**必经阶段** failed，或下一步做不了）｜ `1` 参数错。
 
 **JSON 顶层字段**（`schema = "bookflow.status"`）：
 
@@ -62,13 +62,27 @@ python bookflow.py status --work <...> --compare <before.json> --json  # 对比�
 | `artifacts` | `report[]`（文件名/字节/路径）、`epub`、`sheets[]`（已有的切片图批次） |
 | `next` | **唯一**的下一步：`{stage,status,can_run,why_not,say}` |
 | `blocked` | 布尔。为真时退出码是 3 |
-| `problems` | `[{level,kind,say}]`，`level ∈ error\|warn\|info`。`kind` 是稳定枚举：`ocr_coverage / ocr_source / stale_source / qa_truncated / note_broken / note_anchor / dash / stage_failed / blocked / no_source_pdf` |
+| `problems` | `[{level,kind,say}]`，`level ∈ error\|warn\|info`。`kind` 是稳定枚举：`ocr_coverage / ocr_source / stale_source / qa_truncated / note_broken / note_anchor / dash / stage_failed / blocked / optional_stage_failed / verify_not_applicable / no_source_pdf`。只有 `error` 才让 `blocked=true` |
 | `compare` | 仅 `--compare <before.json>` 时出现，含 `metrics{pending,applied,missing,cjk_chars,para_total,note_broken}` 前后差值 |
 | `doctor` | 仅 `--check` 时出现，见 2.2 |
 
-`next.stage` 的**必经集合**只有 `render/ocr/md/audit/epub`。
+`next.stage` 的**必经集合**只有 `render/ocr/md/audit/epub`（`ESSENTIAL`）。
 `textlayer/layout/verify` 不算——实测四本里三本的文字层不可用、黑格尔的 layout 一条页 JSON 都没有，
 但四本都出了 EPUB。把它们算成必经，这个命令就会永远说「下一步：跑 textlayer」，第二天就没人信了。
+
+这条不止影响「缺了要不要催」，也影响 **failed 算不算走不动**：只有必经阶段的 failed 才进
+`next`、才置 `blocked`、才给退出码 3。可选阶段（`textlayer/layout/verify`）失败只报
+`level=warn / kind=optional_stage_failed`，正文照出。
+实测教训：`runs/lacan` 的 EPUB 3.1 MB 早已产出、716 条待裁决等着人，却因为缺 `jieba`
+让 `verify` 记了一条 failed，命令报「先修 verify」并退出 3——**防线被自己的状态汇总判成故障**。
+`stage_verify_guarded` 的 docstring 与 `ESSENTIAL` 的注释都写着「失败也不能挡住出书」，
+状态汇总必须遵守同一条。
+
+纯扫描书（主力场景）的 `verify` 是**结构性跑不了**：A 侧要靠 PDF 文字层，而扫描件没有。
+这时 `problems` 里会出现 `kind=verify_not_applicable`（`level=info`），明说「不是故障」，
+并指出候选其实来自另外两条路——`disagree`（双引擎互证）与 `audit`（形近字清单）。
+判据是 `work/ocr_text/_textlayer.meta` 的 `usable=false`（跑过并判定不可用），
+与「还没跑」不是一回事。
 
 ### 2.2 `bookflow.py doctor` — 环境自检
 

@@ -51,8 +51,8 @@ $py = "python"
 | audit | `bookflow.py audit` | 词表+形近字置换找替换型错字，**按 PDF 页码排序**出清单与对照图（不自动改） |
 | epub | `bookflow.py epub` | EPUB3 + 三级目录 + **弹窗脚注** + 自校验 + 封面（`epub3.py`） |
 | prune | `bookflow.py prune` | 删除可重生成的中间产物 |
-| verify | `bookflow.py verify` | 文字层与 OCR 交叉验证（`disagree.py` 的 A=文字层 / B=OCR），分歧进 `decisions.json` |
-| disagree | `disagree.py --a <主 OCR> --b <第二 OCR>` | 双引擎交叉比对，产出候选清单并**自带分桶**（han 进人工队列 / symbol、align 只作诊断）。**不在 `all` 里**：需要第二版 OCR |
+| verify | `bookflow.py verify` | 文字层与 OCR 交叉验证（`disagree.py` 的 A=文字层 / B=OCR），分歧进 `decisions.json`。产物是 `report/verify.json`（**不再与 disagree 共用文件名**）。**纯扫描书没有文字层，这一步结构上跑不了**——那类书的候选来自 `disagree`（双引擎）与 `audit`（形近字） |
+| disagree | `disagree.py --a <主 OCR> --b <第二 OCR>` | 双引擎交叉比对，产出候选清单并**自带分桶**（han 进人工队列 / symbol、align 只作诊断）。**不在 `all` 里**：需要第二版 OCR。与 `verify` 调的是同一个脚本，区别只在「A 侧是谁」——这是纯扫描书**唯一**能产出候选的比对通道 |
 | decisions | `bookflow.py decisions --from disagree` | 把各路候选（disagree/audit/旧队列）归一成 `review/decisions.json` |
 | table | `bookflow.py table` / `--import` | 校对清单 ↔ **人填的 Markdown 表格**：只填「判定」「替换整行」两列，按词对分组、组头一次定一组 |
 | **ui** | `bookflow.py ui` | **本地 Web 工作台**：任务列表、新建任务（三方案 + 参数确认）、处理进度（SSE）、键盘驱动校对（含租约锁定/接管、归属历史、L2 规则弹窗）、成品检视。不需要 `--work`，任务从界面里选 |
@@ -93,12 +93,19 @@ PDF 里**自带的文字层**比 OCR 更快更准，但质量参差不齐，所�
 
 | 值 | 行为 | 用在什么时候 |
 |---|---|---|
-| `verify`（默认） | 抽文字层 + 跑 OCR，`disagree.py` 比对（A=文字层、B=OCR），分歧进 `decisions.json`；**正文用文字层** | 绝大多数书 |
+| `verify`（默认） | 抽文字层 + 跑 OCR，`disagree.py` 比对（A=文字层、B=OCR），分歧先落 `report/verify.json` 再归一进 `decisions.json`；**正文用文字层** | 有可用文字层的书 |
 | `only` | 只抽文字层，完全不跑 OCR | 确认有完好文字层的书（快 40 倍）；文字层覆盖不足 95% 会拒绝并给出改跑 `verify` 的提示 |
 | `off` | 不碰文字层，行为与本功能上线前**逐字节一致** | 纯扫描书、复现旧结果 |
 
 实测（927 页有文字层的书）：`pdftotext` **7.9 秒 / 623,310 汉字 / 672.4 汉字每页**，
 OCR 同规模约 17.6 秒/页 × 927 ≈ 4.5 小时。抽样 13 页逐字对比，文字层与 OCR 相似度 **98.85%**。
+
+**纯扫描书（本项目主力场景）没有文字层，`verify` 这一路是零产出**：它的 A 侧就是文字层。
+实测四本里 `sengguan` 的文字层 10.0 汉字/页（`usable=false`）、`guixun`/`hegel` 连 `ocr_text/`
+目录都没有，只有 `lacan`（488.9 汉字/页）真有料。这类书的校对候选来自 **`disagree`**
+（两版独立 OCR 互证，需要 `run_ocr2.py` 的第二引擎）与 **`audit`**（形近字）。
+`status` 会在 `usable=false` 时直接说明这一点（`problems.kind = verify_not_applicable`），
+不要把这句读成「还没跑、重跑一次就好」。
 
 选源优先级 `OCR_DIRS = ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr`：
 `ocr_layout` 多了 region 标签（脚注抽取要它）；`ocr_merged` 是**人工裁决过**的，

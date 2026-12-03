@@ -1,6 +1,44 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-02
+更新时间：2026-12-03
+
+## 2026-12-03：核对阶段的定位与 status 的通俗化
+
+起因是一个判断：「既然已经有校对阶段，核对还必要吗？对纯扫描书完全没用。」
+实测后这个判断成立，而且它比「没用」更糟——**它正在反向挡路**。
+
+### 结论（四本书实测）
+
+| 书 | 文字层 | 核对能否出料 |
+|---|---|---|
+| sengguan | 10.0 汉字/页，`usable=false`，`ocr_text/` 只有一个 meta | 结构上不可能 |
+| guixun / hegel | 没有 `work/ocr_text` 目录，从未跑过 | 不可能 |
+| lacan | 488.9 汉字/页，301/310 页有字 | 唯一有 A 侧的一本；仍因缺 jieba 失败 |
+
+`active_dirs()` 在 verify 模式发现文字层不可用就排除 `ocr_text`，`all` 流程里
+`tl_ok=False` → `note(verify, "skipped")`。所以扫描书的核对是**代码路径决定**的零产出。
+纯扫描书的候选来自另外两条路：`disagree`（双引擎互证，lacan 1515 条即此）与
+`audit`（形近字，四本分别 20 / 2 / 27 / 93 条）。两者都调同一台引擎，区别只在 A 侧是谁。
+
+### 改了什么（P0→P3 全做了）
+
+1. **P0 可选阶段的 failed 不再挡路**（`status._next_action`）：原实现遍历全部 stages 找
+   failed，于是 lacan 的 EPUB 3.1 MB 已产出、716 条待裁决等着人，命令却报「先修 verify」、
+   退出码 3。现只扫 `ESSENTIAL`，可选阶段失败改报 `optional_stage_failed`/warn。
+   **这是契约改动**：退出码表已同步 `AGENTS.md §2.1`。
+2. **P1 产物与 provenance 分开**：`stage_verify` 改写 `report/verify.json`（disagree 保持
+   `disagree.json`），`runs._infer_stages` 按各自文件判。hegel 那种假 `ok` 消失。
+   读候选的三处（decisions / review_sheet / split_disagree）按 dual→disagree→verify 回退。
+3. **P2 扫描书给一句人话**：`usable=false` 时出 `verify_not_applicable`（info），
+   明说「不是故障」并指出 disagree / audit 两条路。
+4. **P3 status 通俗化**：阶段名、状态、level、下一步全部换成中文人话；
+   九个阶段表加 ※ 标出「只是多一道保险」；「当前在做」只在**能跑**的阶段上显示
+   （sengguan 原来会显示「当前在做：核对」，而它跑不了）；多行 detail 压成一行并对齐。
+
+**验收（全部实跑）**：`python -X utf8 -m unittest discover -s tests -q` → 533 条 OK（skipped=2）；
+四本书 `status --work runs/<id>` 退出码全部 0（改前 lacan 是 3）；
+`runs/hegel` 的 verify 从 `ok(inferred)` 变成 `missing`；`stage_decisions` 与
+`review_sheet._candidate_path` 的回退各有一条用例。
 
 ## 2026-12-02：审阅复查后的防线修正（P1×2 + P2×4）
 

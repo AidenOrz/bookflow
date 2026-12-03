@@ -489,3 +489,21 @@ key 是 `page@y0`，实测 p-060「情况 A / 情况 B」、p-262「2 / 3」两�
 - **回填的基准是磁盘，不是内存快照**：`apply_decisions.writeback(doc, ...)` 的 `doc`
   是回填开始时的快照，回填期间别人提交的裁决会被整份覆盖掉。锁只保证"同时只有一方在写"，
   **不保证"你手里的快照还新"**；锁内必须重新读盘再叠 status。
+- **可选阶段的 failed 不许把书判成"走不动"**：`_next_action()` 原来遍历全部 stages 找 failed，
+  而 `ESSENTIAL` 只含 `render/ocr/md/audit/epub`。实测 `runs/lacan`：EPUB 3.1 MB 早已产出、
+  716 条待裁决等着人，只因为缺 `jieba` 让 `verify` 记了一条 failed，`status --json` 就退出码 3、
+  `next` 指向 `verify`、`problems` 里一条 error「先修 verify」。`stage_verify_guarded` 的 docstring
+  和 `ESSENTIAL` 的注释都写着「失败也不能挡住出书」——**状态汇总没遵守自己写的契约**。
+  修法：failed 分支只扫 `ESSENTIAL`；可选阶段的失败改成 `kind=optional_stage_failed / level=warn`，
+  「不挡路」与「不隐瞒」要同时成立，缺一半都会误导人。
+- **两个阶段共用一个产物文件名，事后就分不清谁跑过**：`stage_verify` 与 `stage_disagree` 都调
+  `disagree.py`，默认输出都是 `report/disagree.json`，而 `runs._infer_stages` 拿「文件在」当
+  「verify 跑过」。实测 `runs/hegel` 的 verify 因此显示 `ok`——它连 `ocr_text/` 目录都没有，
+  跑的是双引擎 disagree。修法：verify 改写 `report/verify.json`，推断判据对着**本阶段自己的产物**；
+  读候选的三处（`decisions --from disagree`、`review_sheet`、`split_disagree`）按
+  `disagree.dual.json` → `disagree.json` → `verify.json` 依次回退（同 schema，只差 A 侧是谁）。
+- **纯扫描书的主料不在 verify 里**：verify 的 A 侧是 PDF 文字层，扫描件没有，所以它在主力场景
+  结构上跑不了（`sengguan` 文字层 10.0 汉字/页、`ocr_text/` 只有一个 meta）。候选来自另外两条：
+  `disagree`（双引擎互证，lacan 的 1515 条就是它产的）与 `audit`（形近字，四本都有产物）。
+  状态命令现在会在 `usable=false` 时报 `kind=verify_not_applicable`，明说「不是故障」并指出这两条路——
+  只说「先跑文字层」会让人反复重跑一个永远跑不出东西的阶段。

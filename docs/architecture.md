@@ -96,7 +96,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | `stdio.py` | 输出编码 | `utf8_stdio()`：把 stdout/stderr 强制成 UTF-8 且 `errors="replace"`。**所有会打印用户文本的脚本入口都要调**（有测试扫源码）。Windows 子进程默认 GBK，一个非 GBK 字符就能让脚本崩在半路 |
 | `jsonio.py` | IO 工具 | with 包住句柄；写临时文件再 rename。**所有**产物写入都该走它（含 `audit` / `disagree` / `cmp_ocr`），页级 JSON 走 `pagedoc.write` |
 | `pagedoc.py` | **数据契约** | 页级 JSON 与 report.json 的 `schema`/`schema_version`/`producer`；老文件兼容、新版本拒绝；`stamp`/`read`/`check`/`describe` |
-| `status.py` | **状态汇总与自检（给人与 agent 共用）** | 一条命令回答「跑到哪、卡在哪、下一步做什么」。数据来源逐项复用 `runs.stage_list()` / `paths` / `decisions` / `bookflow.ocr_dir()`，**不重写任何判据**。除了两支对比 report.json 与 book.md、行号转 PDF 页码之外，还汇总 `decisions` 的人/AI/规则协同分布（`collab`/`levels`/`high_freq_groups`），并支持 `--compare <快照>` 输出回填/重编前后验收差值。`--json` 时 stdout 只有一份 JSON；退出码 0/2/3 各有语义 |
+| `status.py` | **状态汇总与自检（给人与 agent 共用）** | 一条命令回答「跑到哪、卡在哪、下一步做什么」。数据来源逐项复用 `runs.stage_list()` / `paths` / `decisions` / `bookflow.ocr_dir()`，**不重写任何判据**。除了两支对比 report.json 与 book.md、行号转 PDF 页码之外，还汇总 `decisions` 的人/AI/规则协同分布（`collab`/`levels`/`high_freq_groups`），并支持 `--compare <快照>` 输出回填/重编前后验收差值。**只有必经阶段（`ESSENTIAL`）的 failed 才置 `blocked`**，可选阶段失败报 `optional_stage_failed`/warn；纯扫描书报 `verify_not_applicable` 并指出候选的两条真出路。`--json` 时 stdout 只有一份 JSON；退出码 0/2/3 各有语义 |
 | `review_sheet.py` | **待裁决项 → 一屏 N 条对照图 + P1 解析** | 竖拼 `review-NNNN.png` + 索引 `review-NNNN.json`（`tiles[].no` 与图上编号一致、附带 `group`/`level`/`need_line_confirm`/`occ`/`by`，`skipped[]` 记定位失败及原因）。支持 `--pending`/`--group`/`--by` 协同过滤；裁图**复用 `webui.server.crop_png()`** 并优先 `decisions.source.a` 目录；`parse` 子命令（`bookflow.py review --parse`）把模型 P1 文本/JSON 回复结合索引转成 `judge` 提交 JSON（`need_line_confirm` 命中 A/B 自动降级 `? + L3`） |
 | `lease.py` | **裁决表交接锁** | `decisions.json` 顶层可选 `lease{owner,role,token,since,expires,ttl_minutes,keys,took_over_from}`。语义边界：租约回答「谁在改」，`revision` 回答「内容改过几次」，**两者正交**（acquire 不推高 revision）。过期视为无人持有但如实报 `expired`，`force` 抢占记 `took_over_from` |
 
@@ -185,6 +185,9 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | 属性位转义**只有一个入口** | `epub3.esc_attr()`。`cover.py` 曾自己 `format(title=...)` 拼进 `alt=""`，书名带引号就产出坏 XML；`esc()` 刻意 `quote=False`，专供文本节点，两者不能混用 |
 | 「空样本」当成必然事件 | `statistics.median` / `max()` / `[0]` 都假设非空。`repair.median_char_width` 收不到样本时抛 `StatisticsError`，把 `main()` 里那句友好提示截胡了。统计函数返回 `None`，由调用方决定报错还是降级 |
 | 文字层默认 **verify**（抽 + 跑 OCR 对账），而非只抽或不用 | 书的文字层质量参差不齐：完好的那批快 40 倍且有 0 识别错误，残缺的那批（只有页眉页码）直接用会让正文清空。对账是唯一同时拿到「快」和「不静默出错」的办法；`only` / `off` 留给确认过质量的书 |
+| **核对（verify）不是必经阶段，失败也不许挡出书** | 它只给人工裁决备料，`md` 已经能出成品。上一版状态汇总把「可选阶段 failed」当成走不动：实测 `runs/lacan` 的 EPUB 3.1 MB 早已产出、716 条待裁决等着人，只因为缺 `jieba` 让 verify 记了一条 failed，`status` 就退出 3、`next` 指向 verify。判据只有一条：`_next_action` 的 failed 分支只扫 `ESSENTIAL`，可选阶段的失败降为 warn |
+| **纯扫描书的候选来自 `disagree` 与 `audit`，不来自 `verify`** | verify 的 A 侧是 PDF 文字层，扫描件没有——实测 `sengguan` 文字层 10.0 汉字/页、`ocr_text/` 只有一个 meta，`guixun`/`hegel` 连目录都没有。这条不是配置问题，是代码路径决定的零产出（`active_dirs()` 会排除不可用的 `ocr_text`）。纯扫描书（本项目主力场景）要走 `disagree`（需要第二套引擎）或 `audit`（形近字），状态命令在 `usable=false` 时直接这么说 |
+| **每个阶段写自己的产物名，不复用被调脚本的默认名** | `stage_verify` 与 `stage_disagree` 都调 `disagree.py`，上一版都写 `report/disagree.json`，于是「文件在」被当成「verify 跑过」——实测 `runs/hegel` 的 verify 显示 `ok`，而它连 `ocr_text/` 都没有。现改为 `verify.json`，`runs._infer_stages` 按本阶段自己的产物判；读候选的三处按 `disagree.dual.json` → `disagree.json` → `verify.json` 回退（同 schema，只差 A 侧是谁） |
 | 交叉验证的 **A 侧必须是文字层** | `disagree.py` 的 verdict 是「倾向哪侧对」，`apply_decisions` 的 verdict=A 是「保留 A 侧不动作」。两侧对调会让更准的来源被判成该被覆盖 |
 | 只有 **≥95% 页有正文**的书才让 `ocr_text` 参与选源 | 「部分页有文字」当正文 = 另一半页直接消失；且两套分行口径混在一本书里，跨页合段会在混源页边界误判 |
 | 图/表**裁不出来就退回文字块**，不丢行 | 静默丢图只是「少了张图」，静默丢字是「少了段正文」。实测 p053 整页图版原样保留 45 行乱码当 table 块，虽难看但不丢 |

@@ -112,7 +112,7 @@ run-lacan/out/
   拉康式主体：在语言与享乐之间.epub   ← 交付物
   images/  cover.jpg                  ← 交付物的素材
   book.md                             ← 交付物的源
-  report.json  qa.txt  audit.json  audit.txt  disagree.json  disagree.txt  decisions.json  review.png
+  report.json  qa.txt  audit.json  audit.txt  disagree.json  disagree.txt  verify.json  verify.txt  decisions.json  review.png
                                       ← 8 份报告/中间态（除 decisions.json 外都可重生成）
 ```
 
@@ -270,7 +270,7 @@ bookflow/                          ← 仓库（只有代码/文档/测试入库
 │     │  └─ .backup/<stage>/<ts>/  ← 备份从源目录里搬出来
 │     ├─ report/                   ← 机器报告（脚本产出、可重生成、给人看）
 │     │  ├─ book.md  qa.txt  report.json
-│     │  ├─ audit.txt  audit.json  disagree.txt  disagree.json  review.png
+│     │  ├─ audit.txt  audit.json  disagree.txt  disagree.json  verify.json  verify.txt  review.png
 │     │  └─ toc.json（可选）
 │     └─ review/                   ← 【人工件】脚本只读不写
 │        ├─ decisions.json         ← 人工裁决表（有状态，不能自动重建）
