@@ -723,7 +723,7 @@ def collect(run_id, repo=None, with_doctor=False):
                          "say": "「一一」%d 处 / 「——」%d 处，疑为破折号被认成两个「一」"
                                 % (dashes["yi"], dashes["dash"])})
 
-    # 4) 阻塞：某阶段 failed，或下一步必经阶段现在跑不了（can_run=false）。
+    # 4) 阻塞：**必经阶段** failed，或下一步必经阶段现在跑不了（can_run=false）。
     #    两者都必须把 level 标成 error，blocked 才为真、退出码才给 3（契约见文件头与 AGENTS.md §2.1）。
     if nxt.get("status") == "failed":
         problems.append({"level": "error", "kind": "stage_failed",
