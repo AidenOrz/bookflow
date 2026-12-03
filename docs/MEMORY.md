@@ -5,14 +5,14 @@
 
 ## 环境事实（开发机，非硬性要求）
 
-| 项 | 值 |
-|---|---|
-| Python | 3.13（PATH 上的是 anaconda，**没有** rapidocr，别用它跑本项目） |
-| 依赖 | rapidocr 3.10 + onnxruntime-directml + Pillow + numpy + jieba + rapid_layout |
-| 第二 OCR | tesseract 5.4（`C:\Program Files\Tesseract-OCR`，语言包在 `E:\ocr-venv\tessdata`） |
-| GPU | RTX 3060 Laptop 6GB，只有 `DmlExecutionProvider` |
-| poppler | `pdftoppm` / `pdftotext` / `pdfinfo` 必须在 PATH 上 |
-| 样式表 | `assets/style.css`；EPUB 由自带的 `epub3.py` 构建，无 pandoc 依赖 |
+**依赖、版本、缺什么挡哪个阶段，全部见 [ENVIRONMENT.md](ENVIRONMENT.md)**，本节不再抄一份
+（抄了就会分叉：这里写"别用 PATH 上的 anaconda"，README 的示例却把 `$py` 设成 `python`）。
+只留两条最容易出错、和代码无关的：
+
+- **PATH 上的 `python` 未必是装好 OCR 依赖的那个。** 断言"某依赖没装"之前先跑
+  `doctor` 看它打印的解释器路径——曾经在 anaconda 上得出"缺 jieba"的结论，
+  而项目真环境 `E:\ocr-venv` 里两周前就装好了。
+- 样式表用 `assets/style.css`；EPUB 由自带的 `epub3.py` 构建，**不依赖 pandoc**。
 
 ## 约定
 

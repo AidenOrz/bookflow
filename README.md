@@ -29,21 +29,24 @@ PDF→EPUB 其实是**两个异质任务**：像素→文字（OCR，占 80% 工
 | [docs/README.md](docs/README.md) | 快速开始、阶段命令、实测数据、引擎选型、已知限制 |
 | [docs/architecture.md](docs/architecture.md) | 系统目标与边界、架构图、模块清单、数据契约、关键设计决策 |
 | [docs/HANDOFF.md](docs/HANDOFF.md) | 当前进度、已修问题清单、下一步 |
+| [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | **依赖与解释器（唯一事实源）**：装什么、缺了哪个阶段跑不了、怎么用 `doctor` 自检 |
 | [docs/MEMORY.md](docs/MEMORY.md) | 事实速查、约定、踩过的坑（每条都有真实案例） |
 | [docs/LAYOUT.md](docs/LAYOUT.md) | **目录分层与输出规范（已实现）**：三种布局、四类产物边界、manifest、迁移工具 |
 | [docs/IO-CONVENTIONS.md](docs/IO-CONVENTIONS.md) | 上面那份规范的**论证与实测依据**（问题清单、命名规则、迁移路线） |
 | [webui/API.md](webui/API.md) | WebUI 前后端 API 契约（已冻结） |
 | [AGENTS.md](AGENTS.md) | **给 AI agent 的接入契约**：标准入口、状态 JSON 字段、退出码、协同约定 |
 | [PROMPTS.md](PROMPTS.md) | 分级裁决策略与提示词（L0~L3） |
-| [REVIEW.md](REVIEW.md) | 2026-11-12 的审阅报告（问题清单与证据） |
 | [docs/REVIEW-2026-11-18.md](docs/REVIEW-2026-11-18.md) | 2026-11-18 的审阅报告（6 项，已全部修复） |
 
 ## 30 秒上手
 
-先用 `requirements.txt` 装依赖（建议装进虚拟环境），另外需要 poppler 的 `pdftoppm` 在 PATH 上。
+依赖、解释器选择与自检方式见 **[docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)**。
+一句话：**PATH 上的 `python` 未必是装好 OCR 依赖的那个**，先用 `doctor` 确认，
+再把它填进下面的 `$py`。
 
 ~~~powershell
-# $py 换成装好依赖的 Python 解释器路径
+# $py 换成**装好依赖**的解释器路径，例如 E:\ocr-venv\Scripts\python.exe
+# 先验证：& $py bookflow.py doctor   → 退出码 0 才说明必需依赖齐全
 $py = "python"
 
 # 图形界面（本地工作台：方案、处理进度、校对、成品）

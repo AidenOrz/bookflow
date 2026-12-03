@@ -2,6 +2,7 @@
 
 把中文扫描书还原成**可跳转、可重排**的 EPUB 3.0。整条链路本地运行，不上传任何页面。
 
+> 依赖与解释器见 [ENVIRONMENT.md](ENVIRONMENT.md)（**唯一事实源**）；
 > 详细设计与决策见 [architecture.md](architecture.md)；
 > 当前进度与下一步见 [HANDOFF.md](HANDOFF.md)；
 > 踩过的坑与事实速查见 [MEMORY.md](MEMORY.md)；
@@ -19,9 +20,11 @@ PDF→EPUB 是两个异质任务：**像素→文字**（OCR，占 80% 工作量
 ## 快速开始
 
 ~~~powershell
-# 依赖见 requirements.txt（建议装进虚拟环境）
-# $py 换成装好依赖的 Python 解释器路径
+# 依赖、解释器选择与自检见 [ENVIRONMENT.md](ENVIRONMENT.md)（唯一事实源）
+# 要点：PATH 上的 python 未必装了 rapidocr，先 doctor 确认再填 $py
+# $py 换成**装好依赖**的解释器路径
 $py = "python"
+& $py bookflow.py doctor     # 退出码 0 = 必需依赖齐全
 
 # 全流程
 & $py bookflow.py all --work ./run1 --pdf "D:/books/某书.pdf" \
