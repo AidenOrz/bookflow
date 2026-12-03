@@ -977,5 +977,354 @@ class TestCliCompat(unittest.TestCase):
             self.assertEqual(before, read_bytes(p))
 
 
+class TestWritebackPrefersDisk(unittest.TestCase):
+    """回填写 status 时必须**以磁盘为准**，不能拿内存快照整份覆盖。
+
+    实测复现（修之前的形态）：`apply_decisions.writeback(doc, ...)` 里的 `doc` 是
+    回填**开始时**读的那份；回填本身要改页 JSON、备份、落盘，期间 agent 可能已经
+    提交了新裁决。用内存快照写回 = 把这段时间别人的改动静默抹掉，而裁决表是全项目
+    唯一不可重建的产物。锁文件只保证"同一时刻只有一方在写"，不保证"你手里的快照还新"。
+    """
+
+    def _mk(self, d, n=3):
+        import paths
+        root = os.path.join(d, "run-wb")
+        paths.ensure_tiered(root)
+        dp = paths.decisions_path(root)
+        ents = [dec.make_decision("p-%03d.png" % i, 100.0 * i,
+                                  A="原文%d" % i, B="改后%d" % i, verdict="?")
+                for i in range(1, n + 1)]
+        dec.write(dp, dec.merge(ents))
+        return root, dp
+
+    def test_concurrent_submit_survives_writeback(self):
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk(d)
+            stale = dec.read(dp)                 # 回填开始时读的快照
+            rev = dec.revision_of(stale)
+            # 回填进行中，另一边提交了一条裁决
+            r = dec.submit(dp, [{"key": "p-002.png@200", "verdict": "B"}],
+                           base_revision=rev, actor="agent:concurrent")
+            self.assertTrue(r["ok"], r)
+            # 现在回填收尾，手里还是那份 stale 快照
+            items = [{"kind": "apply", "entry": {"key": "p-001.png@100"}}]
+            ap.writeback(stale, items, dp)
+
+            doc = dec.read(dp)
+            by = {e["key"]: e for e in doc["decisions"]}
+            self.assertEqual(by["p-001.png@100"]["status"], "applied",
+                             "本次回填的 status 要落下去")
+            self.assertEqual(by["p-002.png@200"]["verdict"], "B",
+                             "回填期间别人提交的裁决**不许**被内存快照抹掉")
+            self.assertEqual(by["p-002.png@200"]["by"], "agent:concurrent")
+
+    def test_missing_disk_falls_back_to_doc(self):
+        """裁决表读不出来时才退回调用方的 doc（总比什么都不写强）。"""
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk(d, n=1)
+            doc = dec.read(dp)
+            with open(dp, "w", encoding="utf-8") as f:
+                f.write("{ 坏掉的 JSON")
+            ap.writeback(doc, [{"kind": "apply",
+                                "entry": {"key": "p-001.png@100"}}], dp)
+            got = dec.read(dp)
+            self.assertEqual(got["decisions"][0]["status"], "applied")
+
+
+class TestSubmitAndLock(unittest.TestCase):
+    """无头裁决提交、跨进程锁、改判历史与 L3 自动升级（PROMPTS.md 停止条件）。"""
+
+    def _mk_doc(self, d, n=6):
+        import paths
+        root = os.path.join(d, "run-a")
+        paths.ensure_tiered(root)
+        ents = [dec.make_decision("p-%03d.png" % i, 100.0 * i,
+                                  A="原文%d" % i, B="改后%d" % i, verdict="?")
+                for i in range(1, n + 1)]
+        dp = paths.decisions_path(root)
+        dec.write(dp, dec.merge(ents))
+        return root, dp
+
+    def test_cross_process_lock_creates_and_cleans_lockfile(self):
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            lock_p = dp + ".lock"
+            with dec.locked(dp):
+                self.assertTrue(os.path.exists(lock_p))
+            self.assertFalse(os.path.exists(lock_p))
+
+    def test_stale_lockfile_is_recovered(self):
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            lock_p = dp + ".lock"
+            with open(lock_p, "w", encoding="utf-8") as f:
+                f.write("999999\n0\n")
+            # 把锁文件 mtime 拨回 120 秒前，模拟被强杀进程的陈旧锁
+            old_t = time.time() - 120
+            os.utime(lock_p, (old_t, old_t))
+            with dec.locked(dp, timeout=1.0, stale_seconds=10.0):
+                self.assertTrue(os.path.exists(lock_p))
+            self.assertFalse(os.path.exists(lock_p))
+
+    def test_submit_cli_and_bookflow_judge_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, dp = self._mk_doc(d, n=2)
+            rev = dec.revision_of(dec.read(dp))
+            inp = os.path.join(d, "ans.json")
+            jsonio.write(inp, {
+                "base_revision": rev,
+                "actor": "agent:claude",
+                "updates": [{"key": "p-001.png@100", "verdict": "B"}],
+            })
+            r = subprocess.run(
+                [sys.executable, "-X", "utf8", os.path.join(ROOT, "bookflow.py"),
+                 "judge", "--work", root, "--input", inp, "--json"],
+                capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            got = json.loads(r.stdout)
+            self.assertTrue(got["ok"])
+            self.assertEqual(got["changed"], 1)
+            self.assertEqual(got["revision"], rev + 1)
+            doc = dec.read(dp)
+            self.assertEqual(doc["decisions"][0]["verdict"], "B")
+            self.assertEqual(doc["decisions"][0]["by"], "agent:claude")
+
+    def test_submit_cli_conflict_returns_exit_2(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, dp = self._mk_doc(d, n=1)
+            import lease
+            res = lease.acquire(dp, "人:小王", role="human")
+            self.assertTrue(res["ok"])
+            inp = os.path.join(d, "ans.json")
+            jsonio.write(inp, [{"key": "p-001.png@100", "verdict": "B"}])
+            r = subprocess.run(
+                [sys.executable, "-X", "utf8", os.path.join(ROOT, "decisions.py"),
+                 "submit", "--work", root, "--input", inp,
+                 "--base-revision", str(res["revision"]), "--json"],
+                capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+            self.assertEqual(r.returncode, 2)
+            got = json.loads(r.stdout)
+            self.assertEqual(got["conflict"]["kind"], "lease")
+
+    def test_repeated_edits_record_history_and_escalate_to_l3(self):
+        """同一处被改两次 -> 记录 history，自动升 L3 并拦截 agent 再次覆盖。"""
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            rev = dec.revision_of(dec.read(dp))
+            # 第 1 次判：agent 判 B（首次判，不写 history）
+            r1 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "B"}],
+                            base_revision=rev, actor="agent:a")
+            self.assertEqual(r1["escalated_l3"], [])
+            self.assertNotIn("history", dec.read(dp)["decisions"][0])
+
+            # 第 2 次改判：人改为 A（history 记 1 条）
+            r2 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                            base_revision=r1["revision"], actor="人:小王")
+            self.assertEqual(r2["escalated_l3"], [])
+            e2 = dec.read(dp)["decisions"][0]
+            self.assertEqual(len(e2["history"]), 1)
+            self.assertEqual(e2["history"][0]["verdict"], "B")
+
+            # 第 3 次改判（即被改了两次）：agent 又改回 B -> 触发升级 L3 + 锁定
+            r3 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "B"}],
+                            base_revision=r2["revision"], actor="agent:b")
+            self.assertEqual(r3["escalated_l3"], ["p-001.png@100"])
+            e3 = dec.read(dp)["decisions"][0]
+            self.assertEqual(e3["level"], "L3")
+            self.assertTrue(e3["conflict_locked"])
+            self.assertEqual(len(e3["history"]), 2)
+
+            # 锁定后 agent 再提交同一条必须被拦
+            r4 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                            base_revision=r3["revision"], actor="agent:c")
+            self.assertFalse(r4["ok"])
+            self.assertTrue(any("锁定为 L3" in er for er in r4["errors"]))
+
+            # 人工仍可改判（不受 agent 锁限制）
+            r5 = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                            base_revision=r3["revision"], actor="人:小王")
+            self.assertTrue(r5["ok"])
+
+    def test_escalated_l3_reported_once_not_every_later_edit(self):
+        """已锁定后继续改判，**不再重复上报** escalated_l3（升级是一次性事件）。
+
+        实测复现（本函数上一版的 bug）：判定条件是 `len(hist) >= 2`，锁定之后
+        history 只会越来越长，于是第 4、5 次改动仍在 `escalated_l3` 里重复出现，
+        调用方会以为"又新锁了一批"。锁是状态，升级才是事件。
+        """
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            rev = dec.revision_of(dec.read(dp))
+            rev_step = rev
+            locked_at = None
+            for i, (who, v) in enumerate([("agent:a", "B"), ("人:小王", "A"),
+                                          ("人:小王", "B"), ("人:小王", "A"),
+                                          ("人:小王", "B")]):
+                r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": v}],
+                               base_revision=rev_step, actor=who)
+                self.assertTrue(r["ok"], r)
+                rev_step = r["revision"]
+                if r["escalated_l3"]:
+                    self.assertIsNone(locked_at, "升级上报只该出现一次")
+                    self.assertEqual(i, 2, "第 %d 次就上报了升级？" % (i + 1))
+                    locked_at = i
+            e = dec.read(dp)["decisions"][0]
+            self.assertEqual(locked_at, 2, "第 3 次提交（改判两次）触发升级")
+            self.assertTrue(e["conflict_locked"])
+            self.assertEqual(len(e["history"]), 4)
+
+    def test_apply_rule_requires_base_revision(self):
+        """直接调库也必须有并发基线：缺省值不能静默变成"不设防"。
+
+        CLI 与 WebUI 两个入口本来就强制 `--base-revision` / `base_revision`，
+        所以过去缺省 `None` 只在"第三个调用方"（脚本、别的 agent 直接 import）
+        身上才暴露——而那条路径没有参数校验，漏传就绕过闸门、退出码还是 0。
+        """
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=2)
+            before = dec.revision_of(dec.read(dp))
+            r = dec.apply_rule(dp, "原文", "改后", None)
+            self.assertFalse(r["ok"])
+            self.assertTrue(any("base_revision" in er for er in r["errors"]))
+            self.assertEqual(dec.revision_of(dec.read(dp)), before, "缺基线时一个字节都不许写")
+
+    def test_default_cli_and_webui_actors_count_as_agent(self):
+        """**默认 actor 也算 agent**：`cli` / `webui` 不许绕过 L3 锁。
+
+        实测复现（本函数上一版的 bug）：`_is_agent_actor` 只认 `agent:` 前缀，
+        于是同一份 conflict_locked 条目下 `agent:claude` 被拦住、而 CLI 默认的
+        `cli` 与 WebUI 默认的 `webui` 却 `ok=True` 写进去了——不看名字就写的人
+        恰好是不知道这层保护的人，防守线于是被默认值抵消。
+        """
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            doc = dec.read(dp)
+            doc["decisions"][0]["conflict_locked"] = True
+            doc["decisions"][0]["level"] = "L3"
+            dec.write(dp, doc)
+            rev = dec.revision_of(dec.read(dp))
+            for who, kw in (("agent:claude", {}),
+                            ("cli", {"default_actor": "cli"}),
+                            ("webui", {"default_actor": "webui"}),
+                            ("rule:l2", {"default_actor": "rule:l2"}),
+                            ("", {"default_actor": ""})):
+                r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                               base_revision=rev, actor=who, **kw)
+                self.assertFalse(r["ok"], "%r 不该能覆盖已锁条目" % (who or "<空>",))
+                self.assertTrue(any("锁定为 L3" in er for er in r["errors"]),
+                                "%r 的报错要说清是被 L3 锁挡住：%r"
+                                % (who or "<空>", r["errors"]))
+                self.assertEqual(dec.revision_of(dec.read(dp)), rev,
+                                 "被拦下的提交一个字节都不许写")
+
+            # 人（前缀白名单）与 --force-l3 仍可改
+            r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "A"}],
+                           base_revision=rev, actor="人:小王")
+            self.assertTrue(r["ok"])
+            rev = r["revision"]
+            r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "B"}],
+                           base_revision=rev, actor="cli", force_l3=True)
+            self.assertTrue(r["ok"], "--force-l3 是显式确认，允许 agent 覆盖")
+
+    def test_stop_hints_report_low_confirm_rate_and_low_remaining(self):
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=6)
+            rev = dec.revision_of(dec.read(dp))
+            # 5 条全判 ?（确认率 0% < 30%）
+            ups = [{"key": "p-%03d.png@%d" % (i, 100 * i), "verdict": "?"}
+                   for i in range(1, 6)]
+            # 第 1 条原本就是 ?，加上 B 先改一条确保 changed > 0 且 5 条中 1 条 B (20% < 30%)
+            ups[0]["verdict"] = "B"
+            r = dec.submit(dp, ups, base_revision=rev, actor="agent:claude")
+            self.assertTrue(r["ok"])
+            self.assertAlmostEqual(r["confirm_rate"], 0.2, places=3)
+            self.assertTrue(any("30%" in h for h in r["stop_hints"]))
+            # 再改 3 条成 B，剩余待裁决 = 2 (<5)
+            ups2 = [{"key": "p-%03d.png@%d" % (i, 100 * i), "verdict": "B"}
+                    for i in range(2, 5)]
+            r2 = dec.submit(dp, ups2, base_revision=r["revision"], actor="agent:claude")
+            self.assertEqual(r2["remaining_pending"], 2)
+            self.assertTrue(any("<5" in h for h in r2["stop_hints"]))
+
+    def test_bad_base_revision_returns_error_not_crash(self):
+        with tempfile.TemporaryDirectory() as d:
+            _root, dp = self._mk_doc(d, n=1)
+            r = dec.submit(dp, [{"key": "p-001.png@100", "verdict": "B"}],
+                           base_revision="not-an-int")
+            self.assertFalse(r["ok"])
+            self.assertTrue(any("整数" in er for er in r["errors"]))
+
+
+class TestCollabAndL2Rule(unittest.TestCase):
+    """L2 正则规则预览/应用与协同分布统计（高频率错字对 + 排除守卫）。"""
+
+    def _mk_freq_doc(self, tmp):
+        root = os.path.join(tmp, "run-freq")
+        os.makedirs(os.path.join(root, "review"), exist_ok=True)
+        dp = os.path.join(root, "review", "decisions.json")
+        ents = [
+            dec.make_decision("p-001.png", 100.0, A="已经发生", B="己经发生", verdict="?"),
+            dec.make_decision("p-002.png", 100.0, A="已经足够", B="己经足够", verdict="?"),
+            dec.make_decision("p-003.png", 100.0, A="自己知道", B="自己知道", verdict="A"),
+            dec.make_decision("p-004.png", 100.0, A="已经结束", B="己经结束", verdict="?"),
+            dec.make_decision("p-005.png", 100.0, A="已经到达", B="己经到达", verdict="?"),
+            dec.make_decision("p-006.png", 100.0, A="已经完成", B="其他表达", verdict="?"),
+            dec.make_decision("p-007.png", 100.0, A="自己已经来了", B="自己己经来了", verdict="?"),
+        ]
+        ents[4]["need_line_confirm"] = True
+        ents[5]["conflict_locked"] = True
+        ents[5]["level"] = "L3"
+        doc = dec.merge(ents)
+        dec.write(dp, doc)
+        return root, dp
+
+    def test_collab_stats_counts_and_high_freq_groups(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-dec-collab-") as d:
+            _root, dp = self._mk_freq_doc(d)
+            doc = dec.read(dp)
+            st = dec.collab_stats(doc)
+            self.assertEqual(st["actors"]["unjudged"], 6)
+            self.assertEqual(st["actors"]["machine"], 1)
+            self.assertEqual(st["l3_pending"], 1)
+            self.assertEqual(st["escalated"], 1)
+            self.assertEqual(st["need_line_confirm"], 1)
+            self.assertEqual(len(st["high_freq_groups"]), 1)
+            g = st["high_freq_groups"][0]
+            self.assertEqual(g["group"], "已→己")
+            self.assertEqual(g["total"], 5)
+            self.assertEqual(g["pending"], 5)
+
+    def test_preview_and_apply_rule_respects_exclude_and_guards(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-dec-rule-") as d:
+            root, dp = self._mk_freq_doc(d)
+            doc = dec.read(dp)
+            # 预览把「已经」替换为「己经」，排除「自己」；
+            # ents[4] 有 need_line_confirm、ents[5] 有 conflict_locked 必须自动跳过，
+            # ents[6] 含「自己」必须进 excluded，所以只命中 p-001, p-002, p-004 共 3 条。
+            prev = dec.preview_rule(doc, r"已经", "己经", exclude=r"自己")
+            self.assertTrue(prev["ok"])
+            self.assertEqual(prev["matched"], 3)
+            self.assertEqual(prev["excluded"], 1)
+            self.assertEqual(prev["skipped_reasons"]["need_line_confirm"], 1)
+            self.assertEqual(prev["skipped_reasons"]["conflict_locked"], 1)
+            self.assertTrue(all(it["verdict"] == "B" for it in prev["items"]))
+
+            # 应用并走 revision 保护
+            res = dec.apply_rule(dp, r"已经", "己经", prev["revision"],
+                                 exclude=r"自己", actor="rule:yi-ji")
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["changed"], 3)
+            self.assertEqual(res["revision"], prev["revision"] + 1)
+            after = dec.read(dp)
+            by_key = {e["key"]: e for e in after["decisions"]}
+            self.assertEqual(by_key["p-001.png@100"]["level"], "L2")
+            self.assertEqual(by_key["p-001.png@100"]["by"], "rule:yi-ji")
+            # 排除的与锁定的原样保持 ?
+            self.assertEqual(by_key["p-005.png@100"]["verdict"], "?")
+            self.assertEqual(by_key["p-006.png@100"]["verdict"], "?")
+            self.assertEqual(by_key["p-007.png@100"]["verdict"], "?")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

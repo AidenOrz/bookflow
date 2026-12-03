@@ -1,6 +1,123 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-11-29
+更新时间：2026-12-03
+
+## 2026-12-03：核对阶段的定位与 status 的通俗化
+
+起因是一个判断：「既然已经有校对阶段，核对还必要吗？对纯扫描书完全没用。」
+实测后这个判断成立，而且它比「没用」更糟——**它正在反向挡路**。
+
+### 结论（四本书实测）
+
+| 书 | 文字层 | 核对能否出料 |
+|---|---|---|
+| sengguan | 10.0 汉字/页，`usable=false`，`ocr_text/` 只有一个 meta | 结构上不可能 |
+| guixun / hegel | 没有 `work/ocr_text` 目录，从未跑过 | 不可能 |
+| lacan | 488.9 汉字/页，301/310 页有字 | 唯一有 A 侧的一本（真跑后见下文补记） |
+
+`active_dirs()` 在 verify 模式发现文字层不可用就排除 `ocr_text`，`all` 流程里
+`tl_ok=False` → `note(verify, "skipped")`。所以扫描书的核对是**代码路径决定**的零产出。
+纯扫描书的候选来自另外两条路：`disagree`（双引擎互证，lacan 1515 条即此）与
+`audit`（形近字，四本分别 20 / 2 / 27 / 93 条）。两者都调同一台引擎，区别只在 A 侧是谁。
+
+### 改了什么（P0→P3 全做了）
+
+1. **P0 可选阶段的 failed 不再挡路**（`status._next_action`）：原实现遍历全部 stages 找
+   failed，于是 lacan 的 EPUB 3.1 MB 已产出、716 条待裁决等着人，命令却报「先修 verify」、
+   退出码 3。现只扫 `ESSENTIAL`，可选阶段失败改报 `optional_stage_failed`/warn。
+   **这是契约改动**：退出码表已同步 `AGENTS.md §2.1`。
+2. **P1 产物与 provenance 分开**：`stage_verify` 改写 `report/verify.json`（disagree 保持
+   `disagree.json`），`runs._infer_stages` 按各自文件判。hegel 那种假 `ok` 消失。
+   读候选的三处（decisions / review_sheet / split_disagree）按 dual→disagree→verify 回退。
+3. **P2 扫描书给一句人话**：`usable=false` 时出 `verify_not_applicable`（info），
+   明说「不是故障」并指出 disagree / audit 两条路。
+4. **P3 status 通俗化**：阶段名、状态、level、下一步全部换成中文人话；
+   九个阶段表加 ※ 标出「只是多一道保险」；「当前在做」只在**能跑**的阶段上显示
+   （sengguan 原来会显示「当前在做：核对」，而它跑不了）；多行 detail 压成一行并对齐。
+
+**验收（全部实跑）**：`python -X utf8 -m unittest discover -s tests -q` → OK（skipped=2）；
+四本书 `status --work runs/<id>` 退出码全部 0（改前 lacan 是 3）；
+`runs/hegel` 的 verify 从 `ok(inferred)` 变成 `missing`；`stage_decisions` 与
+`review_sheet._candidate_path` 的回退各有一条用例。
+
+### 补记：真机跑通 verify 时揪出的身份错误（同日）
+
+上面的验收一直停在「四本书 status 都 0」，**没人真跑过一次 verify**。补跑之后暴露两件事：
+
+1. **这台机器的解释器有两套，项目用的是 `E:\ocr-venv`**（rapidocr / rapid_layout /
+   jieba 齐全，`doctor` 退出码 0）。PATH 上的 `E:\anaconda3\python.exe` 缺 OCR 依赖，
+   `docs/MEMORY.md`「环境事实」早写明「别用它跑本项目」。之前把「没装 jieba」当成环境缺失，
+   是在错误的解释器上得出的结论——**先确认解释器，再断言依赖缺失**。
+   一次 `pip install jieba` 因此装进了 anaconda base，已 `pip uninstall` 还原。
+2. **`source_identity()` / `_producers()` 抽样 8 页判 producer，把 A 侧身份说反**：
+   `runs/lacan` 的 `ocr_text` 是混血目录（286 页 `pdftotext` + 24 页 OCR 补齐），
+   而排序后前 8 页里 5 页是补齐页，于是日志印「A 侧引擎：rapidocr-repair 3.10.0」——
+   与 verify 的「A 侧 = 文字层」语义直接冲突。两处都改为逐页统计
+   （310 页 0.05 秒；热缓存下六个目录 0.29 秒），混血时**全报**两边页数。
+   修后实测输出：
+   ```
+   A 侧引擎：pdftotext 26.09.0（286 页） + rapidocr-repair 3.10.0（24 页）（共 310 页）
+   B 侧引擎：rapidocr-repair 3.10.0（共 310 页）
+   ```
+   新增用例 `test_mixed_producer_dir_is_counted_over_whole_dir`：照真实形状造
+   「前 5 页补齐、后 7 页文字层」，断言两边的页数都如实。**旧代码下实测 FAIL（报 3 而非 7）**。
+
+真跑 verify 的产出（lacan，310 页）：`report/verify.json` 2529 处分歧
+（A 对 233 / B 对 251 / 需裁决 2045），其中 `.han.json` 656 条才是该进人工队列的
+（其余是纯标点与对齐诊断）。它与既有的 `disagree.dual.han.json`（1515 条）**只有 2 条重叠**——
+两条通道抓的是不同东西，所以 A 侧一旦可用，verify 仍是有增量的，不是重复劳动。
+
+## 2026-12-02：审阅复查后的防线修正（P1×2 + P2×4）
+
+上一轮（2026-11-30）的协同闭环功能面已达成，但审阅时实测发现**两处把 L3 防线自己打开**
+的真缺陷，以及四处文档/异常/死代码问题。本轮只修这些，不加新功能。
+
+1. **P1-1「默认写入者被当成是人」**（`decisions._is_agent_actor`）：原判据是黑名单
+   （只认 `agent:` 前缀），于是 CLI 默认 `"cli"`、WebUI 默认 `"webui"`、规则
+   `"rule:l2:*"` 全部绕过 `conflict_locked`——实测同一份锁定条目下 `agent:claude`
+   被拦、`cli`/`webui` `ok=True`。改为白名单：只有 `人:`/`human:` 前缀或活跃租约
+   `role="human"` 算人，其余一律按 agent。`_actor_kind()` 统计口径同步同源。
+2. **P1-2「合并把锁解封」**（`bookflow._merge_keep_status`）：`conflict_locked` 原来
+   根本没被保留、`level=L3` 挂在 verdict 分支里，于是 `? + L3`（`review --parse`
+   对 `need_line_confirm` 的降级产物）跑一次 `verify` 就退回 L1。改为协同元信息
+   `by/at/history/level=L3/conflict_locked` **无条件继承**，并让已锁条目按"人工领地"处理
+   （机器重跑不许改其结论）。附带修掉 `escalated_l3` 在锁定后每次改动都重复上报。
+3. **P2 清理**：`lease.py` 与 `HANDOFF` 里"跨进程没有文件锁"的过时说明已改写；删掉
+   `webui/server.py` 里零调用方的 `apply_updates()`（其行为已由 `decisions.submit()` 承担）；
+   `decisions.LockTimeout` 让锁超时映射为 **409**（原先落 500「后端异常」），CLI 退出码 2；
+   `apply_rule()` 的 `base_revision` 由"CLI 侧自觉"改为**库内硬约束**；
+   `preview_rule()` 增加 `items_total/items_truncated`，前端明说"表里只列前 20 条、
+   写入的是全部 N 条"。`apply_decisions.writeback()` 补上"以磁盘为准"的理由文档 + 2 条用例。
+
+**验收（全部实跑）**：`python -X utf8 -m unittest discover -s tests -q` → OK（skipped=2）；
+`node --check webui/static/js/{proofread,api,output}.js` 全过。
+本轮新增 7 条用例，每条都对应上面一个具体缺陷，失败时会指出"哪种静默错误又回来了"。
+
+## 2026-11-30：人机协同闭环完善（跨进程锁、L2/L3 升级、回复解析与前端交互）
+
+在 2026-11-29 接入层基础上，补齐了人机多轮协同的闭环短板与真实前端缺陷：
+
+1. **协同闭环缺陷修复**：
+   - `status.py` 将 `blocked` 问题提升为 `error` 级，使 `next.can_run=False` 时退出码真实为 `3`；
+   - `bookflow.py`：`_merge_keep_status()` 保留 `by`/`at`/`history`/`L3`，`render` 阶段补齐 `count_of`，`review` 补转发 `--from` 与 `--tiles`；
+   - `review_sheet.py` 兼容裸 run id（如 `lacan`）且切图 `prefer_src` 优先 `decisions.source.a`，防止 `ocr_layout` 窄框盖掉 `ocr_fix`；
+   - `make_review.py` 按 `key` 去重保留同行多列 `#n` 条目；`test_pdf_robust.py` 纳入 `run_ocr2.py`/`status.py`/`review_sheet.py`/`lease.py`/`decisions.py`。
+2. **跨进程锁、改判 L3 升级与无头提交**：
+   - `decisions.locked(path)`（线程互斥 + `O_CREAT|O_EXCL` 锁文件 + 陈旧锁回收）统一保护 `decisions.submit()`、`lease.acquire/extend/release()`、`apply_decisions.writeback()`；
+   - `decisions.submit()` 写盘时自动追加 `history[]`，两次改判自动升为 `level="L3"` + `conflict_locked=True` 并阻止覆写（**默认按 agent 处理**，只有 `人:`/`human:` 归属或持 `role="human"` 租约算人，其余一律要 `--force-l3` 才能改；见 2026-12-02 修正）；回传 `escalated_l3` / `confirm_rate` / `remaining_pending` / `stop_hints`；
+   - 新增 `bookflow.py judge` 与 `decisions.py submit` 无头提交入口。
+3. **切片图协同过滤与 P1 回复解析**：
+   - `review_sheet.py` 与 `bookflow.py review` 支持 `--pending` / `--group` / `--by`，`tiles[]` 附带 `group/level/need_line_confirm/occ/by/note`；
+   - 新增 `review_sheet.py parse` / `bookflow.py review --parse`，把 P1 文本或 JSON 回复转为 `judge` 输入，强制拦截 `need_line_confirm` 的 A/B 判定并降级 `? + L3`。
+4. **L2 规则归纳与状态协同统计**：
+   - `decisions.py`（`collab_stats`/`preview_rule`/`apply_rule`/`rule_cli`）与 WebUI `/collab`、`/rule/preview`、`/rule/apply` 实现基于 `exclude` 与 `conflict_locked`/`need_line_confirm` 保护的批量规则写入；
+   - `status.py` 增加 `levels`/`l3_pending`/`escalated`/`collab`/`high_freq_groups` 与 `--compare <snapshot>` 前后验收对比。
+5. **WebUI 校对/成品前端升级**：
+   - 修复 `proofread.js` 原 `need_line_confirm` 多行未闭合字符串语法错误；
+   - 校对页支持 `lease` 锁定提示、强制接管、自身持锁/释放、身份名设置、`409` 租约/revision 区分且不丢本地改动、归属与改判历史展示、阶段筛选 pills、L2 规则批量弹窗；
+   - `output.js` 在 `qa.lower_bound` 非空时标出「至少 / ≥ / 下界」。
+
+---
 
 ## 2026-11-29：补齐「人机协同」这一层 —— 状态命令、切片图、交接锁
 
@@ -90,8 +207,9 @@ audit 老用法**逐字节不变**（有 golden 用例）。
 
 ### 验收（全部实跑）
 
-- `python -X utf8 -m unittest discover -s tests -q` → **Ran 498 tests, OK**
-  （原 400 + status 22 + lease 44 + review_sheet 28 + report_qa 4）。
+- `python -X utf8 -m unittest discover -s tests -q` → **OK（skipped=2）**。
+  条数会随每轮新增用例变化，**不要在这里记死数字**：以命令的实际输出为准，
+  下面这些是当时那一轮的构成（原 400 + status 22 + lease 44 + review_sheet 28 + report_qa 4）。
 - `bookflow.py status --all` 四本逐本可读；`--json` 输出被 `json.loads` 直接吃掉（有子进程用例钉住）。
 - `doctor` 在本机两个解释器上分别验过：anaconda（无 rapidocr/rapid_layout/jieba）如实报缺项且
   **退出码 3**；`E:\ocr-venv`（必需齐全、只缺可选的 tesseract）退出码 0，不误报。
@@ -117,7 +235,7 @@ audit 老用法**逐字节不变**（有 golden 用例）。
 | 1 | `/report` 的 `qa.total` 是 `counts` 求和 = **下界**（段落异常真值要重算 book.md） | 用 `lower_bound` 标出哪些 kind 是下界 | 让接口直接给真值（每次 `/report` 多读一遍 book.md，实测 1~12 ms） or 保持下界 |
 | 2 | `counts` 里没有 `CROSS_PAGE` 键 | 跨页全量（lacan 58 处）只在 `lower_bound` 里标下界 | 加独立字段，或前端别把它并进合计 |
 | 3 | `decisions.write(keep_lease=True)`：无关写盘（回填 / `make_table --import` / decisions 重跑）**保留**磁盘上的锁 | 已实现，有 3 条用例 | 语义上是对的（不该在人家干活时拆门），但这是新增语义，需确认 |
-| 4 | **跨进程没有文件锁**：`lease._LOCK` 只串行化本进程（WebUI 多标签页安全） | CLI 与 WebUI 同时 acquire 时最后一次写盘者赢；真正的写入互斥仍由 `revision` 闸门负责 | 要真加锁得先定 Windows 上的实现（`msvcrt.locking` / 命名互斥体），超出本轮 |
+| 4 | ~~跨进程没有文件锁~~ **已在 2026-11-30 解决**：`decisions.locked()` 用 `O_CREAT|O_EXCL` 锁文件（10 s 超时 + 60 s 陈旧回收）保护 `lease.acquire/extend/release`、`decisions.submit`、`apply_decisions.writeback` | 现有实现是**锁文件**而不是 `msvcrt.locking`/`fcntl`：跨平台一致、便于人肉排查（`*.lock` 文件摆在旁边），代价是进程被强杀后要等 60 s 才回收 | 若日后出现"锁文件残留导致卡 60 s"的实例，再换成平台原生锁；暂不改 |
 
 ### 本轮的口径分歧（已按「谁都别猜」处理）
 
@@ -1418,11 +1536,11 @@ out/decisions.json 现为根目录那本书的正式裁决表（--export-legacy 
 （75 弹窗 + 20 页尾）/ EPUB 473.3 KB / 校验 0 错误 / 30 测试全过。
 旧书与僧官制度史的产出与改动前**逐字节/逐项一致**（回归已验证）。
 
-## 早前：以 REVIEW.md 为输入的批量修复
+## 早前：以 2026-11-12 审阅报告为输入的批量修复
 
 ## 这一轮做了什么
 
-以 `REVIEW.md` 的审阅结论为输入，完成第一批修复 + 实测驱动的改进，
+以 2026-11-12 那份审阅报告的结论为输入，完成第一批修复 + 实测驱动的改进，
 并用一本**全新的 350 页扫描书**（《中国僧官制度史》，2005 年 pdfFactory 制作，
 带书眉、脚注圈号、底部水印、末尾 19 页重复）做了端到端验证。
 

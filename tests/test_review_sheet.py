@@ -58,6 +58,7 @@
 
 运行：python -X utf8 -m unittest discover -s tests -q
 """
+import contextlib
 import json
 import os
 import shutil
@@ -72,6 +73,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 import decisions as dec          # noqa: E402
+import contextlib
 import jsonio                    # noqa: E402
 import paths                     # noqa: E402
 import review_sheet              # noqa: E402
@@ -768,6 +770,187 @@ class TestMakeReviewCompat(_TmpCase):
         self.assertEqual(p.returncode, 0, p.stderr[-1500:])
         self.assertIn("定位不到行", p.stderr)
         self.assertIn("p-002.png@9000", p.stderr)
+
+    def test_make_review_keeps_same_y0_multi_column_entries(self):
+        """同一页同一行 y0 相同、key 用 #2 区分的两列条目，make_review 不能静默丢第二条。"""
+        base, pdir, odir, _ap = self._fixture()
+        dp = os.path.join(base, "decisions.json")
+        doc = dec.from_disagree([
+            {"page": "p-001.png", "y0": 100.0, "A": "落人一", "B": "落入一", "verdict": "?"},
+            {"page": "p-001.png", "y0": 100.0, "A": "落人二", "B": "落入二", "verdict": "?"},
+        ])
+        dec.write(dp, doc)
+        out = os.path.join(base, "cols.png")
+        p = self._run(["--audit", dp, "--ocr", odir, "--pages", pdir,
+                       "--out", out, "--n", "5"])
+        self.assertEqual(p.returncode, 0, p.stderr[-1500:])
+        self.assertIn("（2 条", p.stdout)
+        self.assertIn("落人一", p.stdout)
+        self.assertIn("落人二", p.stdout)
+
+    def test_review_sheet_crop_prefers_source_a_dir(self):
+        """decisions.source.a=ocr_fix 时，即使 ocr_layout 有同 y0 的行也优先用 ocr_fix 的行框。"""
+        base = tempfile.mkdtemp(prefix=".tmp-rs-src-")
+        self.addCleanup(shutil.rmtree, base, True)
+        root = _mk_run(base, entries=[
+            dec.make_decision("p-001.png", 100.0, A="原文第1行", B="改后第1行", verdict="?")
+        ])
+        doc = dec.read(paths.decisions_path(root))
+        doc["source"]["a"] = "ocr_fix"
+        dec.write(paths.decisions_path(root), doc)
+        # 故意在 ocr_layout 放一个同 y0 但右边界只有 60（宽仅 120）的窄框；
+        # 只有真用了 ocr_fix（x0=20..380）裁出来才不会变成竖长条（原图高 >140）。
+        lo = paths.ocr_dir(root, "ocr_layout", create=True)
+        jsonio.write(os.path.join(lo, "p-001.png.json"), {
+            "name": "p-001.png", "w": 400, "h": 300,
+            "lines": [{"x0": 20, "y0": 100.0, "x1": 60, "y1": 140.0, "t": "窄", "s": 0.9}],
+        })
+        import io as _io
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = review_sheet.main(["--work", root, "--n", "5", "--json"])
+        self.assertEqual(rc, 0)
+        idx = json.loads(buf.getvalue())
+        self.assertEqual(idx["count"], 1)
+        # 400 宽裁图缩放到 1200（×3）且带 context=1（约 y=92..248，高 156 -> ×3 约 468）；
+        # 若错用了 ocr_layout 的窄框（x1=60, 宽 ~120 -> 2x 变 240 -> 再缩放到 1200 变 5x）纵横比会显著不同
+        crop = idx["tiles"][0]["crop"]
+        self.assertLess(crop["y1"] - crop["y0"], 600)
+
+
+class TestCollabFiltersAndParser(_TmpCase):
+    """新增协同过滤（--pending / --group / --by）与 P1 回复解析器。"""
+
+    def test_pending_group_and_by_filters_and_tile_metadata(self):
+        base = tempfile.mkdtemp(prefix=".tmp-rs-collab-")
+        self.addCleanup(shutil.rmtree, base, True)
+        e1 = dec.make_decision("p-001.png", 100.0, A="已经这样", B="己经这样", verdict="?")
+        e2 = dec.make_decision("p-001.png", 200.0, A="进人房间", B="进入房间", verdict="?", level="L1")
+        e2["by"] = "agent:claude"
+        e3 = dec.make_decision("p-002.png", 100.0, A="自己处理", B="自已处理", verdict="A")
+        e3["by"] = "人:小王"
+        e3["need_line_confirm"] = True
+        root = _mk_run(base, entries=[e1, e2, e3])
+        import io as _io
+
+        # --pending --group 已→己
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = review_sheet.main(["--work", root, "--pending", "--group", "已→己", "--json"])
+        self.assertEqual(rc, 0)
+        idx = json.loads(buf.getvalue())
+        self.assertEqual(idx["count"], 1)
+        self.assertEqual(idx["filters"], {"only": "eyes", "pending": True, "group": "已→己", "by": ""})
+        self.assertEqual(idx["filter"]["dropped"], {"judged": 1, "other_group": 1})
+        self.assertEqual(idx["tiles"][0]["group"], "已→己")
+        self.assertEqual(idx["tiles"][0]["level"], "L1")
+        self.assertFalse(idx["tiles"][0]["need_line_confirm"])
+
+        # --by agent --list --json
+        buf2 = _io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            rc2 = review_sheet.main(["--work", root, "--by", "agent", "--list", "--json"])
+        self.assertEqual(rc2, 0)
+        p = json.loads(buf2.getvalue())
+        self.assertEqual(p["total"], 1)
+        self.assertEqual(p["filter"]["dropped"]["other_by"], 2)
+
+        # --by human --json checks need_line_confirm metadata on tile
+        buf3 = _io.StringIO()
+        with contextlib.redirect_stdout(buf3):
+            rc3 = review_sheet.main(["--work", root, "--by", "human", "--json"])
+        self.assertEqual(rc3, 0)
+        idx3 = json.loads(buf3.getvalue())
+        self.assertTrue(idx3["tiles"][0]["need_line_confirm"])
+        self.assertEqual(idx3["tiles"][0]["by"], "人:小王")
+
+    def test_parse_replies_p1_text_json_and_need_line_confirm_guard(self):
+        sheet_index = {
+            "run": "runs/demo",
+            "revision": 4,
+            "tiles": [
+                {"no": 1, "key": "p-001.png@100.0", "A": "这是一行很长的原始文字", "B": "改行一", "need_line_confirm": False},
+                {"no": 2, "key": "p-001.png@150.0", "A": "进人房间", "B": "进入房间", "need_line_confirm": True},
+                {"no": 3, "key": "p-001.png@200.0", "A": "模糊片段", "B": "模糊字样", "need_line_confirm": False},
+                {"no": 4, "key": "p-001.png@250.0", "A": "这是一行很长的第4行文字", "B": "第4行改", "need_line_confirm": False},
+            ],
+        }
+        reply_txt = (
+            "```text\n"
+            "1) A      原字是「这是一行很长的原始文字」\n"
+            "2) B      想选B但标记了need_line_confirm\n"
+            "3) 待定   字形模糊，两种读法都通\n"
+            "4) C 原字是「短词」\n"
+            "```\n"
+        )
+        res = review_sheet.parse_replies(sheet_index, reply_txt)
+        self.assertTrue(res["ok"], res["errors"])
+        self.assertEqual(res["base_revision"], 4)
+        self.assertEqual(res["count"], 4)
+        u1, u2, u3, u4 = res["updates"]
+        self.assertEqual((u1["key"], u1["verdict"]), ("p-001.png@100.0", "A"))
+        # need_line_confirm 命中 A/B 时自动降级为 ? + L3
+        self.assertEqual((u2["key"], u2["verdict"], u2["level"]), ("p-001.png@150.0", "?", "L3"))
+        self.assertEqual((u3["key"], u3["verdict"]), ("p-001.png@200.0", "?"))
+        self.assertEqual((u4["key"], u4["verdict"], u4["replacement"]), ("p-001.png@250.0", "C", "短词"))
+        # should warn both about need_line_confirm downgrade and short C fragment
+        self.assertEqual(len(res["warnings"]), 2)
+
+        # JSON input + out-of-range error
+        bad = review_sheet.parse_replies(sheet_index, json.dumps([
+            {"no": 1, "verdict": "B"},
+            {"no": 99, "verdict": "A"},
+        ]))
+        self.assertFalse(bad["ok"])
+        self.assertEqual(len(bad["errors"]), 1)
+
+    def test_bookflow_cli_review_filters_and_parse_roundtrip(self):
+        base = tempfile.mkdtemp(prefix=".tmp-rs-cli-")
+        self.addCleanup(shutil.rmtree, base, True)
+        e1 = dec.make_decision("p-001.png", 100.0, A="已经这样", B="己经这样", verdict="?")
+        e2 = dec.make_decision("p-001.png", 200.0, A="进人房间", B="进入房间", verdict="A")
+        e2["by"] = "human"
+        root = _mk_run(base, entries=[e1, e2])
+        out_dir = os.path.join(base, "sheets")
+        p = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "bookflow.py"), "review",
+             "--work", root, "--pending", "--group", "已→己",
+             "--out-dir", out_dir, "--json"],
+            capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        idx = json.loads(p.stdout)
+        self.assertEqual(idx["count"], 1)
+
+        sheet_json = os.path.join(out_dir, "review-0001.json")
+        reply_file = os.path.join(base, "reply.txt")
+        with open(reply_file, "w", encoding="utf-8") as f:
+            f.write("1) B 原字是「己经这样」\n")
+        parsed_json = os.path.join(base, "parsed.json")
+
+        p2 = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "bookflow.py"), "review",
+             "--parse", "--sheet", sheet_json, "--input", reply_file, "--out", parsed_json, "--json"],
+            capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
+        )
+        self.assertEqual(p2.returncode, 0, p2.stderr)
+        parsed = json.loads(p2.stdout)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["updates"][0]["verdict"], "B")
+
+        # 端到端喂给 judge
+        p3 = subprocess.run(
+            [sys.executable, os.path.join(ROOT, "bookflow.py"), "judge",
+             "--work", root, "--input", parsed_json, "--actor", "agent:test", "--json"],
+            capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
+        )
+        self.assertEqual(p3.returncode, 0, p3.stderr)
+        res = json.loads(p3.stdout)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["changed"], 1)
+        doc_after = dec.read(paths.decisions_path(root))
+        self.assertEqual(doc_after["decisions"][0]["verdict"], "B")
+        self.assertEqual(doc_after["decisions"][0]["by"], "agent:test")
 
 
 if __name__ == "__main__":

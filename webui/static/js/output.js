@@ -230,6 +230,8 @@ export function mount(ctx) {
     const issues = Array.isArray(qa.issues) ? qa.issues : [];
     const allCounts = (qa.counts && typeof qa.counts === "object") ? qa.counts : {};
     const truncated = qa.truncated === true;
+    const lowerBound = Array.isArray(qa.lower_bound) ? qa.lower_bound : [];
+    const hasLower = lowerBound.length > 0;
     const byLevel = { error: 0, warn: 0, info: 0 };
     issues.forEach((it) => {
       const lv = it && it.level ? it.level : "info";
@@ -242,7 +244,8 @@ export function mount(ctx) {
       el("h2", { class: "card-title", text: "质检问题" }),
       el("span", { class: "card-sub",
         text: kindTotal
-          ? "检出 " + fmt.num(kindTotal) + " 条；下表是其中 " + fmt.num(issues.length) + " 条明细"
+          ? (hasLower ? "至少 " : "检出 ") + fmt.num(kindTotal) + " 条"
+            + (hasLower ? "（含下界）" : "") + "；下表是其中 " + fmt.num(issues.length) + " 条明细"
           : "明细 " + fmt.num(issues.length) + " 条" }),
       el("span", { class: "spacer" }),
       (byLevel.error || byLevel.warn)
@@ -255,9 +258,15 @@ export function mount(ctx) {
     const kindKeys = Object.keys(allCounts).filter((k) => Number(allCounts[k]) > 0);
     if (kindKeys.length) {
       qaHost.appendChild(el("div", { class: "op-manifest-meta" },
-        kindKeys.map((k) => el("span", { class: "chip",
-          text: QA_KIND_LABELS[k] ? QA_KIND_LABELS[k] + " " + fmt.num(allCounts[k])
-                                  : k + " " + fmt.num(allCounts[k]) }))));
+        kindKeys.map((k) => {
+          const isLb = lowerBound.indexOf(k) >= 0;
+          const lbl = QA_KIND_LABELS[k] || k;
+          return el("span", {
+            class: "chip",
+            title: isLb ? "该类清单在 report.json 已达上限，此计数仅为下界" : "",
+            text: lbl + " " + (isLb ? "≥ " : "") + fmt.num(allCounts[k])
+          });
+        })));
     }
 
     if (!issues.length) {
@@ -285,11 +294,13 @@ export function mount(ctx) {
       )))
     );
     qaHost.appendChild(el("div", { class: "op-table-wrap" }, table));
-    if (truncated) {
+    if (truncated || hasLower) {
+      const lbLabel = hasLower
+        ? "以下类别已截断且计数仅为下界（实际更多）：" + lowerBound.map((k) => QA_KIND_LABELS[k] || k).join("、") + "。"
+        : "明细清单有上限（段落异常 60 条、短行/低置信各 40 条）：上表是样本，不是全量。";
       qaHost.appendChild(el("div", { class: "card-foot" },
         el("span", { class: "faint xs",
-          text: "明细清单有上限（段落异常 60 条、短行/低置信各 40 条）：上表是样本，不是全量。"
-            + "全量请以上面的计数为准，或用 `bookflow.py status` 看重算结果。" })));
+          text: lbLabel + " 重算全量请运行 `bookflow.py status --work <run>`。" })));
     }
   }
 

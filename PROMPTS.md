@@ -122,3 +122,17 @@
 
 **唯一安全的形态是：模型只输出「哪一处、该用哪个字」的结构化判定，改由脚本执行。**
 这样每一处改动都能追溯、能回滚、能统计。
+
+## 实操命令对接
+
+- **候选从哪来（不是所有书都走同一条）**：L1 的题目由三路候选供给，来源见 `report/` 下的文件，
+  **不要假设一定有文字层那一路**。
+  - `disagree`（`disagree.json` / `disagree.dual.json`）：两版**独立 OCR** 互证，差异即「识别错误」证据。
+    纯扫描书的主料，lacan 的 1515 条即此。需要第二套引擎（`run_ocr2.py` → `ocr_tess`）。
+  - `audit`（`audit.json`）：词表 + 形近字置换，找「字数正常但字认错」。四本分别 20 / 2 / 27 / 93 条。
+  - `verify`（`verify.json`）：**PDF 文字层 × OCR** 对账，A 侧是文字层。只有真有文字层的书才有料
+    （实测四本里只有 lacan 的 `usable=true`）；纯扫描书这一路**结构上跑不了**，不是没跑。
+  三路归一后都是同一份 `review/decisions.json`，`source.queue_from` 记着来的哪一路——
+  判 L1 之前先看它，别对着扫描书去找文字层。
+- **P1 批量裁决**：`bookflow.py review --work <run> --pending --n 20 --json` 产对照图与索引 → 模型按 P1 格式回复 → `bookflow.py review --parse --sheet <review-XXXX.json> --input reply.txt --out parsed.json`（命中 `need_line_confirm` 自动降级 `? + L3`）→ `bookflow.py judge --work <run> --input parsed.json --actor "agent:claude"`（并发锁 + 两次改判自动升 L3 锁定 + 确认率/余量提示）。
+- **P3 规则归纳（L2）**：`bookflow.py status --work <run> --json` 查看 `decisions.high_freq_groups`（`>=5` 次）→ `decisions.py rule --work <run> --pattern ... --replacement ... --exclude ...` 干跑预览 → 加 `--apply --base-revision <R>` 写入裁决表（或 WebUI 校对页「L2 规则」弹窗）。

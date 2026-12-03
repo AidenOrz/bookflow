@@ -409,6 +409,54 @@ class TestMergeKeepStatus(unittest.TestCase):
         self.assertEqual(e["verdict"], "A")
         self.assertEqual(e["note"], "人否决")
 
+    def test_human_attribution_by_at_survives_merge(self):
+        """重跑 verify / decisions --merge 保留已有裁决时，by/at/history/L3 不能被抹掉。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L3", "note": "人工确认",
+                              "status": "applied", "by": "人:小王",
+                              "at": "2026-11-28T22:00:00",
+                              "history": [{"verdict": "A", "replacement": None,
+                                           "by": "agent:test", "at": "2026-11-28T21:00:00"}]}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "?",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["by"], "人:小王")
+        self.assertEqual(e["at"], "2026-11-28T22:00:00")
+        self.assertEqual(e["level"], "L3")
+        self.assertEqual(len(e["history"]), 1)
+
+    def test_l3_lock_survives_merge_on_question_verdict(self):
+        """`? + L3 + conflict_locked` 条目跑一次 verify 不能退回 L1、也不能丢锁。
+
+        实测复现（本函数上一版的 bug）：review --parse 把 need_line_confirm 降级成
+        `? + L3`，随后 verify / decisions --merge 只按 verdict 分支决定保留与否，
+        于是 L3 被整条覆盖成 L1、conflict_locked 变成 None——"同一处改判两次就锁给
+        人工"这道防线被自己的合并逻辑静默解封，而且退出码还是 0。
+        """
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "?", "replacement": None,
+                              "level": "L3", "note": "多次改判（已转 L3 人工确认）",
+                              "status": "pending", "by": "agent:claude",
+                              "at": "2026-11-28T22:00:00", "conflict_locked": True,
+                              "history": [{"verdict": "A", "replacement": None},
+                                          {"verdict": "B", "replacement": None}]}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B", "replacement": None,
+                              "level": "L1", "note": "机器候选 B", "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["level"], "L3", "L3 不能被机器候选退回 L1")
+        self.assertTrue(e["conflict_locked"], "锁被静默解封 = agent 又能覆盖了")
+        self.assertEqual(e["verdict"], "?", "锁定条目的结论不许被机器候选改掉")
+        self.assertEqual(e["by"], "agent:claude")
+        self.assertEqual(len(e["history"]), 2)
+
     def test_unjudged_entry_takes_new_candidate(self):
         """旧的是 ? 且没跑过 -> 用新候选（不能因为"保留人工"把备料永远冻住）。"""
         old = {"version": 1, "source": {}, "match": {},

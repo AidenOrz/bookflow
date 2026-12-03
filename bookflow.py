@@ -896,6 +896,11 @@ def _merge_keep_status(old_doc, new_doc):
 
     合并规则（每条都对应一次实测或一次明确的语义决定）：
 
+    0. **协同元信息（by / at / history / level=L3 / conflict_locked）无条件继承**，
+       与下面"保留 or 刷新 verdict"的分支**无关**。它们描述的是"谁判过、改判过几次、
+       是否已锁给人工"，机器这一轮给出什么候选都不影响这些事实。上一版把它们塞在
+       "旧 verdict != ?" 分支里，于是 `? + L3 + conflict_locked`（review --parse 对
+       need_line_confirm 的降级产物）跑一次 verify 就退回 L1、锁被静默解封。
     1. **同 key 时，旧条目的 verdict / replacement / note 优先保留。**
        dec.merge 是「后者覆盖前者」，直接拿它合并会把人工填的 verdict=C +
        replacement 整条换成机器这次的新候选——那份文件是**唯一**保存人工裁决的地方，
@@ -922,11 +927,29 @@ def _merge_keep_status(old_doc, new_doc):
         if not old:
             continue                          # 新增候选：没有旧判断可保留
         old_v = old.get("verdict") or "?"
+        # 规则 0（先于下面所有规则）：**协同元信息无条件继承**。
+        # by/at/history/level=L3/conflict_locked 记的是「谁判过、改判过几次、是否已锁给人工」，
+        # 它们跟机器这一轮给出什么候选**无关**：旧条目上有，就必须原样带过来。
+        # 实测踩过的坑（本函数上一版的 bug）：旧条目是 `? + L3 + conflict_locked`
+        # ——正是 review --parse 对 need_line_confirm 自动降级出来的形态——时，只按
+        # verdict 分支保留，会让 L3 整条退回 L1、conflict_locked 直接变成 None：
+        # 于是「同一处改判两次就锁死给人工」这道防线，在跑一次 verify 之后自己解封。
+        for meta_k in ("by", "at"):
+            if old.get(meta_k):
+                e[meta_k] = old[meta_k]
+        if old.get("history"):
+            e["history"] = list(old["history"])
+        if old.get("level") == "L3" or old.get("conflict_locked"):
+            e["level"] = "L3"
+        if old.get("conflict_locked"):
+            e["conflict_locked"] = True
         # 规则 1+3：旧条目**判过**（verdict != "?"）就整条保留人的判断——包括
         # 新候选这次退化成 "?" 的情况（机器判不出，不等于人判错了）。
         # 旧 status 是 applied/missing 也算"处理过"，同样不拿机器候选盖掉。
+        # 已 conflict_locked 的条目同理按「人工领地」处理：机器重跑只是备料，
+        # 没资格改一条已经锁给人工的判断（否则锁还在、结论却被换掉了）。
         # 规则 4：旧的是 "?" 且没跑过（pending），说明上一轮只是备料，用新候选刷新。
-        if old_v != "?" or old.get("status") in _HUMAN_STATUSES:
+        if old_v != "?" or old.get("status") in _HUMAN_STATUSES or old.get("conflict_locked"):
             e["verdict"] = old_v
             e["replacement"] = old.get("replacement")
             e["note"] = old.get("note") or ""
@@ -999,9 +1022,18 @@ def stage_verify(a):
     **所以这里的 A 不是"OCR"，是文字层。** 下游任何按 verdict 处理的地方，
     都要按这个口径理解（decisions.json 的 note 里也已经写明「A 对/B 对」是相对哪两侧）。
 
-    候选落进 out/disagree.json，再由本阶段转成 out/decisions.json（同一份 schema、
-    同一套 page@y0 主键），之后就是既有的 apply_decisions 闭环——人裁决、回填
-    ocr_merged、md 优先读它（ocr_merged 在 OCR_DIRS 里排在 ocr_text 之前，见那里）。
+    候选落进 out/verify.json，再由本阶段（或 decisions --from disagree）转成
+    out/decisions.json（同一份 schema、同一套 page@y0 主键），之后就是既有的
+    apply_decisions 闭环——人裁决、回填 ocr_merged、md 优先读它（ocr_merged 在
+    OCR_DIRS 里排在 ocr_text 之前，见那里）。
+
+    ## 为什么产物叫 verify.json 而不是 disagree.json
+
+    本阶段和 stage_disagree 调的是同一个 disagree.py，上一版两处都往
+    report/disagree.json 写。于是「这个文件在」被 runs._infer_stages 当成
+    「verify 跑过」——实测 runs/hegel 的 verify 就这么显示成 ok：它根本没有
+    ocr_text，跑的是双引擎 disagree。文件名是唯一能在事后区分这两件事的线索，
+    所以产物名要跟着阶段走，不跟着被复用的那个脚本走。
     """
     check_dict()
     text_dir = paths.ocr_dir(a.work, TEXTLAYER_DIR)
@@ -1012,14 +1044,15 @@ def stage_verify(a):
         sys.exit("verify 需要 OCR 结果做对照：找不到 %s\n"
                  "  纯文字层不想跑 OCR 的话用 --text-layer only。" % ocr_side)
     out = paths.report_dir(a.work, create=True)
+    cand = os.path.join(out, "verify.json")
     sh([PY, os.path.join(HERE, "disagree.py"),
         "--a", text_dir, "--b", ocr_side,
-        "--out", os.path.join(out, "disagree.json"),
-        "--txt", os.path.join(out, "disagree.txt")])
+        "--out", cand,
+        "--txt", os.path.join(out, "verify.txt")])
 
     import decisions as dec
     dst = a.out or paths.decisions_path(a.work)
-    picked = dec.load_any(os.path.join(out, "disagree.json"), kind="disagree",
+    picked = dec.load_any(cand, kind="disagree",
                           report=os.path.join(out, "report.json"),
                           ocr=text_dir)
     if os.path.exists(dst):
@@ -1034,7 +1067,7 @@ def stage_verify(a):
     print("  口径：A 侧 = %s（文字层，没有识别错误）；B 侧 = %s（OCR 识别结果）。"
           "verdict=A 保留文字层、verdict=B 采用 OCR、? 要人看图"
           % (TEXTLAYER_DIR, os.path.basename(ocr_side)))
-    print("  分歧明细 -> out/disagree.json；裁决后回填："
+    print("  分歧明细 -> report/verify.json；裁决后回填："
           "python apply_decisions.py --work %s --apply" % a.work)
 
 
@@ -1611,14 +1644,23 @@ def stage_decisions(a):
     import decisions as dec
     out = paths.report_dir(a.work, create=True)
     dst = a.out or paths.decisions_path(a.work)
+    # disagree 有两份候选，格式完全一样，区别只在「A 侧是谁」：
+    #   disagree.json = stage_disagree（两个独立 OCR 互证）
+    #   verify.json   = stage_verify  （文字层 × OCR 对账）
+    # 两者都算 --from disagree，因为对 decisions 来说它们的 schema 与语义相同。
+    # 顺序按「双引擎优先」：两版独立 OCR 的分歧才是真正的识别错误证据，
+    # 文字层那一路只是同一批字被抽了两次。
     src_map = {
-        "disagree": os.path.join(out, "disagree.json"),
-        "audit": os.path.join(out, "audit.json"),
-        "queue": os.path.join(out, "review_queue.json"),
+        "disagree": (os.path.join(out, "disagree.json"),
+                     os.path.join(out, "verify.json")),
+        "audit": (os.path.join(out, "audit.json"),),
+        "queue": (os.path.join(out, "review_queue.json"),),
     }
-    p = src_map[a.from_]
+    cands = src_map[a.from_]
+    p = next((c for c in cands if os.path.exists(c)), cands[0])
     if not os.path.exists(p):
-        sys.exit("找不到候选来源 %s（先跑 %s 阶段）" % (p, a.from_))
+        sys.exit("找不到候选来源 %s（先跑 %s 阶段；也找过 %s）"
+                 % (p, a.from_, "、".join(os.path.basename(c) for c in cands[1:]) or "无备选"))
     picked = dec.load_any(p, kind=a.from_,
                           report=os.path.join(out, "report.json"),
                           ocr=ocr_dir(a))
@@ -1723,6 +1765,7 @@ _PDF_DERIVED_DIRS = ("pages", "ocr", "ocr_fix", "ocr_alt", "ocr_medium",
                      "ocr_merged", "ocr_layout", "ocr_text", "ocr_text_raw")
 _PDF_DERIVED_REPORTS = ("book.md", "report.json", "qa.txt", "review.png",
                         "audit.json", "audit.txt", "disagree.json", "disagree.txt",
+                        "verify.json", "verify.txt",
                         "disagree.han.json", "disagree.symbol.json", "disagree.align.json")
 
 
@@ -1896,11 +1939,47 @@ def _agent_stage(a):
             argv += ["--json"]
         if a.check:
             argv += ["--check"]
+        if getattr(a, "compare", ""):
+            argv += ["--compare", a.compare]
         return _status.main(argv)
 
-    # review：切片图必须由 review_sheet.py 产出（它复用 server.crop_png 的裁图口径，
+    if a.stage == "judge":
+        import decisions as _dec
+        argv = []
+        if a.work:
+            argv += ["--work", a.work]
+        if a.out:
+            argv += ["--decisions", a.out]
+        if getattr(a, "input_file", ""):
+            argv += ["--input", a.input_file]
+        if getattr(a, "base_revision", None) is not None:
+            argv += ["--base-revision", str(a.base_revision)]
+        if getattr(a, "lease_token", ""):
+            argv += ["--lease-token", a.lease_token]
+        if getattr(a, "actor", ""):
+            argv += ["--actor", a.actor]
+        if getattr(a, "force_l3", False):
+            argv += ["--force-l3"]
+        if a.as_json:
+            argv += ["--json"]
+        return _dec.submit_cli(argv)
+
+    # review：切片图与回复解析必须由 review_sheet.py 产出（它复用 server.crop_png 的裁图口径，
     # 本文件不该再抄一份）。这里只做参数翻译。
     import review_sheet
+    if getattr(a, "parse", False):
+        sheet = getattr(a, "sheet", "") or ""
+        if not sheet:
+            sys.exit("review --parse 需要 --sheet <review-XXXX.json>")
+        argv = ["parse", "--sheet", sheet]
+        if getattr(a, "input_file", ""):
+            argv += ["--input", a.input_file]
+        if a.out:
+            argv += ["--out", a.out]
+        if a.as_json:
+            argv += ["--json"]
+        return review_sheet.main(argv)
+
     if not a.work:
         sys.exit("review 阶段需要 --work（run id 或工作目录）")
     # run id 归一：`status` 已经能接受裸 id（`--work lacan`），review 不能例外——
@@ -1910,6 +1989,17 @@ def _agent_stage(a):
     work = _status._resolve_any(a.work, paths.repo_root()) or a.work
     argv = ["--work", work, "--start", str(a.start), "--n", str(a.n),
             "--only", a.only]
+    rfrom = getattr(a, "review_from", "") or ""
+    if rfrom:
+        argv += ["--from", rfrom]
+    if getattr(a, "pending", False):
+        argv += ["--pending"]
+    if getattr(a, "group", ""):
+        argv += ["--group", a.group]
+    if getattr(a, "by", ""):
+        argv += ["--by", a.by]
+    if getattr(a, "tiles", False):
+        argv += ["--tiles"]
     if a.as_json:
         argv += ["--json"]
     if a.list_only:
@@ -1922,7 +2012,7 @@ def _agent_stage(a):
 def build_args(**kw):
     """造一个阶段函数认识的 args 命名空间（测试与 WebUI 共用）。
 
-    为什么需要它：阶段函数读 ~BT~a.work / a.dpi / a.text_layer~BT~ 等十几个字段，
+    为什么需要它：阶段函数读 `a.work / a.dpi / a.text_layer` 等十几个字段，
     而 argparse 是唯一的生产者。测试里手写 Namespace 会漏字段（漏一个就是
     AttributeError，且只在特定分支触发）；WebUI 里手写 Namespace 更危险——
     它会**猜**参数语义，猜错的表现是"选源悄悄变了"。
@@ -1938,8 +2028,13 @@ def build_args(**kw):
         "do_import": "", "only": "eyes", "conservative_fix": False,
         "limit_pages": 0, "port": 0, "no_open": False,
         # status / review / doctor 三个给 agent 用的阶段
-        "as_json": False, "all_runs": False, "check": False,
+        "as_json": False, "all_runs": False, "check": False, "compare": "",
         "start": 0, "n": 20, "list_only": False, "out_dir": "",
+        "tiles": False, "review_from": "",
+        "pending": False, "group": "", "by": "",
+        "parse": False, "sheet": "",
+        "input_file": "", "base_revision": None, "lease_token": "",
+        "actor": "", "force_l3": False,
         "_explicit_textlayer": False, "stage": "",
     }
     defaults.update(kw)
@@ -1951,11 +2046,12 @@ def main():
     ap.add_argument("stage", choices=["render", "textlayer", "ocr", "repair", "layout",
                                       "md", "audit", "epub", "all", "prune", "disagree",
                                       "decisions", "table", "verify", "ui",
-                                      # 下面三个是**给 agent 的入口**，不产出成书：
+                                      # 下面四个是**给 agent 的入口**，不产出成书：
                                       #   status  一本书/全部书的机器可读状态汇总
                                       #   review  把待裁决候选切成「一屏 N 条」的对照图 + 索引
+                                      #   judge   无头批量提交裁决（带 revision 与 lease 保护）
                                       #   doctor  只做环境自检（等价于 status --check 的缺省部分）
-                                      "status", "review", "doctor"])
+                                      "status", "review", "judge", "doctor"])
     ap.add_argument("--pdf", help="源 PDF")
     ap.add_argument("--work", default="", help="工作目录（ui 阶段可省略）")
     ap.add_argument("--title", default="")
@@ -1995,9 +2091,9 @@ def main():
     ap.add_argument("--ocr-alt", default="",
                     help="第二版 OCR 结果子目录（相对 --work），disagree 阶段必需，如 ocr_alt。"
                          "它**不参与** OCR_DIRS 选源竞争，只作 --b 侧输入")
-    ap.add_argument("--from", dest="from_", default="disagree",
-                    choices=["disagree", "audit", "queue"],
-                    help="decisions 阶段的候选来源")
+    ap.add_argument("--from", dest="from_", default=None,
+                    choices=["disagree", "audit", "queue", "decisions"],
+                    help="decisions 阶段（disagree/audit/queue）或 review 阶段（decisions/audit/disagree）的候选来源")
     ap.add_argument("--out", default="", help="decisions 阶段的输出路径")
     ap.add_argument("--merge", action="store_true",
                     help="decisions 阶段合并进已有 decisions.json（按 page@y0 去重）")
@@ -2025,6 +2121,8 @@ def main():
                     help="status 阶段：汇总 runs/ 下全部书目")
     ap.add_argument("--check", action="store_true",
                     help="status 阶段：附带环境自检（依赖与外部命令，缺什么会让哪个阶段跑不了）")
+    ap.add_argument("--compare", default="",
+                    help="status 阶段：对比变更前的 status --json 快照文件，输出指标变化")
     ap.add_argument("--start", type=int, default=0,
                     help="review 阶段：从第几条候选开始（默认 0）")
     ap.add_argument("--n", type=int, default=20,
@@ -2033,16 +2131,50 @@ def main():
                     help="review 阶段：只列批次规划，不出图")
     ap.add_argument("--out-dir", default="",
                     help="review 阶段：切片图与索引的落地目录（默认 report/）")
+    ap.add_argument("--tiles", action="store_true",
+                    help="review 阶段：额外把每条单独导出成单条切片 PNG")
+    ap.add_argument("--pending", action="store_true",
+                    help="review 阶段：只切未裁决条目（verdict=='?' 且 status=='pending'）")
+    ap.add_argument("--group", default="",
+                    help="review 阶段：只切指定错字对分组（如 已→己）")
+    ap.add_argument("--by", default="",
+                    help="review 阶段：按归属过滤（none / agent / rule / human / 具体名字）")
+    ap.add_argument("--parse", action="store_true",
+                    help="review 阶段：把 P1 文本/JSON 回复结合 --sheet 索引转成 judge 提交 JSON")
+    ap.add_argument("--sheet", default="",
+                    help="review --parse 阶段：review-XXXX.json 索引路径")
+    ap.add_argument("--input", dest="input_file", default="",
+                    help="judge / review --parse 阶段：输入文件路径（或 - 从 stdin 读）")
+    ap.add_argument("--base-revision", dest="base_revision", default=None,
+                    help="judge 阶段：并发保护基线 revision")
+    ap.add_argument("--lease-token", dest="lease_token", default="",
+                    help="judge 阶段：活跃租约 token")
+    ap.add_argument("--actor", default="",
+                    help="judge 阶段：提交者归属（如 agent:claude / 人:小王）")
+    ap.add_argument("--force-l3", dest="force_l3", action="store_true",
+                    help="judge 阶段：允许覆盖已锁定的 L3 条目")
     a = ap.parse_args()
+    if a.stage == "review":
+        if a.from_ == "queue":
+            sys.exit("review 阶段 --from 只支持 decisions / audit / disagree")
+        a.review_from = a.from_ or ""
+        a.from_ = "disagree"
+    else:
+        if a.from_ == "decisions":
+            sys.exit("decisions 阶段 --from 只支持 disagree / audit / queue")
+        a.review_from = ""
+        if a.from_ is None:
+            a.from_ = "disagree"
 
     # 参数校验放在建目录之前：参数错了就一个字节都别写，
     # 否则用户看到的是"多了一个空工作目录 + 一条报错"，还得手工清。
-    # ---- status / doctor / review：给 agent 的三个入口 ----
+    # ---- status / doctor / review / judge：给 agent 的四个入口 ----
     # 必须放在「--work 必填」「check_env 拦依赖」之前：
     #   * doctor 的用途就是在依赖缺失时也能跑完并说清缺什么，被 check_env 拦下就没意义了；
     #   * status 只读文件、不 import OCR 依赖（它按需 import bookflow）；
-    #   * review 要 Pillow（裁图），但它自己会说缺什么，不该被 check_env 按 ocr 阶段拦。
-    if a.stage in ("status", "doctor", "review"):
+    #   * review 要 Pillow（裁图），但它自己会说缺什么，不该被 check_env 按 ocr 阶段拦；
+    #   * judge 只读写 decisions.json，不跑 OCR/渲染。
+    if a.stage in ("status", "doctor", "review", "judge"):
         return _agent_stage(a)
 
     # ui 阶段不需要 --work，也不需要 PDF：它起的是本地面板，工作目录从界面里选
@@ -2107,7 +2239,7 @@ def main():
         # 每个阶段都过 stage_manifest.stage：它只做旁路记录（ok/degraded/failed + 耗时），
         # 失败时照常向上抛。没有这层，"跑到哪了"只能靠猜目录（IO-CONVENTIONS §2 O5）。
         stage_manifest.stage(a.work, "render", lambda: stage_render(a),
-                             count_of=lambda _r: len(_page_jsons(paths.pages_dir(a.work))))
+                             count_of=lambda _r: len(_rendered_pages(paths.pages_dir(a.work))))
         # 文字层：默认 verify（抽出来与 OCR 交叉验证）；off 时这一段一个字节都不碰。
         tl_ok = False
         if a.text_layer != "off":

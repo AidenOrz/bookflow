@@ -2,6 +2,7 @@
 
 把中文扫描书还原成**可跳转、可重排**的 EPUB 3.0。整条链路本地运行，不上传任何页面。
 
+> 依赖与解释器见 [ENVIRONMENT.md](ENVIRONMENT.md)（**唯一事实源**）；
 > 详细设计与决策见 [architecture.md](architecture.md)；
 > 当前进度与下一步见 [HANDOFF.md](HANDOFF.md)；
 > 踩过的坑与事实速查见 [MEMORY.md](MEMORY.md)；
@@ -19,9 +20,11 @@ PDF→EPUB 是两个异质任务：**像素→文字**（OCR，占 80% 工作量
 ## 快速开始
 
 ~~~powershell
-# 依赖见 requirements.txt（建议装进虚拟环境）
-# $py 换成装好依赖的 Python 解释器路径
+# 依赖、解释器选择与自检见 [ENVIRONMENT.md](ENVIRONMENT.md)（唯一事实源）
+# 要点：PATH 上的 python 未必装了 rapidocr，先 doctor 确认再填 $py
+# $py 换成**装好依赖**的解释器路径
 $py = "python"
+& $py bookflow.py doctor     # 退出码 0 = 必需依赖齐全
 
 # 全流程
 & $py bookflow.py all --work ./run1 --pdf "D:/books/某书.pdf" \
@@ -51,11 +54,12 @@ $py = "python"
 | audit | `bookflow.py audit` | 词表+形近字置换找替换型错字，**按 PDF 页码排序**出清单与对照图（不自动改） |
 | epub | `bookflow.py epub` | EPUB3 + 三级目录 + **弹窗脚注** + 自校验 + 封面（`epub3.py`） |
 | prune | `bookflow.py prune` | 删除可重生成的中间产物 |
-| verify | `bookflow.py verify` | 文字层与 OCR 交叉验证（`disagree.py` 的 A=文字层 / B=OCR），分歧进 `decisions.json` |
-| disagree | `disagree.py --a <主 OCR> --b <第二 OCR>` | 双引擎交叉比对，产出候选清单并**自带分桶**（han 进人工队列 / symbol、align 只作诊断）。**不在 `all` 里**：需要第二版 OCR |
+| verify | `bookflow.py verify` | 文字层与 OCR 交叉验证（`disagree.py` 的 A=文字层 / B=OCR），分歧进 `decisions.json`。产物是 `report/verify.json`（**不再与 disagree 共用文件名**）。**纯扫描书没有文字层，这一步结构上跑不了**——那类书的候选来自 `disagree`（双引擎）与 `audit`（形近字） |
+| disagree | `disagree.py --a <主 OCR> --b <第二 OCR>` | 双引擎交叉比对，产出候选清单并**自带分桶**（han 进人工队列 / symbol、align 只作诊断）。**不在 `all` 里**：需要第二版 OCR。与 `verify` 调的是同一个脚本，区别只在「A 侧是谁」——这是纯扫描书**唯一**能产出候选的比对通道 |
 | decisions | `bookflow.py decisions --from disagree` | 把各路候选（disagree/audit/旧队列）归一成 `review/decisions.json` |
 | table | `bookflow.py table` / `--import` | 校对清单 ↔ **人填的 Markdown 表格**：只填「判定」「替换整行」两列，按词对分组、组头一次定一组 |
-| **ui** | `bookflow.py ui` | **本地 Web 工作台**：任务列表、新建任务（三方案 + 参数确认）、处理进度（SSE）、键盘驱动校对、成品检视。不需要 `--work`，任务从界面里选 |
+| **ui** | `bookflow.py ui` | **本地 Web 工作台**：任务列表、新建任务（三方案 + 参数确认）、处理进度（SSE）、键盘驱动校对（含租约锁定/接管、归属历史、L2 规则弹窗）、成品检视。不需要 `--work`，任务从界面里选 |
+| **status / review / judge / doctor** | `bookflow.py status\|review\|judge\|doctor` | **人机协同与机器可读入口**：汇总进展与协同分布（支持 `--compare`）、切对照图与解析回复（`--pending`/`--group`/`--by`/`--parse`）、无头提交裁决、依赖自检（契约见 [../AGENTS.md](../AGENTS.md)） |
 | manifest | 每个阶段自动记 | 把「这次是怎么跑出来的」写进 `<work>/manifest.json`：输入 sha256、全部参数、每阶段 status/耗时。**旁路记录，写不进去不影响出书**；WebUI 重跑阶段时反过来**从它恢复参数** |
 | 运行记录 | 每次起作业自动记 | `<work>/commands.jsonl` 追加**实际执行的完整命令行**（WebUI 与 CLI 同格式）。`manifest.params` 是归一后的字段集合，看不出这次带的是 `--force` 还是 `--new-run` |
 
@@ -92,12 +96,19 @@ PDF 里**自带的文字层**比 OCR 更快更准，但质量参差不齐，所�
 
 | 值 | 行为 | 用在什么时候 |
 |---|---|---|
-| `verify`（默认） | 抽文字层 + 跑 OCR，`disagree.py` 比对（A=文字层、B=OCR），分歧进 `decisions.json`；**正文用文字层** | 绝大多数书 |
+| `verify`（默认） | 抽文字层 + 跑 OCR，`disagree.py` 比对（A=文字层、B=OCR），分歧先落 `report/verify.json` 再归一进 `decisions.json`；**正文用文字层** | 有可用文字层的书 |
 | `only` | 只抽文字层，完全不跑 OCR | 确认有完好文字层的书（快 40 倍）；文字层覆盖不足 95% 会拒绝并给出改跑 `verify` 的提示 |
 | `off` | 不碰文字层，行为与本功能上线前**逐字节一致** | 纯扫描书、复现旧结果 |
 
 实测（927 页有文字层的书）：`pdftotext` **7.9 秒 / 623,310 汉字 / 672.4 汉字每页**，
 OCR 同规模约 17.6 秒/页 × 927 ≈ 4.5 小时。抽样 13 页逐字对比，文字层与 OCR 相似度 **98.85%**。
+
+**纯扫描书（本项目主力场景）没有文字层，`verify` 这一路是零产出**：它的 A 侧就是文字层。
+实测四本里 `sengguan` 的文字层 10.0 汉字/页（`usable=false`）、`guixun`/`hegel` 连 `ocr_text/`
+目录都没有，只有 `lacan`（488.9 汉字/页）真有料。这类书的校对候选来自 **`disagree`**
+（两版独立 OCR 互证，需要 `run_ocr2.py` 的第二引擎）与 **`audit`**（形近字）。
+`status` 会在 `usable=false` 时直接说明这一点（`problems.kind = verify_not_applicable`），
+不要把这句读成「还没跑、重跑一次就好」。
 
 选源优先级 `OCR_DIRS = ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr`：
 `ocr_layout` 多了 region 标签（脚注抽取要它）；`ocr_merged` 是**人工裁决过**的，
@@ -400,12 +411,9 @@ EPUB3 有专门的脚注语义，主流阅读器（Apple Books / Thorium / Kobo�
 python -m unittest discover -s tests -v
 ~~~
 
-**498 个用例**（test_textlayer_cli 53 + test_layout 48 + test_decisions 47 +
-test_lease 44 + test_stage_run 38 + test_review_sheet 28 + test_textlayer 28 +
-test_webui 27 + test_split_disagree 24 + test_status 22 + test_migrate_layout 20 +
-test_paths 15 + test_run_ocr2 14 + test_make_table 13 + test_outline_robust 13 +
-test_epub3 12 + test_layout_tiers 11 + test_manifest_stage 11 + test_pagedoc 11 +
-test_pdf_robust 11 + test_report_qa 4 + test_smallfixes 4）。
+用例数**不写死在这里**（每轮都在加，写一个数第二天就过期）——以命令输出为准。
+想看每个模块各有多少条，跑 `python -m unittest discover -s tests -v 2>&1 | Select-String "Ran|ok$"`。
+需要基线时看当轮 `docs/HANDOFF.md` 的记录，那里是**当时**的快照，不是今天的承诺。
 
 用例数少不代表查得少：同一判据的正例/反例/边界合进一个方法用 `subTest` 分跑。
 2026-11-20 那轮精简时，**303 个用例执行 2483 次断言**，比合并前 450 个用例的

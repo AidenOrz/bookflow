@@ -246,7 +246,15 @@ export function mount(ctx) {
       : list.filter((s) => s && (s.status === "ok" || s.status === "degraded" || s.status === "skipped")).length;
     const total = typeof p.total === "number" && p.total ? p.total : STAGES.length;
     const percent = typeof p.percent === "number" ? p.percent : (total ? (100 * done) / total : 0);
-    return { done: done, total: total, percent: percent, current: p.current || "" };
+    // 「当前阶段」只对**能跑**的阶段有意义：进度接口的 current 是「第一个没做完的阶段」，
+    // 而它可能是这本永远跑不了的阶段（纯扫描书的核对、没源 PDF 的文字层）。
+    // 实测《中国僧官制度史》因此显示「当前阶段 核对」，可它这一步结构上就跑不了。
+    // 与 status.py 的同一处口径保持一致（那边叫 cur_ok）。
+    const cur = p.current || "";
+    const curRec = cur ? stageOf(task, cur) : null;
+    const curOk = !!curRec && curRec.can_run !== false;
+    return { done: done, total: total, percent: percent,
+             current: curOk ? cur : "", currentBlocked: cur && !curOk ? cur : "" };
   }
 
   function elapsedOf() {

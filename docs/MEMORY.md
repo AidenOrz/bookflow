@@ -5,14 +5,14 @@
 
 ## 环境事实（开发机，非硬性要求）
 
-| 项 | 值 |
-|---|---|
-| Python | 3.13（PATH 上的是 anaconda，**没有** rapidocr，别用它跑本项目） |
-| 依赖 | rapidocr 3.10 + onnxruntime-directml + Pillow + numpy + jieba + rapid_layout |
-| 第二 OCR | tesseract 5.4（`C:\Program Files\Tesseract-OCR`，语言包在 `E:\ocr-venv\tessdata`） |
-| GPU | RTX 3060 Laptop 6GB，只有 `DmlExecutionProvider` |
-| poppler | `pdftoppm` / `pdftotext` / `pdfinfo` 必须在 PATH 上 |
-| 样式表 | `assets/style.css`；EPUB 由自带的 `epub3.py` 构建，无 pandoc 依赖 |
+**依赖、版本、缺什么挡哪个阶段，全部见 [ENVIRONMENT.md](ENVIRONMENT.md)**，本节不再抄一份
+（抄了就会分叉：这里写"别用 PATH 上的 anaconda"，README 的示例却把 `$py` 设成 `python`）。
+只留两条最容易出错、和代码无关的：
+
+- **PATH 上的 `python` 未必是装好 OCR 依赖的那个。** 断言"某依赖没装"之前先跑
+  `doctor` 看它打印的解释器路径——曾经在 anaconda 上得出"缺 jieba"的结论，
+  而项目真环境 `E:\ocr-venv` 里两周前就装好了。
+- 样式表用 `assets/style.css`；EPUB 由自带的 `epub3.py` 构建，**不依赖 pandoc**。
 
 ## 约定
 
@@ -429,6 +429,16 @@ key 是 `page@y0`，实测 p-060「情况 A / 情况 B」、p-262「2 / 3」两�
 拼图参数实测：`context=1` + 统一 1200 宽 → 单条中位 2087×269 / 73 KB，20 条一批 1200×4878 / 1719 KB；
 `context=5`（`crop_png` 默认）拼 20 条是 1200×14501，模型吃不下。
 
+### 93. 「同一目录的页来自同一次运行」是个会被补齐页打破的假设
+`disagree.source_identity()` 与 `status._producers()` 都只抽样前 8 页推 producer，
+理由是「一个目录一种 producer」。但 `ocr_text` 是**混血目录**：正文是 PDF 文字层
+（`pdftotext`），没有文字层的页由 `ensure_textlayer_coverage` 拿 OCR 补齐
+（`rapidocr-repair`）。实测 `runs/lacan` = 286 页 pdftotext + 24 页 rapidocr-repair，
+而**排序后前 8 页里恰好 5 页是补齐页**，于是 `verify` 把 A 侧印成「rapidocr-repair」——
+正好把「A 侧 = 文字层」这个口径说反（verify 的全部 verdict 语义都建立在它之上）。
+两处都改成逐页统计：310 页 0.05 秒（热缓存），六个目录合计 0.29 秒，省这几十毫秒不值得；
+混血时描述串**必须全报**两边的页数，只报多数派等于把「哪几页不是文字层」藏起来。
+
 ## 容易误判的地方
 - **「成书汉字变少」不等于丢了内容**：段落边界变化、版权页去重都会减少字数。核对用不重叠的固定
   长度块做包含检查，别用相邻行 diff。
@@ -458,3 +468,52 @@ key 是 `page@y0`，实测 p-060「情况 A / 情况 B」、p-262「2 / 3」两�
 无 `pages/` 那档字符更多：4 张图降级成 table 块、把图区的 OCR 文字保留了下来（汉字多 151）。
 三本书的文件字节哈希（2026-11-16 实测）：僧官 `0BA1E017…`、规训 `E5053BDD…`、黑格尔 `320A586E…`。
 **规训的哈希在本轮改动前后逐字节不变**，这是「没有副作用」的锚点。
+
+## 2026-11-30 协同开发新增事实与踩坑
+
+- **`decisions.LEVELS` 必须覆盖 `L0/L1/L2/L3`**：早先 `LEVELS = ("L1", "L3")` 会让 `_norm_entry()` 把测试与 L2 规则写入的 `"L2"` 静默抹成 `"L1"`。已扩展为 `("L0", "L1", "L2", "L3")`；同时 `decisions.submit()` 的幂等跳过判断必须检查目标 `level` 是否变化（否则将已有 `?` 升级到 `L3` 会被跳过）。
+- **可选字段零填充契约不变**：`occ`、`need_line_confirm`、`by`、`at`、`history`、`conflict_locked` 与顶层 `lease` 缺失时不补空值/null，以保持既有裁决表与无修改写盘的逐字节幂等。
+- **前端 ES module 静态语法检查**：`proofread.js` 第 474 行曾有跨行未闭合字符串导致整模块解析失败；改动 `webui/static/js/*.js` 后必跑 `node --check`。
+- **切图选源优先级**：`review_sheet.crop_tile()` 必须传 `prefer_src=doc["source"]["a"]` 给 `crop_png()`，否则 `ocr_layout` 里的窄框或不同 y0 划分会盖住产出裁决表的 `ocr_fix`。
+
+## 2026-12-02 复盘：L3 防线的两处自伤
+
+- **"谁是 agent"必须是白名单，方向反了防线就没了**：`_is_agent_actor()` 原来只认
+  `agent:`/`agent/` 前缀，于是 CLI 默认 actor `"cli"`、WebUI 默认 `"webui"`、
+  L2 规则的 `"rule:l2:*"` 全被判成"人"。实测同一份 `conflict_locked` 条目下
+  `agent:claude` 被拦住、`cli` 与 `webui` 却 `ok=True` 写进去。
+  现在反过来：只有 `人:`/`human:` 前缀（或活跃租约 `role="human"`）算人，**其余一律按 agent**，
+  要覆盖必须显式 `--force-l3`。推论：`_actor_kind()` 的统计口径必须同源，否则
+  "提交时按 agent 拦下、统计时又算成人判"，界面上的"人机占比"就是假的。
+- **协同元信息不能挂在 verdict 分支下面**：`_merge_keep_status()` 原来只在
+  "旧 verdict != ?" 时保留 `level=L3`，`conflict_locked` 根本没搬。而
+  `review --parse` 对 `need_line_confirm` 的降级产物正是 `? + L3 + conflict_locked`——
+  跑一次 `verify`/`decisions --merge` 就退回 L1、锁变成 `None`，**退出码还是 0**。
+  约定：`by/at/history/level=L3/conflict_locked` **无条件继承**，与是否刷新 verdict 无关。
+- **升级是事件，不是状态**：`submit()` 里 `if len(hist) >= 2` 在锁定后仍成立，
+  于是第 4、5 次改动继续往 `escalated_l3` 里追加，调用方以为又新锁了一批。
+  要判 `was_locked`，只有首次升级上报一次。
+- **锁超时要翻成"可重试"，不能落 500**：`locked()` 抛的是裸 `TimeoutError`，
+  `_dispatch` 的兜底 `except Exception` 把它变成 500「后端异常」。现在有专门的
+  `decisions.LockTimeout` → 409；CLI 侧 `_lock_timeout()` → 退出码 2。
+- **回填的基准是磁盘，不是内存快照**：`apply_decisions.writeback(doc, ...)` 的 `doc`
+  是回填开始时的快照，回填期间别人提交的裁决会被整份覆盖掉。锁只保证"同时只有一方在写"，
+  **不保证"你手里的快照还新"**；锁内必须重新读盘再叠 status。
+- **可选阶段的 failed 不许把书判成"走不动"**：`_next_action()` 原来遍历全部 stages 找 failed，
+  而 `ESSENTIAL` 只含 `render/ocr/md/audit/epub`。实测 `runs/lacan`：EPUB 3.1 MB 早已产出、
+  716 条待裁决等着人，只因为缺 `jieba` 让 `verify` 记了一条 failed，`status --json` 就退出码 3、
+  `next` 指向 `verify`、`problems` 里一条 error「先修 verify」。`stage_verify_guarded` 的 docstring
+  和 `ESSENTIAL` 的注释都写着「失败也不能挡住出书」——**状态汇总没遵守自己写的契约**。
+  修法：failed 分支只扫 `ESSENTIAL`；可选阶段的失败改成 `kind=optional_stage_failed / level=warn`，
+  「不挡路」与「不隐瞒」要同时成立，缺一半都会误导人。
+- **两个阶段共用一个产物文件名，事后就分不清谁跑过**：`stage_verify` 与 `stage_disagree` 都调
+  `disagree.py`，默认输出都是 `report/disagree.json`，而 `runs._infer_stages` 拿「文件在」当
+  「verify 跑过」。实测 `runs/hegel` 的 verify 因此显示 `ok`——它连 `ocr_text/` 目录都没有，
+  跑的是双引擎 disagree。修法：verify 改写 `report/verify.json`，推断判据对着**本阶段自己的产物**；
+  读候选的三处（`decisions --from disagree`、`review_sheet`、`split_disagree`）按
+  `disagree.dual.json` → `disagree.json` → `verify.json` 依次回退（同 schema，只差 A 侧是谁）。
+- **纯扫描书的主料不在 verify 里**：verify 的 A 侧是 PDF 文字层，扫描件没有，所以它在主力场景
+  结构上跑不了（`sengguan` 文字层 10.0 汉字/页、`ocr_text/` 只有一个 meta）。候选来自另外两条：
+  `disagree`（双引擎互证，lacan 的 1515 条就是它产的）与 `audit`（形近字，四本都有产物）。
+  状态命令现在会在 `usable=false` 时报 `kind=verify_not_applicable`，明说「不是故障」并指出这两条路——
+  只说「先跑文字层」会让人反复重跑一个永远跑不出东西的阶段。

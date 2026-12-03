@@ -29,21 +29,24 @@ PDF→EPUB 其实是**两个异质任务**：像素→文字（OCR，占 80% 工
 | [docs/README.md](docs/README.md) | 快速开始、阶段命令、实测数据、引擎选型、已知限制 |
 | [docs/architecture.md](docs/architecture.md) | 系统目标与边界、架构图、模块清单、数据契约、关键设计决策 |
 | [docs/HANDOFF.md](docs/HANDOFF.md) | 当前进度、已修问题清单、下一步 |
+| [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | **依赖与解释器（唯一事实源）**：装什么、缺了哪个阶段跑不了、怎么用 `doctor` 自检 |
 | [docs/MEMORY.md](docs/MEMORY.md) | 事实速查、约定、踩过的坑（每条都有真实案例） |
 | [docs/LAYOUT.md](docs/LAYOUT.md) | **目录分层与输出规范（已实现）**：三种布局、四类产物边界、manifest、迁移工具 |
 | [docs/IO-CONVENTIONS.md](docs/IO-CONVENTIONS.md) | 上面那份规范的**论证与实测依据**（问题清单、命名规则、迁移路线） |
 | [webui/API.md](webui/API.md) | WebUI 前后端 API 契约（已冻结） |
 | [AGENTS.md](AGENTS.md) | **给 AI agent 的接入契约**：标准入口、状态 JSON 字段、退出码、协同约定 |
 | [PROMPTS.md](PROMPTS.md) | 分级裁决策略与提示词（L0~L3） |
-| [REVIEW.md](REVIEW.md) | 2026-11-12 的审阅报告（问题清单与证据） |
 | [docs/REVIEW-2026-11-18.md](docs/REVIEW-2026-11-18.md) | 2026-11-18 的审阅报告（6 项，已全部修复） |
 
 ## 30 秒上手
 
-先用 `requirements.txt` 装依赖（建议装进虚拟环境），另外需要 poppler 的 `pdftoppm` 在 PATH 上。
+依赖、解释器选择与自检方式见 **[docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)**。
+一句话：**PATH 上的 `python` 未必是装好 OCR 依赖的那个**，先用 `doctor` 确认，
+再把它填进下面的 `$py`。
 
 ~~~powershell
-# $py 换成装好依赖的 Python 解释器路径
+# $py 换成**装好依赖**的解释器路径，例如 E:\ocr-venv\Scripts\python.exe
+# 先验证：& $py bookflow.py doctor   → 退出码 0 才说明必需依赖齐全
 $py = "python"
 
 # 图形界面（本地工作台：方案、处理进度、校对、成品）
@@ -65,8 +68,12 @@ $py = "python"
 # 环境自检：缺什么会让哪个阶段跑不了
 & $py bookflow.py doctor
 
-# 把待裁决项切成「一屏 20 条」的对照图 + 索引，交给多模态模型
-& $py bookflow.py review --work runs/lacan --n 20 --json
+# 把待裁决项切成「一屏 20 条」的对照图 + 索引，交给多模态模型（支持 --pending/--group/--by）
+& $py bookflow.py review --work runs/lacan --pending --n 20 --json
+
+# 解析模型 P1 回复文本/JSON 并无头提交到 decisions.json（带并发锁与 L3 升级保护）
+& $py bookflow.py review --parse --sheet runs/lacan/report/review-0001.json --input reply.txt --out parsed.json
+& $py bookflow.py judge --work runs/lacan --input parsed.json --actor "agent:claude" --json
 
 # 跑测试
 & $py -m unittest discover -s tests -v
@@ -81,7 +88,7 @@ $py = "python"
 | `run_layout.py` | 版面分析（脚注/页眉/页码分流，可选） |
 | `layout.py` | 版面清理、合段、目录驱动分章、脚注锚定（核心，最复杂） |
 | `fix.py` / `qa.py` / `audit.py` | 形近字修正 / 质检 / 替换型错字候选 |
-| `disagree.py` / `decisions.py` / `apply_decisions.py` | 双模型分歧召回 / 裁决表适配 / 裁决回填 |
+| `disagree.py` / `decisions.py` / `apply_decisions.py` | 双模型分歧召回 / 裁决表适配・锁・L2 规则・无头 `judge` / 裁决回填 |
 | `make_table.py` | 裁决表 ⇄ 人填的 Markdown 表格（只填两列，按词对分组） |
 | `paths.py` / `manifest.py` / `runs.py` | 目录分层解析 / 本次运行的事实源 / run 发现与进度 |
 | `webui/` | 本地面板：`server.py`（纯标准库后端）+ `static/`（零构建前端） |
@@ -93,7 +100,7 @@ $py = "python"
 | `status.py` | **状态汇总与环境自检**：一条命令说清「到哪一步、卡在哪、下一步做什么」（给人与 agent 共用） |
 | `review_sheet.py` | **待裁决项 → 一屏 N 条的对照图 + 索引**（给多模态模型的批量输入） |
 | `lease.py` | 裁决表的**交接锁**：谁现在在改这本书、改到什么时候 |
-| `tests/` | 回归测试（**498 个用例**，全部来自真实踩坑） |
+| `tests/` | 回归测试（全部来自真实踩坑，运行 `python -m unittest discover -s tests`） |
 | `input/` `runs/` `dist/` | 输入落档 / 新书工作目录 / 交付物（均不入库） |
 | `pages/` `ocr*/` `out/` | 旧平铺布局的运行产物（已 `.gitignore`，不入库） |
 

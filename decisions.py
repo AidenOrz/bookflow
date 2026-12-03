@@ -45,17 +45,24 @@ page 带 .png 后缀）。旧版 apply_decisions.py 把 20 条裁决硬编码在
 本模块是**纯函数 + 读写**，不做任何裁决、不碰 OCR 目录里的文本，只做格式归一。
 bookflow.py 的 decisions 阶段直接 import 它。
 """
+import argparse
+import contextlib
 import difflib
 import glob
+import json
 import os
 import re
+import sys
+import threading
+import time
 
 import jsonio
 import pagedoc
+import stdio
 
 SCHEMA_VERSION = 1
 VERDICTS = ("A", "B", "C", "?")
-LEVELS = ("L1", "L3")
+LEVELS = ("L0", "L1", "L2", "L3")
 STATUSES = ("pending", "applied", "missing")
 
 # 默认来源标记：a/b 是两版 OCR 的目录名（disagree.py 的 --a/--b 默认值），
@@ -174,6 +181,32 @@ def _norm_entry(e):
             d[k] = v.strip()
         else:
             d.pop(k, None)
+    # history / conflict_locked（改判历史与 L3 升级锁）：同样没有就不补空值。
+    hist = d.get("history")
+    if isinstance(hist, list) and hist:
+        clean_hist = []
+        for h in hist:
+            if not isinstance(h, dict):
+                continue
+            item = {
+                "verdict": h.get("verdict") if h.get("verdict") in VERDICTS else "?",
+                "replacement": h.get("replacement"),
+            }
+            if h.get("by"):
+                item["by"] = str(h["by"])
+            if h.get("at"):
+                item["at"] = str(h["at"])
+            clean_hist.append(item)
+        if clean_hist:
+            d["history"] = clean_hist
+        else:
+            d.pop("history", None)
+    else:
+        d.pop("history", None)
+    if d.get("conflict_locked"):
+        d["conflict_locked"] = True
+    else:
+        d.pop("conflict_locked", None)
     # lease 是顶层协作状态，条目上不该有它；误带进来会跟着条目一起被 merge/写盘。
     d.pop("lease", None)
     return d
@@ -836,6 +869,15 @@ def validate(data):
         for field in ("by", "at"):
             if e.get(field) is not None and not isinstance(e.get(field), str):
                 probs.append(where + " %s 必须是字符串：%r" % (field, e.get(field)))
+        if e.get("history") is not None:
+            if not isinstance(e.get("history"), list):
+                probs.append(where + " history 必须是数组")
+            else:
+                for hi, h in enumerate(e["history"]):
+                    if not isinstance(h, dict):
+                        probs.append(where + " history[%d] 必须是对象" % hi)
+                    elif h.get("verdict") not in VERDICTS:
+                        probs.append(where + " history[%d] verdict 非法：%r" % (hi, h.get("verdict")))
     # 顶层 lease 同理：只查"给了就必须是个对象"，不查内部字段的合法性。
     # 租约是**协作状态**，它坏了只该让人重新领一次，没资格把整份裁决表判成非法
     # 而挡住 apply（那等于一个过期租约把全书回填锁死）。
@@ -921,3 +963,756 @@ def counts(doc):
     for e in doc.get("decisions") or []:
         out[e["verdict"]] = out.get(e["verdict"], 0) + 1
     return out
+
+
+# ---------------------------------------------------------------------------
+# 跨进程 + 进程内读写锁（CLI 与 WebUI 共用同一份串行保护）
+# ---------------------------------------------------------------------------
+
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS = {}
+
+
+def _thread_lock_for(path):
+    key = os.path.abspath(path)
+    with _THREAD_LOCKS_GUARD:
+        lk = _THREAD_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _THREAD_LOCKS[key] = lk
+        return lk
+
+
+class LockTimeout(TimeoutError):
+    """等裁决表锁超时。
+
+    **单独一个类型**而不是裸 `TimeoutError`：调用方（WebUI 路由 / CLI）要能一眼
+    把"另一进程正占着锁、等 10 秒没等到"和"代码里某个 `timeout=` 超时"分开，
+    并把它翻成 409/2（可以等一等再试）而不是 500（后端异常）。
+    继承 `TimeoutError` 是为了不破坏已有的 `except TimeoutError` 写法。
+    """
+
+
+@contextlib.contextmanager
+def locked(path, timeout=10.0, stale_seconds=60.0):
+    """对裁决表路径加「线程互斥 + 原子锁文件」跨进程锁。
+
+    为什么必须同时有线程锁与锁文件：
+    WebUI 是 ThreadingHTTPServer（多请求线程共享同一进程），而 CLI（lease.py /
+    bookflow.py judge / apply_decisions.py）是独立进程。单靠线程锁挡不住 CLI 与
+    WebUI 同时读—改—写；单靠锁文件在 Windows 上也应该先过同进程线程锁再抢文件，
+    避免同进程多句柄竞态。
+
+    超时后不静默放行（那会让两方同时写盘），而是抛 `LockTimeout`（`TimeoutError`
+    的子类）让调用方报错退出；陈旧锁文件（超过 stale_seconds 未删，通常是进程被
+    强杀留下）会自动清理回收。
+    """
+    ap = os.path.abspath(path)
+    os.makedirs(os.path.dirname(ap), exist_ok=True)
+    lock_path = ap + ".lock"
+    tlk = _thread_lock_for(ap)
+    with tlk:
+        deadline = time.monotonic() + float(timeout)
+        fd = None
+        while True:
+            try:
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                try:
+                    os.write(fd, ("%d\n%d\n" % (os.getpid(), int(time.time()))).encode("ascii"))
+                except OSError:
+                    pass
+                break
+            except FileExistsError:
+                try:
+                    age = time.time() - os.path.getmtime(lock_path)
+                    if age > float(stale_seconds):
+                        os.remove(lock_path)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() >= deadline:
+                    raise LockTimeout("等待裁决表锁超时（%s）：可能另一进程正占用；"
+                                      "这不是数据问题，稍后重试即可" % lock_path)
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            try:
+                if fd is not None:
+                    os.close(fd)
+            except OSError:
+                pass
+            try:
+                os.remove(lock_path)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# 裁决提交（WebUI POST /decisions 与 CLI judge 共用同一套校验、历史升级与停机检测）
+# ---------------------------------------------------------------------------
+
+_HUMAN_PREFIXES = ("人:", "human:", "human/")
+
+
+def _is_agent_actor(who, lease_state):
+    """这次写入的归属方，**是否算 agent**（agent 不许覆盖 conflict_locked 条目）。
+
+    默认认成 **agent**：认不出是"人"的，一律按 agent 处理——要覆盖必须由人显式
+    `force_l3=True`（CLI `--force-l3`）。方向反过来（默认当人）等于给所有匿名
+    写入者发人的权限，而 conflict_locked 存在的前提恰恰是"除了人，谁都不能再改"。
+
+    实测踩过的坑：上一版只认 `agent:` / `agent/` 前缀，于是 CLI 默认 actor
+    `"cli"`、WebUI 默认 `"webui"`、L2 规则的 `"rule:l2:<actor>"` 全被判成"人"，
+    同一份 conflict_locked 条目下 `agent:claude` 被拦住、`cli` 与 `webui`
+    却 `ok=True` 写进去了——防线存在的意义被默认值抵消。
+
+    白名单只有三种人：`人:` / `human:` 前缀，或持有 `role="human"` 的活跃租约。
+    """
+    w = str(who or "").strip().lower()
+    if not w:
+        return True                      # 没署名 = 不知道是谁 = 按 agent 处理
+    if w.startswith(_HUMAN_PREFIXES):
+        return False
+    if lease_state and lease_state.get("active") and lease_state.get("role") == "human":
+        return False
+    return True
+
+
+def submit(path, updates, base_revision=None, lease_token=None, actor="",
+           default_actor="cli", now=None, force_l3=False):
+    """把一批判定安全写入 decisions.json。**全有或全无校验，并发由锁 + revision + lease 保护**。
+
+    返回 dict:
+      ok, changed, skipped, errors, conflict, revision,
+      escalated_l3, confirm_rate, remaining_pending, stop_hints
+    """
+    import lease as lease_mod
+
+    if base_revision is not None:
+        try:
+            want_rev = int(base_revision)
+        except (TypeError, ValueError):
+            return {"ok": False, "changed": 0, "skipped": 0,
+                    "errors": ["base_revision 必须是整数：%r" % (base_revision,)],
+                    "conflict": None, "revision": None,
+                    "escalated_l3": [], "confirm_rate": None,
+                    "remaining_pending": None, "stop_hints": []}
+    else:
+        want_rev = None
+
+    with locked(path):
+        if not os.path.exists(path):
+            return {"ok": False, "changed": 0, "skipped": 0,
+                    "errors": ["找不到裁决表 %s（先跑 decisions 阶段）" % path],
+                    "conflict": None, "revision": None,
+                    "escalated_l3": [], "confirm_rate": None,
+                    "remaining_pending": None, "stop_hints": []}
+        try:
+            doc = read(path)
+        except (ValueError, OSError) as e:
+            return {"ok": False, "changed": 0, "skipped": 0,
+                    "errors": ["裁决表读不出来：%s（%s）" % (path, e)],
+                    "conflict": None, "revision": None,
+                    "escalated_l3": [], "confirm_rate": None,
+                    "remaining_pending": None, "stop_hints": []}
+
+        cur = revision_of(doc)
+        if want_rev is not None and want_rev != cur:
+            return {"ok": False, "changed": 0, "skipped": 0, "errors": [],
+                    "conflict": {
+                        "kind": "revision",
+                        "expected": want_rev,
+                        "actual": cur,
+                        "reason": "裁决表在你打开页面之后被别人改过（revision %s → %s）。"
+                                  "为避免覆盖别人的结果，这一批没有写盘：请刷新后重新确认。"
+                                  % (want_rev, cur),
+                    },
+                    "revision": cur, "escalated_l3": [], "confirm_rate": None,
+                    "remaining_pending": None, "stop_hints": []}
+
+        lease_conflict = lease_mod.check(doc, lease_token)
+        if lease_conflict:
+            holder = lease_conflict.get("holder") or {}
+            return {"ok": False, "changed": 0, "skipped": 0, "errors": [],
+                    "conflict": {
+                        "kind": "lease",
+                        "reason": "裁决表正被 %s 改（%s）：这一批没有写盘。同一时间只允许一方改，"
+                                  "请等它释放/超时（或由人在校对页接管）。"
+                                  % (holder.get("owner") or "?",
+                                     lease_mod.describe(holder)),
+                        "holder": holder,
+                    },
+                    "revision": cur, "escalated_l3": [], "confirm_rate": None,
+                    "remaining_pending": None, "stop_hints": []}
+
+        lease_state = lease_mod.state(doc)
+        who = (lease_state.get("owner") if lease_state.get("active") else "") or \
+              (str(actor).strip() if actor else "") or default_actor
+        at = now or time.strftime("%Y-%m-%dT%H:%M:%S")
+        is_agent = _is_agent_actor(who, lease_state)
+
+        by_key = {e.get("key"): e for e in (doc.get("decisions") or [])}
+        errors, changed, skipped = [], 0, 0
+        escalated_l3 = []
+        judged_non_q, judged_total = 0, 0
+
+        for u in updates or []:
+            if not isinstance(u, dict):
+                errors.append("更新项必须是对象：%r" % (u,))
+                continue
+            k = u.get("key")
+            e = by_key.get(k)
+            if e is None:
+                errors.append("键不存在：%s" % k)
+                continue
+            v = u.get("verdict")
+            repl = u.get("replacement")
+            if v not in VERDICTS and v != "":
+                errors.append("%s：判定取值非法 %r" % (k, v))
+                continue
+            if v == "C" and not (repl or "").strip():
+                errors.append("%s：判定 C 但没给「替换整行」" % k)
+                continue
+            if v in ("A", "B", "?") and (repl or "").strip():
+                errors.append("%s：判定 %s 时不能同时给替换整行" % (k, v))
+                continue
+            if v in ("B", "C") and e.get("y0") is None:
+                errors.append("%s：这一条没有行坐标 y0，回填会被跳过；请在表格里补上行 y0" % k)
+                continue
+            if not v:
+                skipped += 1
+                continue
+            if e.get("conflict_locked") and is_agent and not force_l3:
+                errors.append("%s：该条目因多次改判已锁定为 L3，请交人工裁决（或加 --force-l3）" % k)
+                continue
+            judged_total += 1
+            if v in ("A", "B", "C"):
+                judged_non_q += 1
+            want_level = u.get("level") if u.get("level") in LEVELS else None
+            if (e.get("verdict") == v
+                    and e.get("replacement") == (repl if v == "C" else None)
+                    and (not want_level or want_level == (e.get("level") or "L1"))):
+                skipped += 1
+                continue
+
+            # 记录改判历史（仅当已有人工/agent 归属，或已应用过时才记录，不污染首次初判）
+            old_by = (e.get("by") or "").strip()
+            old_v = e.get("verdict") or "?"
+            old_repl = e.get("replacement")
+            was_locked = bool(e.get("conflict_locked"))
+            if old_by or e.get("status") in ("applied", "missing"):
+                hist = list(e.get("history") or [])
+                hist_rec = {"verdict": old_v, "replacement": old_repl}
+                if old_by:
+                    hist_rec["by"] = old_by
+                if e.get("at"):
+                    hist_rec["at"] = e["at"]
+                hist.append(hist_rec)
+                e["history"] = hist
+                # 同一处被改判 2 次（history 达 2 条）-> 自动升级 L3 并锁定给人工。
+                # **只在"首次锁定"这一次上报 escalated_l3**：锁定之后的每一次改动
+                # history 都会继续变长，若按 len(hist)>=2 每次都报，第 4、5…… 次改动会
+                # 一遍遍重报"已升级 L3"，而它早就锁着了——调用方（CLI/WebUI 提示、
+                # stop_hints）就会以为又新锁了一批。升级是**一次性事件**，不是状态。
+                if len(hist) >= 2 and not was_locked:
+                    e["level"] = "L3"
+                    e["conflict_locked"] = True
+                    tag = "多次改判（已转 L3 人工确认）"
+                    if tag not in (e.get("note") or ""):
+                        e["note"] = ((e.get("note") or "") + "；" + tag).lstrip("；")
+                    escalated_l3.append(k)
+
+            e["verdict"] = v
+            e["replacement"] = repl if v == "C" else None
+            e["status"] = "pending"
+            if u.get("level") in LEVELS and not e.get("conflict_locked"):
+                e["level"] = u["level"]
+            if isinstance(u.get("note"), str) and u["note"].strip():
+                note_add = u["note"].strip()
+                if note_add not in (e.get("note") or ""):
+                    e["note"] = ((e.get("note") or "") + "；" + note_add).lstrip("；")
+            e["by"] = who
+            e["at"] = at
+            changed += 1
+
+        if errors:
+            return {"ok": False, "changed": 0, "skipped": skipped,
+                    "errors": errors, "conflict": None, "revision": cur,
+                    "escalated_l3": [], "confirm_rate": None,
+                    "remaining_pending": None, "stop_hints": []}
+
+        if changed:
+            probs = validate(doc)
+            if probs:
+                return {"ok": False, "changed": 0, "skipped": skipped,
+                        "errors": ["合入后裁决表不合法，未写盘：" + p for p in probs[:20]],
+                        "conflict": None, "revision": cur,
+                        "escalated_l3": [], "confirm_rate": None,
+                        "remaining_pending": None, "stop_hints": []}
+            doc = write(path, doc)
+
+        rem = sum(1 for item in (doc.get("decisions") or [])
+                  if (item.get("verdict") or "?") == "?")
+        rate = round(float(judged_non_q) / judged_total, 4) if judged_total else None
+        hints = []
+        if 0 < rem < 5:
+            hints.append("剩余待裁决仅 %d 条（<5），建议停批转人工收尾（PROMPTS.md 停止条件）" % rem)
+        if judged_total >= 5 and rate is not None and rate < 0.30:
+            hints.append("本批有效确认率 %.1f%% 低于 30%%，建议停止继续跑批并检查候选质量（PROMPTS.md 停止条件）"
+                         % (rate * 100))
+        if escalated_l3:
+            hints.append("%d 条因多次改判已自动升级 L3 转人工：%s"
+                         % (len(escalated_l3), "、".join(escalated_l3[:5])))
+
+        return {"ok": True, "changed": changed, "skipped": skipped, "errors": [],
+                "conflict": None, "revision": revision_of(doc),
+                "escalated_l3": escalated_l3, "confirm_rate": rate,
+                "remaining_pending": rem, "stop_hints": hints}
+
+
+# ---------------------------------------------------------------------------
+# CLI（无头提交裁决：decisions.py submit / bookflow.py judge）
+# ---------------------------------------------------------------------------
+
+def _resolve_decisions_path(work, dpath=""):
+    if dpath:
+        return os.path.abspath(dpath)
+    import paths
+    import runs
+    w = (work or "").strip()
+    if not w:
+        return ""
+    if os.path.isdir(w):
+        return paths.decisions_path(os.path.abspath(w))
+    root = runs.resolve(w, paths.repo_root())
+    if (not root or not os.path.isdir(root)) and "/" not in w and "\\" not in w:
+        root = runs.resolve("runs/" + w, paths.repo_root())
+    if root and os.path.isdir(root):
+        return paths.decisions_path(root)
+    return ""
+
+
+def _load_updates_payload(input_path):
+    """读提交输入：支持 {"base_revision":..,"updates":[...]} 或直接 [...] 列表。"""
+    if input_path == "-":
+        raw = sys.stdin.read()
+        data = json.loads(raw)
+    else:
+        data = jsonio.read(input_path)
+    if isinstance(data, list):
+        return data, {}
+    if isinstance(data, dict) and isinstance(data.get("updates"), list):
+        return data["updates"], data
+    raise ValueError("提交输入必须是 JSON 数组，或含 updates 数组的 JSON 对象")
+
+
+def submit_cli(argv=None):
+    """CLI 提交裁决。退出码：0 成功 / 1 参数或校验错 / 2 revision 或租约冲突。"""
+    stdio.utf8_stdio()
+    ap = argparse.ArgumentParser(
+        prog="decisions.py submit",
+        description="无头提交裁决到 decisions.json（带 revision 与 lease 保护）")
+    ap.add_argument("--work", default="", help="run id（如 lacan）或工作目录")
+    ap.add_argument("--decisions", default="", help="裁决表路径（默认按布局解析）")
+    ap.add_argument("--input", required=True, help="判定 JSON 文件（或 - 从 stdin 读）")
+    ap.add_argument("--base-revision", dest="base_revision", default=None,
+                    help="打开清单时看到的 revision（也可放在输入 JSON 的 base_revision 字段）")
+    ap.add_argument("--lease-token", dest="lease_token", default="",
+                    help="活跃租约 token（有租约时必传，也可放输入 JSON 的 lease_token）")
+    ap.add_argument("--actor", default="", help="归属标记，如 agent:claude / 人:小王")
+    ap.add_argument("--force-l3", dest="force_l3", action="store_true",
+                    help="允许覆盖已因多次改判锁定的 L3 条目（仅人工核定后使用）")
+    ap.add_argument("--json", dest="as_json", action="store_true",
+                    help="stdout 只输出 JSON")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as ex:
+        return 0 if ex.code in (0, None) else 1
+
+    path = _resolve_decisions_path(a.work, a.decisions)
+    if not path:
+        sys.stderr.write("参数错：需要有效的 --work 或 --decisions\n")
+        return 1
+
+    try:
+        updates, meta = _load_updates_payload(a.input)
+    except (OSError, ValueError, json.JSONDecodeError) as e:
+        sys.stderr.write("读不出提交输入 %s：%s\n" % (a.input, e))
+        return 1
+
+    base = a.base_revision if a.base_revision is not None else meta.get("base_revision")
+    if base is None:
+        sys.stderr.write("参数错：缺少 --base-revision（并发保护不允许省略）\n")
+        return 1
+    token = a.lease_token or meta.get("lease_token") or ""
+    actor = a.actor or meta.get("actor") or ""
+
+    res = submit(path, updates, base_revision=base, lease_token=token,
+                 actor=actor, default_actor="cli", force_l3=a.force_l3)
+    if res.get("conflict"):
+        if a.as_json:
+            sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=1) + "\n")
+        sys.stderr.write("  ！冲突：%s\n" % res["conflict"].get("reason"))
+        return 2
+    if not res.get("ok"):
+        if a.as_json:
+            sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=1) + "\n")
+        for err in res.get("errors") or []:
+            sys.stderr.write("  ！%s\n" % err)
+        return 1
+
+    if a.as_json:
+        sys.stdout.write(json.dumps(res, ensure_ascii=False, indent=1) + "\n")
+    else:
+        print("已写入 %d 条（跳过 %d 条），revision %d，剩余待裁决 %s 条"
+              % (res["changed"], res["skipped"], res["revision"], res["remaining_pending"]))
+        for h in res.get("stop_hints") or []:
+            print("  提示：%s" % h)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# 协同分布统计与 L2 规则预览 / 批量应用（对应 PROMPTS.md L2）
+# ---------------------------------------------------------------------------
+
+def _actor_kind(entry):
+    by = (entry.get("by") or "").strip()
+    if not by:
+        return "unjudged" if (entry.get("verdict") or "?") == "?" else "machine"
+    low = by.lower()
+    if low.startswith("agent:") or low.startswith("agent/"):
+        return "agent"
+    if low.startswith("rule:") or low.startswith("rule/"):
+        return "rule"
+    # 只有明确署名的人才算 human，其余（`cli` / `webui` 这类默认值）算 agent：
+    # 与 `_is_agent_actor` 同一口径，否则会出现「提交时按 agent 拦下来、统计时
+    # 又算成人判」的两套说法，而界面上的"人机占比"正是拿它算的。
+    if low.startswith(_HUMAN_PREFIXES):
+        return "human"
+    return "agent"
+
+
+def collab_stats(doc, freq_threshold=5):
+    """汇总裁决表的人/AI/规则协同分布、分级分布、升级锁定数与高频可归纳规则组。"""
+    import make_table as mt
+
+    items = (doc or {}).get("decisions") or []
+    actors = {"unjudged": 0, "machine": 0, "agent": 0, "rule": 0, "human": 0}
+    levels = {"L0": 0, "L1": 0, "L2": 0, "L3": 0}
+    l3_pending = 0
+    escalated = 0
+    need_line_confirm = 0
+    by_groups = {}
+
+    for e in items:
+        ak = _actor_kind(e)
+        actors[ak] = actors.get(ak, 0) + 1
+        lv = e.get("level") or "L1"
+        if lv not in levels:
+            lv = "L1"
+        levels[lv] += 1
+        v = e.get("verdict") or "?"
+        if lv == "L3" and v == "?":
+            l3_pending += 1
+        if e.get("conflict_locked"):
+            escalated += 1
+        if e.get("need_line_confirm"):
+            need_line_confirm += 1
+
+        if mt.classify(e) == "eyes":
+            g = mt.group_of(e)
+            bucket = by_groups.setdefault(g, {"total": 0, "pending": 0, "samples": []})
+            bucket["total"] += 1
+            if v == "?" and (e.get("status") or "pending") == "pending":
+                bucket["pending"] += 1
+                if len(bucket["samples"]) < 5:
+                    bucket["samples"].append({
+                        "key": e.get("key"),
+                        "page": e.get("page"),
+                        "A": e.get("A") or "",
+                        "B": e.get("B") or "",
+                    })
+
+    high_freq = []
+    for g, info in by_groups.items():
+        if info["total"] >= freq_threshold and info["pending"] > 0:
+            high_freq.append({
+                "group": g,
+                "total": info["total"],
+                "pending": info["pending"],
+                "samples": info["samples"],
+            })
+    high_freq.sort(key=lambda x: (-x["pending"], -x["total"], x["group"]))
+
+    return {
+        "total": len(items),
+        "actors": actors,
+        "levels": levels,
+        "l3_pending": l3_pending,
+        "escalated": escalated,
+        "need_line_confirm": need_line_confirm,
+        "high_freq_groups": high_freq[:20],
+    }
+
+
+def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
+                 include_judged=False, max_preview=50):
+    """L2 正则规则干跑预览：受 conflict_locked / need_line_confirm / exclude 保护。
+
+    不碰原文与 OCR 目录，只生成指向 decisions.json 待裁决条目的更新建议（level='L2'）；
+    若替换结果恰好等于 B 侧则记 verdict='B'，否则记 verdict='C' + replacement。
+    """
+    import make_table as mt
+
+    if not pattern:
+        return {"ok": False, "error": "pattern 不能为空"}
+    try:
+        rx = re.compile(pattern)
+    except re.error as e:
+        return {"ok": False, "error": "pattern 正则非法：%s" % e}
+    ex_rx = None
+    if exclude:
+        try:
+            ex_rx = re.compile(exclude)
+        except re.error as e:
+            return {"ok": False, "error": "exclude 正则非法：%s" % e}
+
+    want_group = (group or "").strip()
+    matches = []
+    excluded_sample = []
+    excluded_count = 0
+    skipped_reasons = {}
+
+    def _bump(reason):
+        skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+
+    for e in (doc or {}).get("decisions") or []:
+        if e.get("y0") is None or not e.get("page"):
+            _bump("unlocated")
+            continue
+        if e.get("conflict_locked"):
+            _bump("conflict_locked")
+            continue
+        if e.get("need_line_confirm"):
+            _bump("need_line_confirm")
+            continue
+        kind = mt.classify(e)
+        if kind in ("same", "unlocated"):
+            _bump(kind)
+            continue
+        if only != "all" and kind != only:
+            _bump("other_kind")
+            continue
+        g = mt.group_of(e)
+        if want_group and g != want_group:
+            _bump("other_group")
+            continue
+        v = e.get("verdict") or "?"
+        st = e.get("status") or "pending"
+        if not include_judged and not (v == "?" and st == "pending"):
+            _bump("already_judged")
+            continue
+
+        src_text = e.get("A") or ""
+        if not rx.search(src_text):
+            continue
+        if ex_rx and ex_rx.search(src_text):
+            excluded_count += 1
+            if len(excluded_sample) < 10:
+                excluded_sample.append({"key": e.get("key"), "page": e.get("page"), "A": src_text})
+            continue
+        try:
+            new_text = rx.sub(replacement, src_text)
+        except re.error as e:
+            return {"ok": False, "error": "replacement 模板非法：%s" % e}
+        if new_text == src_text:
+            continue
+
+        b_text = e.get("B") or ""
+        if new_text == b_text:
+            verdict = "B"
+            repl = None
+        else:
+            verdict = "C"
+            repl = new_text
+        matches.append({
+            "key": e.get("key"),
+            "page": e.get("page"),
+            "y0": e.get("y0"),
+            "group": g,
+            "A": src_text,
+            "B": b_text,
+            "new": new_text,
+            "verdict": verdict,
+            "replacement": repl,
+        })
+
+    updates = []
+    rule_note = "L2规则: %s -> %s%s" % (pattern, replacement,
+                                        ("（排除 %s）" % exclude) if exclude else "")
+    for m in matches:
+        upd = {"key": m["key"], "verdict": m["verdict"], "level": "L2", "note": rule_note}
+        if m["replacement"] is not None:
+            upd["replacement"] = m["replacement"]
+        updates.append(upd)
+
+    return {
+        "ok": True,
+        "revision": revision_of(doc),
+        "pattern": pattern,
+        "replacement": replacement,
+        "exclude": exclude or "",
+        "group": want_group,
+        "only": only,
+        "matched": len(matches),
+        "excluded": excluded_count,
+        "excluded_sample": excluded_sample,
+        "skipped_reasons": skipped_reasons,
+        "items": matches[:max_preview],
+        # items 只是**展示用**的前 N 条，updates 才是真正会写进裁决表的全集。
+        # 两者数量不一致时必须自报，否则界面上的表格（只有 20 行）会被当成
+        # "这次只改这么多"，而实际写进去的是 matched 条——少报比多报更危险。
+        "items_total": len(matches),
+        "items_truncated": len(matches) > len(matches[:max_preview]),
+        "updates": updates,
+    }
+
+
+def apply_rule(path, pattern, replacement, base_revision, exclude="", group="",
+               only="eyes", include_judged=False, lease_token=None,
+               actor="rule:l2", now=None):
+    """把 L2 规则匹配结果按 submit() 事务写入裁决表（受 revision/lease/L3 锁保护）。
+
+    `base_revision` 是**必填**的并发闸门：批量规则一改就是几十上百条，拿一份过期
+    视图去应用等于把期间别人的裁决整片覆盖掉。CLI 与 WebUI 两个入口本来都强制要求它，
+    但过去缺省会静默变成"不设防"——直接调库的第三个调用方（脚本、别的 agent）
+    只要漏传就绕过闸门，而且退出码仍是 0。这里把它就地补成硬约束。
+    """
+    if base_revision is None:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["apply_rule 缺少 base_revision（批量规则必须有并发基线）"],
+                "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+    if not os.path.exists(path):
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["找不到裁决表 %s（先跑 decisions 阶段）" % path],
+                "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+    try:
+        doc = read(path)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["裁决表读不出来：%s" % e],
+                "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+
+    prev = preview_rule(doc, pattern, replacement, exclude=exclude, group=group,
+                        only=only, include_judged=include_judged)
+    if not prev.get("ok"):
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": [prev.get("error") or "规则无效"],
+                "conflict": None, "revision": revision_of(doc),
+                "matched": 0, "excluded": 0}
+
+    if not prev["updates"]:
+        res = submit(path, [], base_revision=base_revision, lease_token=lease_token,
+                     actor=actor or "rule:l2", default_actor="rule:l2", now=now)
+        res["matched"] = 0
+        res["excluded"] = prev["excluded"]
+        res["excluded_sample"] = prev["excluded_sample"]
+        res["skipped_reasons"] = prev["skipped_reasons"]
+        return res
+
+    res = submit(path, prev["updates"], base_revision=base_revision,
+                 lease_token=lease_token, actor=actor or "rule:l2",
+                 default_actor="rule:l2", now=now)
+    res["matched"] = prev["matched"]
+    res["excluded"] = prev["excluded"]
+    res["excluded_sample"] = prev["excluded_sample"]
+    res["skipped_reasons"] = prev["skipped_reasons"]
+    return res
+
+
+def rule_cli(argv=None):
+    """CLI 入口：预览或批量应用 L2 规则。退出码：0 成功 / 1 参数错 / 2 并发冲突。"""
+    stdio.utf8_stdio()
+    ap = argparse.ArgumentParser(
+        prog="decisions.py rule",
+        description="L2 正则规则预览/批量应用到裁决表（默认干跑）")
+    ap.add_argument("--work", default="", help="run id（如 lacan）或工作目录")
+    ap.add_argument("--decisions", default="", help="裁决表路径")
+    ap.add_argument("--pattern", required=True, help="匹配 A 侧原行的正则表达式")
+    ap.add_argument("--replacement", required=True, help="替换字符串（支持正则分组）")
+    ap.add_argument("--exclude", default="", help="排除正则表达式（命中则跳过）")
+    ap.add_argument("--group", default="", help="限定错字对分组（如 已→己）")
+    ap.add_argument("--only", default="eyes", choices=["eyes", "noise", "all"])
+    ap.add_argument("--include-judged", action="store_true", help="也包含已非待定的条目")
+    ap.add_argument("--apply", action="store_true", help="真正写入裁决表（默认仅干跑预览）")
+    ap.add_argument("--base-revision", dest="base_revision", default=None,
+                    help="应用时的并发基线 revision")
+    ap.add_argument("--lease-token", dest="lease_token", default="")
+    ap.add_argument("--actor", default="rule:l2")
+    ap.add_argument("--json", dest="as_json", action="store_true")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as ex:
+        return 0 if ex.code in (0, None) else 1
+
+    path = _resolve_decisions_path(a.work, a.decisions)
+    if not path or not os.path.exists(path):
+        sys.stderr.write("参数错：找不到裁决表\n")
+        return 1
+
+    if not a.apply:
+        doc = read(path)
+        prev = preview_rule(doc, a.pattern, a.replacement, exclude=a.exclude,
+                            group=a.group, only=a.only, include_judged=a.include_judged)
+        if not prev.get("ok"):
+            sys.stderr.write("规则错：%s\n" % prev.get("error"))
+            return 1
+        out = dict(prev)
+        out.pop("updates", None)
+        if a.as_json:
+            print(json.dumps(out, ensure_ascii=False, indent=1))
+        else:
+            print("L2 规则预览：命中 %d 条（排除 %d 条），revision=%d"
+                  % (out["matched"], out["excluded"], out["revision"]))
+            for it in out["items"][:10]:
+                print("  [%s] %s: %s -> %s" % (it["verdict"], it["key"], it["A"], it["new"]))
+        return 0
+
+    if a.base_revision is None:
+        sys.stderr.write("参数错：--apply 必须带 --base-revision\n")
+        return 1
+    res = apply_rule(path, a.pattern, a.replacement, a.base_revision,
+                     exclude=a.exclude, group=a.group, only=a.only,
+                     include_judged=a.include_judged,
+                     lease_token=a.lease_token or None, actor=a.actor)
+    if res.get("conflict"):
+        if a.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+        sys.stderr.write("  ！冲突：%s\n" % res["conflict"].get("reason"))
+        return 2
+    if not res.get("ok"):
+        if a.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+        for err in res.get("errors") or []:
+            sys.stderr.write("  ！%s\n" % err)
+        return 1
+    if a.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+    else:
+        print("已按规则写入 %d 条（命中 %d / 排除 %d），revision=%d"
+              % (res["changed"], res["matched"], res["excluded"], res["revision"]))
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "submit":
+        return submit_cli(argv[1:])
+    if argv and argv[0] == "rule":
+        return rule_cli(argv[1:])
+    return submit_cli(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

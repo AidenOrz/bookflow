@@ -77,7 +77,7 @@
 layout(基于旧 ocr_fix) → apply_decisions 写入 ocr_merged → 再跑 md
   → ocr_dir 仍选中「旧的」ocr_layout → 裁决成果全部丢失，且无任何提示
 ```
-这是 `REVIEW.md` 里记录的那个坑（当年是"忽略 ocr_merged"）的**变种**。
+这是 2026-11-12 那份审阅报告里记录的那个坑（当年是"忽略 ocr_merged"）的**变种**。
 
 ---
 

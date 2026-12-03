@@ -112,7 +112,7 @@ run-lacan/out/
   拉康式主体：在语言与享乐之间.epub   ← 交付物
   images/  cover.jpg                  ← 交付物的素材
   book.md                             ← 交付物的源
-  report.json  qa.txt  audit.json  audit.txt  disagree.json  disagree.txt  decisions.json  review.png
+  report.json  qa.txt  audit.json  audit.txt  disagree.json  disagree.txt  verify.json  verify.txt  decisions.json  review.png
                                       ← 8 份报告/中间态（除 decisions.json 外都可重生成）
 ```
 
@@ -190,6 +190,13 @@ report.json / EPUB 里：fig-p053-1  fig-p143-1  fig-p148-1  fig-p157-1
 这 24 页来自后续的 `complete_textlayer`（用 OCR 补齐缺页，`bookflow.py:316-358`）——
 它**只写页文件，不更新 meta 的 `kept_pages`**，于是 meta 变成一个会撒谎的快照。
 （顺带：summary 里的 `with_text=301` 又是第三个数，meta 内部三个数字互相都对不上。）
+
+**这 24 页还有一个下游后果，2026-12-03 才暴露**：`ocr_text` 因此是个**混血目录**
+（286 页 `pdftotext` + 24 页 `rapidocr-repair`）。而 `disagree.source_identity()` 与
+`status._producers()` 当时只**抽样前 8 页**判 producer，lacan 的前 8 页里恰好 5 页是补齐页，
+于是 `verify` 把 A 侧印成「rapidocr-repair 3.10.0」——**把「A 侧是文字层」这个口径说反了**，
+而 verify 的全部 verdict 语义建立在 A 侧是文字层之上。两处都改成逐页统计
+（310 页 0.05 秒，成本可忽略），描述串在混血时**必须全报**而不是只报多数派。
 
 **这正是本项目写在 docs 里的头号风险——静默出错。**
 
@@ -270,7 +277,7 @@ bookflow/                          ← 仓库（只有代码/文档/测试入库
 │     │  └─ .backup/<stage>/<ts>/  ← 备份从源目录里搬出来
 │     ├─ report/                   ← 机器报告（脚本产出、可重生成、给人看）
 │     │  ├─ book.md  qa.txt  report.json
-│     │  ├─ audit.txt  audit.json  disagree.txt  disagree.json  review.png
+│     │  ├─ audit.txt  audit.json  disagree.txt  disagree.json  verify.json  verify.txt  review.png
 │     │  └─ toc.json（可选）
 │     └─ review/                   ← 【人工件】脚本只读不写
 │        ├─ decisions.json         ← 人工裁决表（有状态，不能自动重建）

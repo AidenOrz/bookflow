@@ -113,6 +113,7 @@ import argparse
 import io
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -230,7 +231,11 @@ def _candidate_path(root, source):
     rep = paths.report_dir(root)
     if source == "audit":
         return os.path.join(rep, "audit.json")
-    for n in ("disagree.dual.json", "disagree.json"):
+    # 三份候选都可能是 "--from disagree" 想要的，按「证据强度」排：
+    #   disagree.dual.json = 两个独立引擎对打（最强的识别错误证据）
+    #   disagree.json      = stage_disagree 的单次输出
+    #   verify.json        = 文字层 × OCR 对账（stage_verify 的产物）
+    for n in ("disagree.dual.json", "disagree.json", "verify.json"):
         p = os.path.join(rep, n)
         if os.path.exists(p):
             return p
@@ -272,8 +277,22 @@ def load_doc(root, source):
     return doc, p, ""
 
 
-def filter_entries(doc, only):
-    """按 --only 过滤，返回 (kept, dropped)。
+def _match_by(entry, spec):
+    """按归属过滤条目：none / agent / rule / human / 精确值。"""
+    eb = (entry.get("by") or "").strip()
+    if spec == "none":
+        return not eb
+    if spec == "agent":
+        return eb.startswith("agent:") or eb.startswith("agent/")
+    if spec == "rule":
+        return eb.startswith("rule:")
+    if spec == "human":
+        return bool(eb) and not (eb.startswith("agent:") or eb.startswith("agent/") or eb.startswith("rule:"))
+    return eb == spec
+
+
+def filter_entries(doc, only, pending=False, group="", by=""):
+    """按 --only / --pending / --group / --by 过滤，返回 (kept, dropped)。
 
     分类口径**只能有一份**：`make_table.classify()`——它区分 eyes（差异含汉字，必须看
     原图）/ noise（纯标点空白）/ unlocated（没有 A/B 或没有 y0）/ same（没有差异）。
@@ -285,6 +304,8 @@ def filter_entries(doc, only):
     没有 y0 的条目根本切不出图，留着只会变成一堆 skipped 把真条目挤出一屏。
     """
     kept, dropped = [], {}
+    want_group = (group or "").strip()
+    want_by = (by or "").strip()
     for e in doc.get("decisions") or []:
         kind = mt.classify(e)
         if kind == "same":
@@ -292,6 +313,15 @@ def filter_entries(doc, only):
             continue
         if only != "all" and kind != only:
             dropped[kind] = dropped.get(kind, 0) + 1
+            continue
+        if pending and not ((e.get("verdict") or "?") == "?" and (e.get("status") or "pending") == "pending"):
+            dropped["judged"] = dropped.get("judged", 0) + 1
+            continue
+        if want_group and mt.group_of(e) != want_group:
+            dropped["other_group"] = dropped.get("other_group", 0) + 1
+            continue
+        if want_by and not _match_by(e, want_by):
+            dropped["other_by"] = dropped.get("other_by", 0) + 1
             continue
         kept.append(e)
     return kept, dropped
@@ -309,7 +339,7 @@ def _key_of(e):
     return dec.key_of(e.get("page"), e.get("y0"))
 
 
-def crop_tile(root, e):
+def crop_tile(root, e, prefer_src=""):
     """切一条，返回 (PIL.Image, "") 或 (None, why)。
 
     y0 缺失是最常见的定位失败（audit 跨行词、以及 --only all 里的 unlocated 条目）。
@@ -322,7 +352,8 @@ def crop_tile(root, e):
         return None, "条目没有 page 字段"
     if y0 is None:
         return None, "没有 y0（定位不到这一行，note=%s）" % _short(e.get("note") or "无")
-    png, why = _server().crop_png(root, page, y0, height=None, context=CONTEXT)
+    png, why = _server().crop_png(root, page, y0, height=None, context=CONTEXT,
+                                  prefer_src=prefer_src)
     if not png:
         return None, why or "crop_png 没给原因"
     Image = _pillow()[0]
@@ -379,9 +410,10 @@ def build_sheet(root, kept, start, n, only, source, doc, src_path, out_dir,
     if Image is None:
         return None, "缺少 Pillow，无法出图（pip install Pillow）"
 
+    prefer_src = ((doc.get("source") or {}).get("a") or "") if isinstance(doc, dict) else ""
     skipped, imgs = [], []
     for i, e in enumerate(window):
-        img, why = crop_tile(root, e)
+        img, why = crop_tile(root, e, prefer_src=prefer_src)
         if img is None:
             skipped.append({"at": i + 1, "key": _key_of(e), "page": e.get("page"),
                             "y0": e.get("y0"), "why": why})
@@ -413,7 +445,7 @@ def build_sheet(root, kept, start, n, only, source, doc, src_path, out_dir,
         # 分隔线：相邻两条的裁图都是白底，不画线时边界只能靠肉眼猜
         dr.line([(0, y), (SHEET_W, y)], fill=(210, 210, 210), width=1)
         canvas.paste(s, (0, y))
-        tiles.append({
+        tile = {
             "no": i + 1,
             "key": _key_of(e),
             "page": e.get("page"),
@@ -422,9 +454,16 @@ def build_sheet(root, kept, start, n, only, source, doc, src_path, out_dir,
             "B": e.get("B") or "",
             "verdict": e.get("verdict") or "?",
             "status": e.get("status") or "pending",
+            "group": mt.group_of(e),
+            "level": e.get("level") or "L1",
+            "need_line_confirm": bool(e.get("need_line_confirm")),
+            "occ": e.get("occ"),
+            "by": e.get("by"),
+            "note": e.get("note") or "",
             "crop": {"x0": 0, "y0": y, "x1": SHEET_W, "y1": y + s.height},
             "png": None,
-        })
+        }
+        tiles.append(tile)
         y += s.height
 
     os.makedirs(out_dir, exist_ok=True)
@@ -496,11 +535,239 @@ def plan(root, kept, n, only, source, out_dir, doc, src_path):
 
 
 # ---------------------------------------------------------------------------
+# P1 回复解析（文本/JSON + 索引 JSON -> judge 可直接吃的 updates JSON）
+# ---------------------------------------------------------------------------
+
+_REPLY_LINE_RE = re.compile(
+    r"^\s*(?:[-*•]\s*)?(\d+)\s*[)\].:：、]\s*(A|B|C|\?|待定|跳过|skip)\b(.*)$",
+    re.IGNORECASE,
+)
+
+
+def _extract_c_replacement(tail):
+    """从 `3) C 原字是「…」` 或 `3) C 整行文本` 提取替换整行与备注。"""
+    s = (tail or "").strip().lstrip(":：=-—").strip()
+    if not s:
+        return "", ""
+    m = re.match(r"^(?:原字[是为]?|替换为|整行(?:[是为]|内容)?)\s*[：:=]?\s*(.+)$", s)
+    if m:
+        s = m.group(1).strip()
+    q = re.match(r"^[「『\"']([^」』\"']+)[」』\"'](.*)$", s)
+    if q:
+        return q.group(1).strip(), q.group(2).strip(" ；;，,。.")
+    return s.strip(), ""
+
+
+def parse_replies(sheet_index, raw_text):
+    """把 PROMPTS.md P1 风格文本或 JSON 回复解析成 judge/POST /decisions 可消费的结构。
+
+    强守卫：
+    - need_line_confirm=True 的条目不允许靠 A/B 直接通过，自动降级为 ? + level=L3 并警告；
+    - verdict=C 时若替换文本长度不足原行 A 的一半（且 A>=6），发出词片段警告；
+    - 序号越界、重复且冲突、verdict=C 缺替换文本一律进 errors（ok=False）。
+    """
+    tiles = (sheet_index or {}).get("tiles") or []
+    by_no = {}
+    by_key = {}
+    for t in tiles:
+        if isinstance(t, dict):
+            if "no" in t:
+                by_no[int(t["no"])] = t
+            if t.get("key"):
+                by_key[t["key"]] = t
+
+    updates_map = {}
+    order = []
+    errors = []
+    warnings = []
+    unparsed = []
+
+    def _record(t, no_label, verdict_raw, repl_raw, note_raw):
+        v_up = str(verdict_raw or "").strip().upper()
+        if v_up in ("?", "待定", "跳过", "SKIP"):
+            v = "?"
+        elif v_up in ("A", "B", "C"):
+            v = v_up
+        else:
+            errors.append("第 %s 条（%s）：不支持的判定 %r" % (no_label, t["key"], verdict_raw))
+            return
+
+        repl = (repl_raw or "").strip() if v == "C" else None
+        note = (note_raw or "").strip()
+        level = None
+
+        if v in ("A", "B") and t.get("need_line_confirm"):
+            v = "?"
+            level = "L3"
+            msg = "第 %s 条（%s）标记了 need_line_confirm，禁止 A/B 自动选边，已降级为 ? + L3" % (
+                t.get("no", no_label), t["key"])
+            warnings.append(msg)
+            note = ("整行替换待确认（已降级 L3）" + ("；" + note if note else ""))
+
+        if v == "C":
+            if not repl:
+                errors.append("第 %s 条（%s）：判定 C 但缺少替换整行内容" % (t.get("no", no_label), t["key"]))
+                return
+            a_text = t.get("A") or ""
+            if len(a_text) >= 6 and len(repl) < max(2, int(len(a_text) * 0.5)):
+                warnings.append(
+                    "第 %s 条（%s）：C 替换文本较短（%d 字 vs 原行 %d 字），请确认是整行而非词片段"
+                    % (t.get("no", no_label), t["key"], len(repl), len(a_text)))
+
+        upd = {"key": t["key"], "verdict": v}
+        if repl is not None:
+            upd["replacement"] = repl
+        if level:
+            upd["level"] = level
+        if note:
+            upd["note"] = note
+
+        prev = updates_map.get(t["key"])
+        if prev is not None:
+            if prev.get("verdict") != upd.get("verdict") or prev.get("replacement") != upd.get("replacement"):
+                errors.append("第 %s 条（%s）：重复回复且判定不一致" % (t.get("no", no_label), t["key"]))
+            return
+        updates_map[t["key"]] = upd
+        order.append(t["key"])
+
+    stripped = (raw_text or "").lstrip()
+    parsed_json = False
+    if stripped.startswith("{") or stripped.startswith("["):
+        try:
+            obj = json.loads(raw_text)
+            parsed_json = True
+        except json.JSONDecodeError:
+            parsed_json = False
+        if parsed_json:
+            items = obj if isinstance(obj, list) else (
+                obj.get("updates") if isinstance(obj, dict) and isinstance(obj.get("updates"), list)
+                else (obj.get("items") if isinstance(obj, dict) and isinstance(obj.get("items"), list) else None)
+            )
+            if items is None:
+                errors.append("JSON 输入必须是数组，或含 updates/items 列表的对象")
+            else:
+                for idx_i, it in enumerate(items, 1):
+                    if not isinstance(it, dict):
+                        errors.append("JSON 第 %d 项不是对象" % idx_i)
+                        continue
+                    t = None
+                    if "no" in it and it["no"] is not None:
+                        try:
+                            t = by_no.get(int(it["no"]))
+                        except (TypeError, ValueError):
+                            t = None
+                    if t is None and it.get("key"):
+                        t = by_key.get(it["key"])
+                    if t is None:
+                        errors.append("找不到对应切片条目：no=%r key=%r" % (it.get("no"), it.get("key")))
+                        continue
+                    _record(t, it.get("no", t.get("no")), it.get("verdict"),
+                            it.get("replacement"), it.get("note") or it.get("reason") or "")
+
+    if not parsed_json:
+        for line in (raw_text or "").splitlines():
+            s = line.strip()
+            if not s or s.startswith("```") or s.startswith("#") or s == "---":
+                continue
+            m = _REPLY_LINE_RE.match(s)
+            if not m:
+                unparsed.append(s)
+                continue
+            no = int(m.group(1))
+            t = by_no.get(no)
+            if t is None:
+                errors.append("序号越界：图索引里没有第 %d 条（共 %d 条）" % (no, len(tiles)))
+                continue
+            v_raw = m.group(2)
+            tail = (m.group(3) or "").strip()
+            if v_raw.upper() == "C":
+                repl, extra = _extract_c_replacement(tail)
+                _record(t, no, v_raw, repl, extra)
+            else:
+                _record(t, no, v_raw, None, tail.lstrip(":：=-— ").strip())
+
+    if unparsed:
+        warnings.append("有 %d 行回复未能匹配 `序号) A/B/C/待定` 格式" % len(unparsed))
+
+    return {
+        "schema": SCHEMA + ".replies",
+        "schema_version": SCHEMA_VERSION,
+        "run": (sheet_index or {}).get("run"),
+        "revision": (sheet_index or {}).get("revision"),
+        "base_revision": (sheet_index or {}).get("revision"),
+        "updates": [updates_map[k] for k in order],
+        "count": len(order),
+        "warnings": warnings,
+        "errors": errors,
+        "unparsed": unparsed,
+        "ok": len(errors) == 0,
+    }
+
+
+def parse_cli(argv=None):
+    """解析 P1 回复并输出 judge 可消费的 JSON。退出码：0 成功 / 1 参数或解析错。"""
+    stdio.utf8_stdio()
+    ap = argparse.ArgumentParser(
+        prog="review_sheet.py parse",
+        description="把模型 P1 回复文本/JSON 结合 review-XXXX.json 索引转成 judge 提交 JSON")
+    ap.add_argument("--sheet", required=True, help="review-XXXX.json 索引文件路径")
+    ap.add_argument("--input", dest="input_file", default="-",
+                    help="模型回复文本或 JSON 路径（默认 - 从 stdin 读）")
+    ap.add_argument("--out", default="", help="输出 JSON 路径（留空输出到 stdout）")
+    ap.add_argument("--json", dest="as_json", action="store_true",
+                    help="仅输出 JSON（与默认等价，兼容统一参数习惯）")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as ex:
+        return 0 if ex.code in (0, None) else 1
+
+    try:
+        sheet_index = jsonio.read(a.sheet)
+    except (OSError, ValueError) as e:
+        sys.stderr.write("读不出索引文件 %s：%s\n" % (a.sheet, e))
+        return 1
+    if not isinstance(sheet_index, dict) or not isinstance(sheet_index.get("tiles"), list):
+        sys.stderr.write("%s 不是有效的 review_sheet 索引（缺 tiles 列表）\n" % a.sheet)
+        return 1
+
+    try:
+        if a.input_file == "-":
+            raw = sys.stdin.read()
+        else:
+            with open(a.input_file, "r", encoding="utf-8") as f:
+                raw = f.read()
+    except OSError as e:
+        sys.stderr.write("读不出回复文件 %s：%s\n" % (a.input_file, e))
+        return 1
+
+    res = parse_replies(sheet_index, raw)
+    for w in res["warnings"]:
+        sys.stderr.write("  ！%s\n" % w)
+    for err in res["errors"]:
+        sys.stderr.write("  ！错误：%s\n" % err)
+
+    if a.out:
+        jsonio.write(a.out, res, indent=1)
+        if a.as_json:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print("已解析 %d 条判定 -> %s（warnings=%d, errors=%d）"
+                  % (res["count"], a.out, len(res["warnings"]), len(res["errors"])))
+    else:
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+    return 0 if res["ok"] else 1
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
 def main(argv=None):
     """返回退出码：0 成功 / 2 没有可切的条目 / 1 参数错。"""
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "parse":
+        return parse_cli(raw_argv[1:])
+
     stdio.utf8_stdio()
     ap = argparse.ArgumentParser(
         prog="review_sheet.py",
@@ -511,6 +778,12 @@ def main(argv=None):
                     help="候选来源：decisions=裁决表（默认）/ audit=词表候选 / disagree=分歧")
     ap.add_argument("--only", default="eyes", choices=["eyes", "noise", "all"],
                     help="按差异类型过滤（口径来自 make_table.classify）")
+    ap.add_argument("--pending", action="store_true",
+                    help="只保留未裁决条目（verdict=='?' 且 status=='pending'）")
+    ap.add_argument("--group", default="",
+                    help="只保留指定错字对分组（如 已→己）")
+    ap.add_argument("--by", default="",
+                    help="按归属过滤（none / agent / rule / human / 具体名字）")
     ap.add_argument("--start", type=int, default=0, help="从第几条开始（0 基）")
     ap.add_argument("--n", type=int, default=20, help="这一批切多少条（默认 20）")
     ap.add_argument("--out-dir", default="", help="产物目录（默认 <run>/report）")
@@ -523,7 +796,7 @@ def main(argv=None):
     # argparse 参数错时默认 exit(2)，会和本文件的「2=没有可切的条目」撞语义，
     # 所以接住 SystemExit 一律映射成 1（用法错误）；说明已由 argparse 打到 stderr。
     try:
-        a = ap.parse_args(argv)
+        a = ap.parse_args(raw_argv)
     except SystemExit as ex:
         # 只有「用法错误」才映射成 1；--help 是正常退出（code 0），不能也给 1，
         # 否则脚本里 `review_sheet.py --help` 会被当成失败。
@@ -538,8 +811,12 @@ def main(argv=None):
 
     root = a.work
     if not os.path.isdir(root):
-        # 允许直接给 run id（如 lacan）：runs.resolve 会拒绝绝对路径与越界 id
-        root = runs.resolve(a.work) or ""
+        # 兼容裸书名（如 lacan -> runs/lacan），与 status.py / lease.py 同口径：
+        # 先按 run id 解析，找不到且不含路径分隔符时再补 runs/ 前缀。
+        cand = runs.resolve(a.work) or ""
+        if (not cand or not os.path.isdir(cand)) and "/" not in a.work and "\\" not in a.work:
+            cand = runs.resolve("runs/" + a.work) or ""
+        root = cand
     if not root or not os.path.isdir(root):
         sys.stderr.write("参数错：找不到工作目录 %r（--work 给 run id 或目录路径，"
                          "如 runs/lacan；run id 是相对仓库根的路径，不是书名）\n" % a.work)
@@ -556,8 +833,10 @@ def main(argv=None):
         sys.stderr.write(err + "\n")
         return 2
 
-    kept, dropped = filter_entries(doc, a.only)
+    kept, dropped = filter_entries(doc, a.only, pending=a.pending, group=a.group, by=a.by)
     filt = {"kept": len(kept), "dropped": dropped}
+    filters_meta = {"only": a.only, "pending": bool(a.pending),
+                    "group": a.group or "", "by": a.by or ""}
     if not kept:
         sys.stderr.write("没有可切的条目：%s 里 --only %s 过滤后为 0 条"
                          "（原始 %d 条，被过滤：%s）\n"
@@ -576,6 +855,7 @@ def main(argv=None):
     if a.list_only:
         p = plan(root, kept, a.n, a.only, a.source, out_dir, doc, src_path)
         p["filter"] = filt
+        p["filters"] = filters_meta
         if a.as_json:
             print(json.dumps(p, ensure_ascii=False))
         else:
@@ -600,6 +880,7 @@ def main(argv=None):
         sys.stderr.write(err + "\n")
         return 2
     index["filter"] = filt
+    index["filters"] = filters_meta
     # 索引**最后**落盘：索引里记了 png 的字节数，反过来先写索引会让
     # 「索引存在但图没有」成为可能，agent 按索引去读图就会炸。
     idx_path = os.path.join(out_dir, "review-%04d.json" % index["batch"])

@@ -103,8 +103,8 @@ WORK_MOVES = paths.WORK_DIRS
 
 # out/ 里属于「机器报告」的文件：脚本产出、可重生成、删了重跑即可
 REPORT_FILES = ("book.md", "report.json", "qa.txt", "audit.txt", "audit.json",
-                "disagree.txt", "disagree.json", "review.png", "review_queue.json",
-                "cover.jpg")
+                "disagree.txt", "disagree.json", "verify.txt", "verify.json",
+                "review.png", "review_queue.json", "cover.jpg")
 
 # out/ 里属于「人工件」的：只有人写过，脚本只读。**永远不能自动重建**
 REVIEW_FILES = ("decisions.json", "校对清单.md", "notes.md")
