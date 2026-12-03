@@ -13,7 +13,7 @@
 |---|---|---|
 | sengguan | 10.0 汉字/页，`usable=false`，`ocr_text/` 只有一个 meta | 结构上不可能 |
 | guixun / hegel | 没有 `work/ocr_text` 目录，从未跑过 | 不可能 |
-| lacan | 488.9 汉字/页，301/310 页有字 | 唯一有 A 侧的一本；仍因缺 jieba 失败 |
+| lacan | 488.9 汉字/页，301/310 页有字 | 唯一有 A 侧的一本（真跑后见下文补记） |
 
 `active_dirs()` 在 verify 模式发现文字层不可用就排除 `ocr_text`，`all` 流程里
 `tl_ok=False` → `note(verify, "skipped")`。所以扫描书的核对是**代码路径决定**的零产出。
@@ -35,10 +35,37 @@
    九个阶段表加 ※ 标出「只是多一道保险」；「当前在做」只在**能跑**的阶段上显示
    （sengguan 原来会显示「当前在做：核对」，而它跑不了）；多行 detail 压成一行并对齐。
 
-**验收（全部实跑）**：`python -X utf8 -m unittest discover -s tests -q` → 533 条 OK（skipped=2）；
+**验收（全部实跑）**：`python -X utf8 -m unittest discover -s tests -q` → OK（skipped=2）；
 四本书 `status --work runs/<id>` 退出码全部 0（改前 lacan 是 3）；
 `runs/hegel` 的 verify 从 `ok(inferred)` 变成 `missing`；`stage_decisions` 与
 `review_sheet._candidate_path` 的回退各有一条用例。
+
+### 补记：真机跑通 verify 时揪出的身份错误（同日）
+
+上面的验收一直停在「四本书 status 都 0」，**没人真跑过一次 verify**。补跑之后暴露两件事：
+
+1. **这台机器的解释器有两套，项目用的是 `E:\ocr-venv`**（rapidocr / rapid_layout /
+   jieba 齐全，`doctor` 退出码 0）。PATH 上的 `E:\anaconda3\python.exe` 缺 OCR 依赖，
+   `docs/MEMORY.md`「环境事实」早写明「别用它跑本项目」。之前把「没装 jieba」当成环境缺失，
+   是在错误的解释器上得出的结论——**先确认解释器，再断言依赖缺失**。
+   一次 `pip install jieba` 因此装进了 anaconda base，已 `pip uninstall` 还原。
+2. **`source_identity()` / `_producers()` 抽样 8 页判 producer，把 A 侧身份说反**：
+   `runs/lacan` 的 `ocr_text` 是混血目录（286 页 `pdftotext` + 24 页 OCR 补齐），
+   而排序后前 8 页里 5 页是补齐页，于是日志印「A 侧引擎：rapidocr-repair 3.10.0」——
+   与 verify 的「A 侧 = 文字层」语义直接冲突。两处都改为逐页统计
+   （310 页 0.05 秒；热缓存下六个目录 0.29 秒），混血时**全报**两边页数。
+   修后实测输出：
+   ```
+   A 侧引擎：pdftotext 26.09.0（286 页） + rapidocr-repair 3.10.0（24 页）（共 310 页）
+   B 侧引擎：rapidocr-repair 3.10.0（共 310 页）
+   ```
+   新增用例 `test_mixed_producer_dir_is_counted_over_whole_dir`：照真实形状造
+   「前 5 页补齐、后 7 页文字层」，断言两边的页数都如实。**旧代码下实测 FAIL（报 3 而非 7）**。
+
+真跑 verify 的产出（lacan，310 页）：`report/verify.json` 2529 处分歧
+（A 对 233 / B 对 251 / 需裁决 2045），其中 `.han.json` 656 条才是该进人工队列的
+（其余是纯标点与对齐诊断）。它与既有的 `disagree.dual.han.json`（1515 条）**只有 2 条重叠**——
+两条通道抓的是不同东西，所以 A 侧一旦可用，verify 仍是有增量的，不是重复劳动。
 
 ## 2026-12-02：审阅复查后的防线修正（P1×2 + P2×4）
 

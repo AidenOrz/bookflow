@@ -429,6 +429,16 @@ key 是 `page@y0`，实测 p-060「情况 A / 情况 B」、p-262「2 / 3」两�
 拼图参数实测：`context=1` + 统一 1200 宽 → 单条中位 2087×269 / 73 KB，20 条一批 1200×4878 / 1719 KB；
 `context=5`（`crop_png` 默认）拼 20 条是 1200×14501，模型吃不下。
 
+### 93. 「同一目录的页来自同一次运行」是个会被补齐页打破的假设
+`disagree.source_identity()` 与 `status._producers()` 都只抽样前 8 页推 producer，
+理由是「一个目录一种 producer」。但 `ocr_text` 是**混血目录**：正文是 PDF 文字层
+（`pdftotext`），没有文字层的页由 `ensure_textlayer_coverage` 拿 OCR 补齐
+（`rapidocr-repair`）。实测 `runs/lacan` = 286 页 pdftotext + 24 页 rapidocr-repair，
+而**排序后前 8 页里恰好 5 页是补齐页**，于是 `verify` 把 A 侧印成「rapidocr-repair」——
+正好把「A 侧 = 文字层」这个口径说反（verify 的全部 verdict 语义都建立在它之上）。
+两处都改成逐页统计：310 页 0.05 秒（热缓存），六个目录合计 0.29 秒，省这几十毫秒不值得；
+混血时描述串**必须全报**两边的页数，只报多数派等于把「哪几页不是文字层」藏起来。
+
 ## 容易误判的地方
 - **「成书汉字变少」不等于丢了内容**：段落边界变化、版权页去重都会减少字数。核对用不重叠的固定
   长度块做包含检查，别用相邻行 diff。
