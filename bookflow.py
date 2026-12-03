@@ -1022,9 +1022,18 @@ def stage_verify(a):
     **所以这里的 A 不是"OCR"，是文字层。** 下游任何按 verdict 处理的地方，
     都要按这个口径理解（decisions.json 的 note 里也已经写明「A 对/B 对」是相对哪两侧）。
 
-    候选落进 out/disagree.json，再由本阶段转成 out/decisions.json（同一份 schema、
-    同一套 page@y0 主键），之后就是既有的 apply_decisions 闭环——人裁决、回填
-    ocr_merged、md 优先读它（ocr_merged 在 OCR_DIRS 里排在 ocr_text 之前，见那里）。
+    候选落进 out/verify.json，再由本阶段（或 decisions --from disagree）转成
+    out/decisions.json（同一份 schema、同一套 page@y0 主键），之后就是既有的
+    apply_decisions 闭环——人裁决、回填 ocr_merged、md 优先读它（ocr_merged 在
+    OCR_DIRS 里排在 ocr_text 之前，见那里）。
+
+    ## 为什么产物叫 verify.json 而不是 disagree.json
+
+    本阶段和 stage_disagree 调的是同一个 disagree.py，上一版两处都往
+    report/disagree.json 写。于是「这个文件在」被 runs._infer_stages 当成
+    「verify 跑过」——实测 runs/hegel 的 verify 就这么显示成 ok：它根本没有
+    ocr_text，跑的是双引擎 disagree。文件名是唯一能在事后区分这两件事的线索，
+    所以产物名要跟着阶段走，不跟着被复用的那个脚本走。
     """
     check_dict()
     text_dir = paths.ocr_dir(a.work, TEXTLAYER_DIR)
@@ -1035,14 +1044,15 @@ def stage_verify(a):
         sys.exit("verify 需要 OCR 结果做对照：找不到 %s\n"
                  "  纯文字层不想跑 OCR 的话用 --text-layer only。" % ocr_side)
     out = paths.report_dir(a.work, create=True)
+    cand = os.path.join(out, "verify.json")
     sh([PY, os.path.join(HERE, "disagree.py"),
         "--a", text_dir, "--b", ocr_side,
-        "--out", os.path.join(out, "disagree.json"),
-        "--txt", os.path.join(out, "disagree.txt")])
+        "--out", cand,
+        "--txt", os.path.join(out, "verify.txt")])
 
     import decisions as dec
     dst = a.out or paths.decisions_path(a.work)
-    picked = dec.load_any(os.path.join(out, "disagree.json"), kind="disagree",
+    picked = dec.load_any(cand, kind="disagree",
                           report=os.path.join(out, "report.json"),
                           ocr=text_dir)
     if os.path.exists(dst):
@@ -1057,7 +1067,7 @@ def stage_verify(a):
     print("  口径：A 侧 = %s（文字层，没有识别错误）；B 侧 = %s（OCR 识别结果）。"
           "verdict=A 保留文字层、verdict=B 采用 OCR、? 要人看图"
           % (TEXTLAYER_DIR, os.path.basename(ocr_side)))
-    print("  分歧明细 -> out/disagree.json；裁决后回填："
+    print("  分歧明细 -> report/verify.json；裁决后回填："
           "python apply_decisions.py --work %s --apply" % a.work)
 
 
@@ -1634,14 +1644,23 @@ def stage_decisions(a):
     import decisions as dec
     out = paths.report_dir(a.work, create=True)
     dst = a.out or paths.decisions_path(a.work)
+    # disagree 有两份候选，格式完全一样，区别只在「A 侧是谁」：
+    #   disagree.json = stage_disagree（两个独立 OCR 互证）
+    #   verify.json   = stage_verify  （文字层 × OCR 对账）
+    # 两者都算 --from disagree，因为对 decisions 来说它们的 schema 与语义相同。
+    # 顺序按「双引擎优先」：两版独立 OCR 的分歧才是真正的识别错误证据，
+    # 文字层那一路只是同一批字被抽了两次。
     src_map = {
-        "disagree": os.path.join(out, "disagree.json"),
-        "audit": os.path.join(out, "audit.json"),
-        "queue": os.path.join(out, "review_queue.json"),
+        "disagree": (os.path.join(out, "disagree.json"),
+                     os.path.join(out, "verify.json")),
+        "audit": (os.path.join(out, "audit.json"),),
+        "queue": (os.path.join(out, "review_queue.json"),),
     }
-    p = src_map[a.from_]
+    cands = src_map[a.from_]
+    p = next((c for c in cands if os.path.exists(c)), cands[0])
     if not os.path.exists(p):
-        sys.exit("找不到候选来源 %s（先跑 %s 阶段）" % (p, a.from_))
+        sys.exit("找不到候选来源 %s（先跑 %s 阶段；也找过 %s）"
+                 % (p, a.from_, "、".join(os.path.basename(c) for c in cands[1:]) or "无备选"))
     picked = dec.load_any(p, kind=a.from_,
                           report=os.path.join(out, "report.json"),
                           ocr=ocr_dir(a))
@@ -1746,6 +1765,7 @@ _PDF_DERIVED_DIRS = ("pages", "ocr", "ocr_fix", "ocr_alt", "ocr_medium",
                      "ocr_merged", "ocr_layout", "ocr_text", "ocr_text_raw")
 _PDF_DERIVED_REPORTS = ("book.md", "report.json", "qa.txt", "review.png",
                         "audit.json", "audit.txt", "disagree.json", "disagree.txt",
+                        "verify.json", "verify.txt",
                         "disagree.han.json", "disagree.symbol.json", "disagree.align.json")
 
 

@@ -482,7 +482,8 @@ def _artifacts(root):
     rep = paths.report_dir(root)
     out = {"report": [], "epub": None}
     for n in ("book.md", "report.json", "qa.txt", "audit.txt", "audit.json",
-              "review.png", "cover.jpg", "disagree.txt", "decisions.md"):
+              "review.png", "cover.jpg", "disagree.txt", "verify.json",
+              "verify.txt", "decisions.md"):
         p = os.path.join(rep, n)
         if os.path.isfile(p):
             out["report"].append({"name": n, "bytes": os.path.getsize(p),

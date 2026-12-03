@@ -18,7 +18,9 @@
 运行：python -X utf8 -m unittest discover -s tests
 """
 import argparse
+import contextlib
 import http.client
+import io
 import json
 import os
 import shutil
@@ -716,6 +718,116 @@ class TestDisagreeSourceGuard(unittest.TestCase):
                 p = os.path.join(dirpath, f)
                 after[p] = os.path.getmtime(p), os.path.getsize(p)
         self.assertEqual(before, after, "守卫改动了文件")
+
+class TestVerifyArtifactName(unittest.TestCase):
+    """verify 的产物叫 verify.json，不许再跟 disagree 共用 disagree.json。
+
+    实测事故：两个阶段都调 disagree.py，默认输出名一模一样，于是「文件在」
+    被 runs._infer_stages 当成「verify 跑过」——runs/hegel 的 verify 就这么
+    显示成 ok，而它连 ocr_text 目录都没有，跑的是双引擎 disagree。
+    文件名是事后唯一能区分这两件事的线索，所以产物名要跟着阶段走。
+    """
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix=".tmp-verifyname-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.root = _mk_tiered(self.d, "book-a")
+
+    def test_only_disagree_json_is_not_verify_ok(self):
+        """只有 disagree.json（双引擎跑的）时，verify 的状态必须是 missing。"""
+        rep = paths.report_dir(self.root, create=True)
+        jsonio.write(os.path.join(rep, "disagree.json"),
+                     {"source": {}, "candidates": []}, indent=1)
+        st = _stage(self.root, "verify")
+        self.assertEqual(st["status"], "missing",
+                         "disagree.json 是双引擎的产物，不能冒充 verify 跑过")
+
+    def test_verify_json_marks_verify_ok(self):
+        """有 verify.json 才说明 verify 真跑过。"""
+        rep = paths.report_dir(self.root, create=True)
+        jsonio.write(os.path.join(rep, "verify.json"),
+                     {"source": {}, "candidates": []}, indent=1)
+        st = _stage(self.root, "verify")
+        self.assertEqual(st["status"], "ok")
+
+    def test_stage_verify_writes_verify_json_not_disagree(self):
+        """跑一遍 stage_verify：产物必须是 verify.json，且不碰 disagree.json。
+
+        用假 sh 截住 disagree.py 的命令行——真跑要 jieba 和整本 OCR，
+        而这里要验的是**产物路径契约**，不是比对算法（那由 disagree 的用例管）。
+        """
+        tl = _textlayer_meta(self.root, True, "350/350 页有文字，每页平均 620.0 个汉字")
+        for n in ("p-001.png.json", "p-002.png.json"):
+            jsonio.write(os.path.join(tl, n), {"name": n, "lines": []}, indent=1)
+        _pages_json(paths.ocr_dir(self.root, "ocr_fix", create=True),
+                    ["p-001.png.json", "p-002.png.json"])
+        calls = []
+
+        def fake_sh(cmd, **kw):
+            calls.append(list(cmd))
+            # 冒充 disagree.py：把候选写到命令行指定的 --out 上
+            out = cmd[cmd.index("--out") + 1]
+            txt = cmd[cmd.index("--txt") + 1]
+            jsonio.write(out, {"source": {"a": "ocr_text", "b": "ocr_fix"},
+                               "candidates": []}, indent=1)
+            jsonio.write_text(txt, "")
+
+        a = argparse.Namespace(work=self.root, out="", text_layer="verify",
+                               force=False, pages="", dpi=300, pdf="")
+        with mock.patch.object(bookflow, "sh", fake_sh), \
+                mock.patch.object(bookflow, "check_dict", lambda: None):
+            bookflow.stage_verify(a)
+        self.assertTrue(calls, "应当调用一次 disagree.py")
+        out = calls[0][calls[0].index("--out") + 1]
+        self.assertTrue(out.endswith("verify.json"), "产物必须是 verify.json：%s" % out)
+        rep = paths.report_dir(self.root)
+        self.assertTrue(os.path.exists(os.path.join(rep, "verify.json")))
+        self.assertFalse(os.path.exists(os.path.join(rep, "disagree.json")),
+                         "verify 不该再往 disagree.json 写")
+
+
+class TestDecisionsFromDisagreeFallsBackToVerify(unittest.TestCase):
+    """`decisions --from disagree` 要认两份候选；`review_sheet --from disagree` 也是。
+
+    起因：verify 的产物改名后，只找 disagree.json 的路径会在纯文字层那本书上
+    「找不到候选来源」，而那本恰恰只有 verify.json。两份 schema 相同、语义相同，
+    区别只在 A 侧是谁，所以由 decisions 阶段统一接受。
+    """
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix=".tmp-fromverify-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.root = _mk_tiered(self.d, "book-a")
+
+    def _mk_cand(self, name, a_side):
+        # stage_decisions 归一候选时要拿 ocr_dir(a) 当坐标参考（y0 换算），
+        # 没有 OCR 结果它会当场 sys.exit——这里先造一页。
+        _pages_json(paths.ocr_dir(self.root, "ocr_fix", create=True),
+                    ["p-001.png.json"])
+        rep = paths.report_dir(self.root, create=True)
+        jsonio.write(os.path.join(rep, name), {
+            "source": {"a": a_side, "b": "ocr_fix"},
+            "candidates": [{"page": "p-001.png", "y0": 100.0, "A": "甲", "B": "乙",
+                            "verdict": "?", "why": "词频接近"}]}, indent=1)
+
+    def test_decisions_accepts_verify_json_when_disagree_absent(self):
+        self._mk_cand("verify.json", "ocr_text")
+        a = argparse.Namespace(work=self.root, out="", merge=False, from_="disagree")
+        with contextlib.redirect_stdout(io.StringIO()):
+            bookflow.stage_decisions(a)
+        doc = dec.read(paths.decisions_path(self.root))
+        self.assertEqual(len(doc["decisions"]), 1)
+
+    def test_decisions_prefers_disagree_json_when_both_exist(self):
+        """两份都在时优先双引擎那份：两版独立 OCR 的分歧才是识别错误证据。"""
+        self._mk_cand("disagree.json", "ocr_tess")
+        self._mk_cand("verify.json", "ocr_text")
+        a = argparse.Namespace(work=self.root, out="", merge=False, from_="disagree")
+        with contextlib.redirect_stdout(io.StringIO()):
+            bookflow.stage_decisions(a)
+        doc = dec.read(paths.decisions_path(self.root))
+        self.assertEqual(doc["source"]["a"], "ocr_tess", "应当优先用 disagree.json")
+
 
 if __name__ == "__main__":
     unittest.main()

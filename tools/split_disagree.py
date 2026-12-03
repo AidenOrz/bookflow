@@ -174,7 +174,14 @@ def load_source(work, from_path=""):
         if os.path.exists(d):
             p, is_dec = d, True
         else:
-            p = os.path.join(paths.report_dir(work), "disagree.json")
+            # 候选有两份，schema 相同、只差「A 侧是谁」：disagree.json 是双引擎互证，
+            # verify.json 是文字层×OCR 对账（stage_verify 的产物）。没有裁决表时
+            # 先找双引擎那份——它是真正的识别错误证据。
+            rep = paths.report_dir(work)
+            p = next((c for c in (os.path.join(rep, "disagree.json"),
+                                  os.path.join(rep, "verify.json"))
+                      if os.path.exists(c)),
+                     os.path.join(rep, "disagree.json"))
             is_dec = False
     if not os.path.exists(p):
         sys.exit("找不到输入：%s\n  先跑 disagree 或 decisions 阶段。" % p)

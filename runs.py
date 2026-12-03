@@ -238,7 +238,11 @@ def _infer_stages(run_root):
         add(s, "ok" if n else "missing", n)
 
     add("md", "ok" if os.path.exists(os.path.join(rep, "book.md")) else "missing")
-    add("verify", "ok" if os.path.exists(os.path.join(rep, "disagree.json")) else "missing")
+    # verify 的产物是 verify.json，**不是** disagree.json：两者以前同名，于是
+    # 「文件在」被判成「verify 跑过」。实测 runs/hegel 的 verify 因此显示 ok，
+    # 而它根本没有 ocr_text（ocr_text/ 目录都不存在）、跑的是双引擎 disagree。
+    # 判据必须对着**本阶段自己的产物**，不能对着被复用的那个脚本的默认输出名。
+    add("verify", "ok" if os.path.exists(os.path.join(rep, "verify.json")) else "missing")
     add("audit", "ok" if os.path.exists(os.path.join(rep, "audit.txt")) else "missing")
     has, _p = _epub_of(run_root)
     add("epub", "ok" if has else "missing")

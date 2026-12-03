@@ -231,7 +231,11 @@ def _candidate_path(root, source):
     rep = paths.report_dir(root)
     if source == "audit":
         return os.path.join(rep, "audit.json")
-    for n in ("disagree.dual.json", "disagree.json"):
+    # 三份候选都可能是 "--from disagree" 想要的，按「证据强度」排：
+    #   disagree.dual.json = 两个独立引擎对打（最强的识别错误证据）
+    #   disagree.json      = stage_disagree 的单次输出
+    #   verify.json        = 文字层 × OCR 对账（stage_verify 的产物）
+    for n in ("disagree.dual.json", "disagree.json", "verify.json"):
         p = os.path.join(rep, n)
         if os.path.exists(p):
             return p
