@@ -8,6 +8,10 @@
 
 ## 0. 三十秒版本
 
+> 下面的 `python` 指**装好依赖的那个解释器**（本机是 `E:\ocr-venv\Scripts\python.exe`，
+> PATH 上的 anaconda 缺 OCR 依赖）。先跑第一条 `doctor`，它会打印自己用的是哪个解释器。
+> 依赖清单见 [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)。
+
 ```powershell
 python bookflow.py doctor                        # 环境能不能跑，缺什么会让哪个阶段跑不了
 python bookflow.py status --work runs/lacan      # 这本书到哪一步、卡在哪、下一步做什么
@@ -96,6 +100,14 @@ python bookflow.py doctor [--json]
 只被 `disagree` 用）是**可选**的，缺了不算「阶段跑不了」。这条刻意分开：
 第一版把它们算进 `blocked_stages`，于是自检在一台一切正常的机器上说「epub 跑不了」——
 自检说一次假话，人就再也不看它了。
+
+**先确认解释器，再断言依赖缺失。** `doctor` 第一行会打印它正在用的解释器路径；
+一台机器上常有多个 Python，PATH 上那个未必装了 rapidocr。实测教训：在 anaconda 上得出
+「本机没装 jieba」的结论并 `pip install` 进去，而项目真环境里 jieba 早就装好了——
+既误判了环境，又污染了一个不该改的环境。判据：**换解释器重跑 `doctor` 再下结论**。
+
+依赖清单、各依赖挡哪个阶段、外部程序（poppler / tesseract）怎么装，见
+[docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)——那是唯一事实源，本节不重复。
 
 ### 2.3 `bookflow.py review` / `judge` — 领一批待裁决项、解析回复与无头提交
 
@@ -220,6 +232,7 @@ L0 确定性规则（脚本自动）→ L1 看图裁决（多模态模型，一�
 
 | 想知道什么 | 看哪 |
 |---|---|
+| **依赖装什么、哪个解释器、缺了挡哪个阶段** | [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) |
 | 系统目标、边界、模块清单、数据流、关键设计决策 | [docs/architecture.md](docs/architecture.md) |
 | 命令、实测数据、已知限制 | [docs/README.md](docs/README.md) |
 | 做到哪了、下一步 | [docs/HANDOFF.md](docs/HANDOFF.md) |
