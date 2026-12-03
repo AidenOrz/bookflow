@@ -517,9 +517,17 @@ def _next_action(stages, decisions):
     """
     by = {st["stage"]: st for st in stages}
 
-    for st in stages:
+    # 只认**必经阶段**的失败。verify（文字层对账）的契约是「失败也不能挡住出书」
+    # ——bookflow.stage_verify_guarded 的 docstring 与 ESSENTIAL 上面的注释都写死了
+    # 这一条。上一版这里遍历全部 stages，于是它失败一次就把整本书判成走不动：
+    # 实测 runs/lacan 的 EPUB 3.1 MB 早就出了、716 条待裁决等着人，却因为缺 jieba
+    # 让 verify 记了一条 failed，命令报「先修 verify」、退出码 3、next 指向 verify。
+    # 可选阶段的失败要报，但要报成「少了一道保险」（collect 里的 4b），
+    # 不能报成「书出不来」。
+    for name in ESSENTIAL:
+        st = by.get(name) or {}
         if (st.get("status") or "") == "failed":
-            return {"stage": st["stage"], "status": "failed",
+            return {"stage": name, "status": "failed",
                     "can_run": bool(st.get("can_run")),
                     "why_not": st.get("why_not") or "",
                     "say": "先修 %s：上一次它失败了（%s）"
@@ -687,6 +695,20 @@ def collect(run_id, repo=None, with_doctor=False):
     elif nxt.get("stage") and not nxt.get("can_run"):
         problems.append({"level": "error", "kind": "blocked",
                          "say": nxt["say"]})
+
+    # 4b) 可选阶段（textlayer/layout/verify）失败：报 warn，**不置 blocked**。
+    #     它们是加保险，不是出书的前置（ESSENTIAL 上面那段注释；stage_verify_guarded
+    #     的 docstring 也写死了「失败也不能挡住出书」）。上一版不给它们单独出口，
+    #     于是它们要么被静默吞掉，要么（经过 next 的 failed 分支）把整本书判成走不动——
+    #     实测 runs/lacan 就是这个后果：EPUB 已经 3.1 MB，命令却说「先修 verify」。
+    for st in stages:
+        name = st.get("stage") or ""
+        if name in ESSENTIAL or (st.get("status") or "") != "failed":
+            continue
+        problems.append({
+            "level": "warn", "kind": "optional_stage_failed",
+            "say": "「%s」这一步上次没跑成（%s）：它只给人工裁决备料，"
+                   "成书不受影响；想补就单独重跑它" % (name, st.get("detail") or "无说明")})
 
     # 5) 源 PDF 不在本机：状态 ok 但所有重跑都跑不了（实测四本书的 render 都是这种）
     if not inp.get("pdf") or not os.path.isfile(

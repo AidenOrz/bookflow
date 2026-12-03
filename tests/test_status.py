@@ -18,6 +18,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -218,6 +219,41 @@ class TestNextAction(_Tmp):
         self.assertEqual(nxt["stage"], "ocr")
         self.assertEqual(nxt["status"], "failed")
         self.assertIn("第 12 页", nxt["say"])
+
+    def test_optional_stage_failure_does_not_block(self):
+        """可选阶段（verify/layout/textlayer）failed 不许抢 next、不许置 blocked。
+
+        实测复现：runs/lacan 的 EPUB 3.1 MB 早就出了、716 条待裁决等着人，
+        只因为缺 jieba 让 verify 记了一条 failed，`status --json` 就退出码 3、
+        next 指向 verify、problems 里一条 error「先修 verify」。而 stage_verify_guarded
+        的 docstring 与 ESSENTIAL 的注释都写死了「失败也不能挡住出书」——
+        防线被自己的状态汇总判成故障，正好是本项目最怕的那类误导。
+        """
+        stages = self._stages(verify="failed")
+        for s2 in stages:
+            if s2["stage"] == "verify":
+                s2["detail"] = "审计/交叉验证阶段需要中文词表：pip install jieba"
+        nxt = st._next_action(stages, {"present": True, "pending": 716, "total": 1515})
+        self.assertEqual(nxt["stage"], "decisions", "可选阶段失败不该抢下一步")
+        self.assertIn("716", nxt["say"])
+
+    def test_optional_stage_failure_still_reported_as_warn(self):
+        """不挡路 ≠ 不报：verify 失败要出现在 problems 里，但只能是 warn。
+
+        只说「不挡路」就等于把这条信息吞掉，那本书就少了一道保险却没人知道。
+        """
+        root = _mk_run(self.d)
+        _write_report(root, md="正文足够长的一行。", qa={"issue_counts": {}})
+        mf.set_stage(root, "verify", "failed", detail="缺 jieba 词表")
+        for name in ("render", "ocr", "md", "audit", "epub"):
+            mf.set_stage(root, name, "ok")
+        got = st.collect(root)
+        self.assertFalse(got["blocked"], "可选阶段失败不该让整本书判成走不动")
+        kinds = {p["kind"]: p for p in got["problems"]}
+        self.assertIn("optional_stage_failed", kinds)
+        self.assertEqual(kinds["optional_stage_failed"]["level"], "warn")
+        self.assertIn("成书不受影响", kinds["optional_stage_failed"]["say"])
+        self.assertNotIn("stage_failed", kinds, "可选阶段的失败不许走 error 那条口")
 
 
 class TestOcrDirs(_Tmp):
