@@ -57,6 +57,7 @@ import os
 import shutil
 import sys
 import time
+import unicodedata
 import contextlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -78,6 +79,26 @@ ALL_OCR_DIRS = ("ocr_layout", "ocr_merged", "ocr_text", "ocr_fix", "ocr",
 # 350 个页 JSON × 5 个目录 = 1750 次读盘，而 producer 是整目录一致的，
 # 抽样 8 页与抽样 350 页得到的结论相同。实测 lacan 一个目录 12 页 ≈ 4 ms。
 PRODUCER_SAMPLE = 8
+
+# 阶段名 -> 人话。与 webui/static/js/ui.js 的 STAGE_LABELS 同一套词，
+# 但**不共用一个数据源**：前端是 JS，这里不能 import。两边一旦分叉，
+# 界面与命令行就会对同一个阶段叫两个名字，那不是能靠注释约束住的事——
+# 测试里用同一个断言钉住（tests/test_status.py::test_stage_labels_match_webui）。
+STAGE_CN = {
+    "render": "渲染（PDF→页图）",
+    "textlayer": "文字层（抽 PDF 自带文字）",
+    "ocr": "OCR（识别每页文字）",
+    "repair": "修复（逐行补识别）",
+    "layout": "版面（标题/段落/脚注）",
+    "md": "Markdown（正文与目录）",
+    "verify": "核对（文字层×OCR 对账）",
+    "audit": "审核（形近字清单）",
+    "epub": "成品（打包 EPUB）",
+}
+
+STATUS_CN = {"ok": "完成", "degraded": "降级", "failed": "失败",
+             "skipped": "跳过", "missing": "未跑", "running": "正在跑"}
+LEVEL_CN = {"error": "阻断", "warn": "警告", "info": "提示"}
 
 # report.json 里各清单的存储上限（qa.py:179-184）。超过上限的部分只留在 book.md 里，
 # 所以必须重算才能拿到全量——这正是本模块存在的核心理由。
@@ -510,10 +531,13 @@ def _next_action(stages, decisions):
 
     只给一个，不给一堆：状态命令的用途是让人/agent 立刻知道该按哪个按钮。
     一堆待办等于没待办。优先序：
-      1. 有阶段 failed -> 先修它（这是唯一真正的「走不动」）；
+      1. **必经阶段**有 failed -> 先修它（这是唯一真正的「走不动」）；
       2. 必经阶段都完成 + 有待裁决 -> 去裁决；
       3. 必经阶段都完成 + 没待裁决 -> 已完成；
       4. 否则第一个没完成的必经阶段（能跑就说怎么跑，不能跑就给理由）。
+
+    「必经阶段」= ESSENTIAL。可选阶段（textlayer/layout/verify）的 failed
+    **不进**这个判断，见下面那段注释：它们是加了保险，不是出书的前置。
     """
     by = {st["stage"]: st for st in stages}
 
@@ -530,8 +554,9 @@ def _next_action(stages, decisions):
             return {"stage": name, "status": "failed",
                     "can_run": bool(st.get("can_run")),
                     "why_not": st.get("why_not") or "",
-                    "say": "先修 %s：上一次它失败了（%s）"
-                           % (st["stage"], st.get("detail") or "无说明")}
+                    "say": "卡在「%s」这一步了，先把它修好：上一次失败的原因是「%s」"
+                           % (STAGE_CN.get(name, name),
+                              st.get("detail") or "没有记录原因")}
 
     def done(name):
         return (by.get(name) or {}).get("status") in ("ok", "degraded", "skipped")
@@ -540,11 +565,12 @@ def _next_action(stages, decisions):
         pend = decisions.get("pending") or 0
         if pend:
             return {"stage": "decisions", "can_run": True, "why_not": "",
-                    "say": "成书已产出；还有 %d 条待裁决（共 %d 条）："
-                           "跑校对页，或用 review_sheet.py 切一批图交给多模态模型"
+                    "say": "成书已经出好了，现在只差人的判断：还有 %d 条拿不准的地方"
+                           "（该表共 %d 条）没定。去校对页一条条看，"
+                           "或者用 review_sheet.py 切几批图交给能看图的模型先过一遍"
                            % (pend, decisions.get("total") or 0)}
         return {"stage": "", "can_run": True, "why_not": "",
-                "say": "必经阶段全部完成，没有待裁决条目：可以直接交付"}
+                "say": "出书该做的都做完了，也没有待裁决的条目：可以直接交付"}
 
     for name in ESSENTIAL:
         st = by.get(name) or {"stage": name, "status": "missing"}
@@ -552,8 +578,9 @@ def _next_action(stages, decisions):
             continue
         can = bool(st.get("can_run"))
         why = st.get("why_not") or ""
-        say = ("跑 %s（前置条件已满足）" % name if can
-               else "跑 %s 之前要先解决：%s" % (name, why))
+        cn = STAGE_CN.get(name, name)
+        say = ("接下来该跑「%s」，前置条件都齐了" % cn if can
+               else "要跑「%s」得先解决一件事：%s" % (cn, why))
         return {"stage": name, "status": st.get("status") or "missing",
                 "can_run": can, "why_not": why, "say": say}
 
@@ -749,58 +776,96 @@ def collect(run_id, repo=None, with_doctor=False):
     return res
 
 
+def _one_line(s, limit=78):
+    """把多行说明压成一行（manifest 里的 detail 常带换行，人读版里会撑破对齐）。"""
+    t = " ".join(str(s or "").split())
+    return t if len(t) <= limit else t[:limit - 1] + "…"
+
+
+def _width(s):
+    """显示宽度：中日韩字符算 2 格。status 的输出要对齐，len() 在中文上会短一半。"""
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in s)
+
+
+def _pad(s, width):
+    """按显示宽度左对齐补空格（不支持宽字符时退回 len，绝不抛）。"""
+    s = str(s or "")
+    try:
+        gap = width - _width(s)
+    except (TypeError, ValueError):
+        gap = width - len(s)
+    return s + " " * max(0, gap)
+
+
 def to_text(st):
     """人读版。与 collect() 同一份数据，不另算一套。"""
     L = []
     r = st["run"]
     L.append("== %s（%s）" % (r["title"] or r["id"], r["id"]))
     pr = r.get("progress") or {}
-    L.append("   布局 %s ｜ %d 页 ｜ 进度 %s/%s（%s%%）%s"
-             % (r["layout"], r["pages"], pr.get("done"), pr.get("total"),
-                pr.get("percent"), ("｜当前 " + pr["current"]) if pr.get("current") else ""))
+    cur = pr.get("current") or ""
+    # 「当前阶段」只对**能跑的**阶段有意义。manifest.progress 的 current 是
+    # 「第一个没做完且有记录/推断的阶段」，而它可能是这本永远跑不了的阶段
+    # （纯扫描书的核对、没源 PDF 的文字层）。照抄会给出一句假的「当前在做」——
+    # 实测 runs/sengguan 会显示「当前在做：核对」，而那个阶段它根本跑不了。
+    by_st = {s.get("stage"): s for s in st["stages"]}
+    cur_ok = bool((by_st.get(cur) or {}).get("can_run"))
+    L.append("   %d 页 ｜ 九步里做完 %s 步（%s%%）%s"
+             % (r["pages"], pr.get("done"), pr.get("percent"),
+                ("｜当前在做：" + STAGE_CN.get(cur, cur)) if cur and cur_ok else ""))
     if r.get("source_pdf"):
-        L.append("   源 PDF %s ｜ 指纹 %s" % (r["source_pdf"], r["input_sha256"]))
+        L.append("   源 PDF：%s（指纹 %s）" % (r["source_pdf"], r["input_sha256"]))
     else:
-        L.append("   源 PDF 未记录")
+        L.append("   源 PDF：没有记录（只能看现成产物，重跑不了）")
 
     L.append("")
-    L.append("-- 阶段 --")
+    L.append("-- 九个阶段（标 ※ 的只是多一道保险，缺了不影响出书）--")
     for s in st["stages"]:
-        mark = {"ok": "OK  ", "degraded": "DEGR", "failed": "FAIL",
-                "skipped": "SKIP", "missing": "--  "}.get(s["status"], s["status"])
-        flag = "" if s.get("can_run") else "  [跑不了]"
-        L.append("   %s %-9s %-4s %s%s"
-                 % (mark, s["stage"], s.get("count") if s.get("count") is not None else "",
-                    (s.get("detail") or "")[:70], flag))
+        name = s.get("stage") or ""
+        mark = {"ok": "✓", "degraded": "~", "failed": "✗",
+                "skipped": "·", "missing": "—"}.get(s.get("status"), s.get("status"))
+        tag = STATUS_CN.get(s.get("status") or "", s.get("status") or "")
+        cnt = s.get("count")
+        opt = "※" if name not in ESSENTIAL else " "
+        flag = "" if s.get("can_run") else "  [这本跑不了]"
+        L.append("   %s%s %s %-2s %s%s"
+                 % (mark, opt, _pad(STAGE_CN.get(name, name), 24), tag,
+                    ("%s 页/条" % cnt) if cnt is not None else "", flag))
+        if s.get("detail"):
+            L.append("        说明：%s" % _one_line(s.get("detail"), 78))
         if not s.get("can_run") and s.get("why_not"):
-            L.append("        ↳ %s" % s["why_not"])
+            L.append("        为什么跑不了：%s" % _one_line(s.get("why_not"), 78))
 
     L.append("")
-    L.append("-- OCR 目录 --")
+    L.append("-- OCR 产物目录（正文会读哪个）--")
     for d in st["ocr"]["dirs"]:
         prod = ", ".join("%s×%d" % (k, v) for k, v in (d["producers"] or {}).items())
         L.append("   %-13s %4d 页 ｜ 覆盖 %d/%d ｜ %s ｜ %s%s"
                  % (d["name"], d["pages"], d["covered"], d["want"], d["updated"],
-                    prod or "（无 producer）",
+                    prod or "（看不出是谁产的）",
                     "" if d["in_priority"] else "  [不参与选源]"))
     ch = st["ocr"]
-    L.append("   选源：%s" % (ch["chosen"] or "（无）"))
+    L.append("   正文实际读：%s" % (ch["chosen"] or "（没有可读目录）"))
     if ch["chosen_reason"]:
-        L.append("        %s" % ch["chosen_reason"])
+        L.append("       %s" % ch["chosen_reason"])
 
     L.append("")
-    L.append("-- 待裁决 --")
+    L.append("-- 待裁决（要人来判断的地方）--")
     d = st["decisions"]
     if not d.get("present"):
-        L.append("   %s" % (d.get("hint") or d.get("error") or "没有裁决表"))
+        L.append("   %s" % (d.get("hint") or d.get("error") or "还没有裁决表"))
     else:
         stt = d.get("stats") or {}
-        L.append("   %d 条（未裁决 %d）｜A %d / B %d / C %d ｜revision %d ｜可切片 %d 条"
+        L.append("   共 %d 条，其中 %d 条还没人定；已定的是 A 对 %d 条 / B 对 %d 条 / 人工改写 %d 条"
                  % (d["total"], d["pending"], stt.get("A", 0), stt.get("B", 0),
-                    stt.get("C", 0), d["revision"], d["locatable"]))
+                    stt.get("C", 0)))
+        L.append("   能切片看图的 %d 条；这张表的 revision 是 %d（别人改过之后，"
+                 "提交时必须带这个数）" % (d["locatable"], d["revision"]))
         s = d.get("source") or {}
-        L.append("   来源：A=%s ｜ B=%s ｜ 分桶 %s"
-                 % (s.get("a") or "?", s.get("b") or "?", s.get("bucket") or "-"))
+        L.append("   两侧来源：A=%s ｜ B=%s ｜ 只把「%s」这一桶交给人看"
+                 % (s.get("a") or "?", s.get("b") or "?",
+                    {"han": "汉字差异", "symbol": "符号数字", "align": "断行错位"}
+                    .get(s.get("bucket") or "", s.get("bucket") or "未分桶")))
         if d.get("by"):
             L.append("   归属：%s" % ", ".join("%s×%d" % (k, v) for k, v in d["by"].items()))
         col = d.get("collab") or {}
@@ -821,14 +886,19 @@ def to_text(st):
             L.append("   租约：已过期（原持有者 %s，%s）" % (ls.get("owner"), ls.get("expires")))
 
     L.append("")
-    L.append("-- 质检 --")
+    L.append("-- 质检（自动查出来的毛病）--")
     q = st["qa"]
     stored = q.get("stored") or {}
     if stored.get("issue_counts"):
         L.append("   计数 %s" % ", ".join("%s=%d" % kv
                                         for kv in sorted(stored["issue_counts"].items())))
     for k, v in (stored.get("lists") or {}).items():
-        L.append("   %-14s 报告里 %d 条（上限 %d）" % (k, v["kept"], v["cap"]))
+        # 「报告里 5 条（上限 60）」的潜台词是「可能还有更多，报告装不下」。
+        # 只有真正顶到上限时那才重要，所以顶到才说，没顶到就直说是全量。
+        L.append("   %-18s 报告里 %d 条%s"
+                 % (k, v["kept"],
+                    "（已顶到上限 %d，实际可能更多，见下面重算）" % v["cap"]
+                    if v["kept"] >= v["cap"] else ""))
     rc = q.get("recount") or {}
     if rc.get("available"):
         L.append("   重算 book.md：段落异常 %d 条 %s（%.1f ms）"
@@ -857,14 +927,14 @@ def to_text(st):
                  % (sh.get("name"), sh.get("count"), sh.get("start"), sh.get("skipped")))
 
     L.append("")
-    L.append("-- 问题 --")
+    L.append("-- 要注意的事 --")
     if not st["problems"]:
-        L.append("   （无）")
+        L.append("   （没有发现问题）")
     for p in st["problems"]:
-        L.append("   [%s] %s" % (p["level"], p["say"]))
+        L.append("   [%s] %s" % (LEVEL_CN.get(p["level"], p["level"]), p["say"]))
 
     L.append("")
-    L.append("-- 下一步 --")
+    L.append("-- 下一步做什么 --")
     L.append("   %s" % st["next"]["say"])
     if st.get("compare"):
         cmp = st["compare"]

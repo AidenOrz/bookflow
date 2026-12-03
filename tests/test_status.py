@@ -255,6 +255,24 @@ class TestNextAction(_Tmp):
         self.assertIn("成书不受影响", kinds["optional_stage_failed"]["say"])
         self.assertNotIn("stage_failed", kinds, "可选阶段的失败不许走 error 那条口")
 
+    def test_stage_labels_match_webui(self):
+        """命令行的阶段中文名必须与 webui/static/js/ui.js 的 STAGE_LABELS 同词。
+
+        两处不共用数据源（一边 Python 一边 JS），只能靠断言钉住：
+        一旦分叉，界面与命令行会对同一个阶段叫两个名字。
+        """
+        js = os.path.join(ROOT, "webui", "static", "js", "ui.js")
+        if not os.path.exists(js):
+            self.skipTest("前端源码不在（只装后端的环境）")
+        with open(js, encoding="utf-8") as f:
+            src = f.read()
+        block = src.split("STAGE_LABELS = {", 1)[1].split("}", 1)[0]
+        pai = dict(re.findall(r"(\w+)\s*:\s*\"([^\"]+)\"", block))
+        self.assertEqual(set(pai), set(st.STAGE_CN), "阶段集合必须一致")
+        for k, cn in pai.items():
+            self.assertEqual(st.STAGE_CN[k].split("（")[0], cn,
+                             "阶段 %s 的中文名两边不一致" % k)
+
 
 class TestOcrDirs(_Tmp):
     """OCR 目录状态：目录存在 ≠ 覆盖全书。"""
