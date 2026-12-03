@@ -75,10 +75,9 @@ import stdio                   # noqa: E402
 ALL_OCR_DIRS = ("ocr_layout", "ocr_merged", "ocr_text", "ocr_fix", "ocr",
                 "ocr_alt", "ocr_tess", "ocr_medium", "ocr_text_raw")
 
-# 看生产者的抽样页数。与 disagree.py 采样口径一致（8 页），不整本读：
-# 350 个页 JSON × 5 个目录 = 1750 次读盘，而 producer 是整目录一致的，
-# 抽样 8 页与抽样 350 页得到的结论相同。实测 lacan 一个目录 12 页 ≈ 4 ms。
-PRODUCER_SAMPLE = 8
+# 看 producer 时**逐页读**，不设抽样上限：`ocr_text` 是混血目录（文字层 +
+# OCR 补齐页），抽样会把身份答反，见 _producers() 的 docstring。
+# 成本实测：lacan 一个目录 310 页 ≈ 0.05 秒（热缓存）。
 
 # 阶段名 -> 人话。与 webui/static/js/ui.js 的 STAGE_LABELS 同一套词，
 # 但**不共用一个数据源**：前端是 JS，这里不能 import。两边一旦分叉，
@@ -205,13 +204,27 @@ def doctor():
 # OCR 目录状态
 # ---------------------------------------------------------------------------
 def _producers(d):
-    """抽样看这个目录的页 JSON 是哪个 producer 写的。返回 {描述: 命中页数}。"""
+    """逐页看这个目录的页 JSON 是哪个 producer 写的。返回 {描述: 命中页数}。
+
+    ## 为什么不再抽样
+
+    上一版只读前 8 页（常量化成 `PRODUCER_SAMPLE`，现已删除），理由是
+    「同一目录的页来自同一次运行」。
+    `ocr_text` 让这个前提露馅了：它是混血目录——正文来自 PDF 文字层
+    （`pdftotext`），没有文字层的那几页由 `ensure_textlayer_coverage` 拿 OCR
+    结果补齐（`rapidocr-repair`）。实测 `runs/lacan` 的真实构成是
+    286 页 pdftotext + 24 页 rapidocr-repair，而排序后前 8 页里恰好 5 页是补齐页，
+    抽样于是报成「以 rapidocr-repair 为主」——**刚好把身份说反**。
+
+    成本不是理由：310 页全量读一遍 0.05 秒（热缓存）。这个字段存在的全部意义
+    就是回答「这份正文是谁产的」，为了省几十毫秒把它答错，等于没有这个字段。
+    """
     got = collections.Counter()
     try:
         names = sorted(f for f in os.listdir(d) if f.endswith(".png.json"))
     except OSError:
         return {}
-    for f in names[:PRODUCER_SAMPLE]:
+    for f in names:
         try:
             doc = jsonio.read(os.path.join(d, f))
         except (ValueError, OSError):

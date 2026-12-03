@@ -347,7 +347,7 @@ class TestOcrDirs(_Tmp):
         self.assertEqual(got["ocr_fix"]["want"], 3)
         self.assertAlmostEqual(got["ocr_fix"]["coverage"], 2 / 3.0, places=3)
 
-    def test_producer_is_sampled_not_guessed(self):
+    def test_producer_is_read_not_guessed(self):
         """producer 从页 JSON 里真读，读不到就是「未知来源」而不是空字符串。
 
         它决定了人能不能回答「这份 OCR 是谁产的」——而"文字层冒充独立 OCR"
@@ -358,6 +358,36 @@ class TestOcrDirs(_Tmp):
         prod = got["ocr_fix"]["producers"]
         self.assertTrue(prod, "应当读到一个 producer")
         self.assertTrue(any("rapidocr-repair" in k for k in prod), prod)
+
+    def test_mixed_producer_dir_is_counted_over_whole_dir(self):
+        """混血目录必须**逐页**统计，不许抽样前几页（实测把身份说反了）。
+
+        真实的 `ocr_text` 就是混血：正文来自 PDF 文字层（pdftotext），没有文字层的
+        那几页由 ensure_textlayer_coverage 拿 OCR 补齐（rapidocr-repair）。
+        实测 runs/lacan 是 286 页 pdftotext + 24 页 rapidocr-repair，但排序后的
+        **前 8 页恰好 5 页是补齐页**，抽样于是报成「以 rapidocr-repair 为主」——
+        刚好把「A 侧是文字层」这个口径说反，而 verify 的全部语义都建立在它之上。
+
+        这里照那个形状造：前几页是补齐页、后面多数是文字层。
+        统计若是抽样，就会只看到补齐页。
+        """
+        root = _mk_run(self.d, pages=12)
+        tdir = paths.ocr_dir(root, "ocr_text", create=True)
+        for i in range(1, 13):
+            pn = "p-%03d.png" % i
+            # 前 5 页是 OCR 补齐页，后 7 页才是真文字层——多数派在后面
+            prod = ("rapidocr-repair", "3.10.0") if i <= 5 else ("pdftotext", "26.09.0")
+            jsonio.write(os.path.join(tdir, pn + ".json"), {
+                "name": pn, "w": 1000, "h": 1400,
+                "producer": {"name": prod[0], "version": prod[1]},
+                "lines": [{"x0": 10, "y0": 100.0, "x1": 900,
+                           "y1": 140.0, "t": "正文", "s": 0.9}]}, indent=1)
+        got = {d["name"]: d for d in st._ocr_dirs(root)}
+        prod = got["ocr_text"]["producers"]
+        self.assertEqual(prod.get("pdftotext 26.09.0"), 7,
+                         "文字层页数必须如实统计，实测前几页全是补齐页时抽样会漏：%s" % prod)
+        self.assertEqual(prod.get("rapidocr-repair 3.10.0"), 5,
+                         "补齐页也要如实计数，不许只报多数派：%s" % prod)
 
 
 class TestDoctor(_Tmp):

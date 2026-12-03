@@ -94,11 +94,23 @@ def judge(ta, tb, dic):
 def source_identity(files, names):
     """从页级 JSON 的 producer/engine 里读出这一侧的「是谁读的」。
 
-    只抽样前几页就够：同一目录里的页来自同一次运行，producer 一致；
-    真要逐页统计反而又慢又容易被一张异常页带偏。
+    ## 为什么必须逐页统计，不能只抽样前几页
+
+    上一版只读 `names[:8]`，理由是「同一目录里的页来自同一次运行，producer 一致」。
+    这个前提是**错的**，而且错得很难发现：`ocr_text` 正是个混血目录——正文来自
+    PDF 文字层（pdftotext），没有文字层的那几页由 `ensure_textlayer_coverage`
+    拿 OCR 结果补齐（rapidocr-repair）。实测 `runs/lacan` 的 `ocr_text` 是
+    286 页 pdftotext + 24 页 rapidocr-repair，而排序后的前 8 页里恰好有 5 页是补齐页，
+    于是日志把 A 侧印成「rapidocr-repair 3.10.0（抽样 8 页）」——**A 侧的身份被说反了**，
+    而这正是本函数 docstring 下游那段说的「拿 PDF 文字层冒充独立 OCR」事故的镜像版本。
+
+    成本不是理由：310 页全量读一遍 0.05 秒，六个目录热缓存下合计 0.29 秒。
+    用抽样换这几十毫秒，换来一个只在特定前几页构成下才暴露的假身份，不划算。
+
+    返回的 `producers` 是**全书真实构成**（描述 -> 页数），不再是抽样计数。
     """
     prods, engines = {}, {}
-    for name in names[:8]:
+    for name in names:
         try:
             doc = pagedoc.read(files[name])
         except (ValueError, OSError):
@@ -112,18 +124,27 @@ def source_identity(files, names):
                 {k: e.get(k) for k in ("name", "version", "lang", "psm")
                  if e.get(k) is not None}, sort_keys=True)
             engines[ek] = engines.get(ek, 0) + 1
-    return {"producers": prods, "engines": engines, "sampled": len(names[:8])}
+    return {"producers": prods, "engines": engines, "sampled": len(names)}
 
 
 def describe_identity(ident):
-    """一行话描述一侧的来源。"""
+    """一行话描述一侧的来源。
+
+    `producers` 多于一种时**必须全报**，不能只印最多的那个：混血目录只报多数派，
+    等于把少数派那部分页的来源藏起来，而「哪几页不是文字层」恰恰是判读者要的信息。
+    """
     if not ident["producers"]:
         return "读不到 producer（老格式页级 JSON）"
-    main = sorted(ident["producers"].items(), key=lambda kv: -kv[1])[0][0]
+    ordered = sorted(ident["producers"].items(), key=lambda kv: -kv[1])
+    total = sum(ident["producers"].values())
+    if len(ordered) == 1:
+        main = ordered[0][0]
+    else:
+        main = " + ".join("%s（%d 页）" % (k, v) for k, v in ordered)
     extra = ""
     if ident["engines"]:
         extra = "，参数 %s" % sorted(ident["engines"], key=lambda k: -ident["engines"][k])[0]
-    return "%s%s（抽样 %d 页）" % (main, extra, ident["sampled"])
+    return "%s%s（共 %d 页）" % (main, extra, total)
 
 
 def warn_if_not_two_engines(eng_a, eng_b):
