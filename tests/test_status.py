@@ -255,6 +255,60 @@ class TestNextAction(_Tmp):
         self.assertIn("成书不受影响", kinds["optional_stage_failed"]["say"])
         self.assertNotIn("stage_failed", kinds, "可选阶段的失败不许走 error 那条口")
 
+    def test_scan_book_gets_verify_not_applicable_hint(self):
+        """纯扫描书要说清「核对跑不了不是故障」，并指出候选的两条真出路。
+
+        实测 runs/sengguan：文字层 10.0 汉字/页、ocr_text 里只有一个 meta。
+        只说「先跑文字层」会让人反复重跑一个**永远**跑不出东西的阶段；
+        而它的 93 条候选其实来自 audit（形近字），另有三本走的是 disagree。
+        """
+        root = _mk_run(self.d)
+        _write_report(root, md="正文足够长的一行。", qa={"issue_counts": {}})
+        jsonio.write(os.path.join(paths.ocr_dir(root, "ocr_text", create=True),
+                                  "_textlayer.meta"),
+                     {"usable": False,
+                      "reason": "每页平均只有 10.0 个汉字（阈值 50）：文字层要么是纯扫描件"},
+                     indent=1)
+        got = st.collect(root)
+        kinds = {p["kind"]: p for p in got["problems"]}
+        self.assertIn("verify_not_applicable", kinds)
+        say = kinds["verify_not_applicable"]["say"]
+        self.assertIn("不是故障", say)
+        self.assertIn("disagree", say)
+        self.assertIn("audit", say)
+        self.assertEqual(kinds["verify_not_applicable"]["level"], "info")
+
+    def test_empty_textlayer_dir_is_not_a_coverage_alarm_on_scan_books(self):
+        """文字层判定不可用时，空的 ocr_text 不许报「覆盖 0/350、会缺正文」。
+
+        实测 runs/sengguan 原来同时报两条互相矛盾的提示：
+        「ocr_text 只覆盖 0/350 页，用它出书会缺 350 页正文」+「核对跑不了」。
+        而它的正文其实来自 ocr_layout、一页不缺——文字层目录空着是**正常**的
+        （active_dirs 只在文字层可用时才让它参与选源）。
+        判据必须是 _textlayer.meta 的 usable=false，不是「目录里没文件」。
+        """
+        root = _mk_run(self.d, pages=3)
+        _write_report(root, md="正文足够长的一行。", qa={"issue_counts": {}})
+        jsonio.write(os.path.join(paths.ocr_dir(root, "ocr_text", create=True),
+                                  "_textlayer.meta"),
+                     {"usable": False, "reason": "每页平均只有 10.0 个汉字（阈值 50）"},
+                     indent=1)
+        kinds = [p["kind"] for p in st.collect(root)["problems"]]
+        self.assertNotIn("ocr_coverage", kinds,
+                         "文字层不可用时，空的 ocr_text 不该报覆盖率告警")
+
+    def test_real_coverage_gap_still_reported(self):
+        """反过来：真的缺页时必须照报（别为了消一个假警报关掉真警报）。
+
+        实测踩过：ocr_layout 只有 1 页却按优先级压住有全书的 ocr_fix，
+        缺的页就是整段正文消失而退出码仍是 0。
+        """
+        root = _mk_run(self.d, pages=3)
+        _write_report(root, md="正文足够长的一行。", qa={"issue_counts": {}})
+        os.remove(os.path.join(paths.ocr_dir(root, "ocr_fix"), "p-002.png.json"))
+        kinds = [p["kind"] for p in st.collect(root)["problems"]]
+        self.assertIn("ocr_coverage", kinds, "真的缺页必须照报")
+
     def test_stage_labels_match_webui(self):
         """命令行的阶段中文名必须与 webui/static/js/ui.js 的 STAGE_LABELS 同词。
 

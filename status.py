@@ -662,13 +662,21 @@ def collect(run_id, repo=None, with_doctor=False):
     problems = []
 
     # 1) 选源与覆盖率：这是"成书会缺段落"的唯一前兆，必须最先报。
+    # 文字层目录只有「可用时才参与选源」（bookflow.active_dirs）。所以在纯扫描书上，
+    # ocr_text 是**合理地**空着的——那时报「只覆盖 0/350 页、会缺 350 页正文」是假警报，
+    # 实测 runs/sengguan 就是这样，而它的正文其实来自 ocr_layout、一页不缺。
+    # 判据用 _textlayer.meta 的 usable（跑过并判定不可用），不是「目录空」。
+    tl_usable = runs._textlayer_meta(root).get("usable")
     for d in ocr:
-        if d["in_priority"] and d["coverage"] < 1.0:
-            problems.append({
-                "level": "warn", "kind": "ocr_coverage",
-                "say": "%s 只覆盖 %d/%d 页（%.1f%%），用它出书会缺 %d 页正文"
-                       % (d["name"], d["covered"], d["want"],
-                          d["coverage"] * 100, d["want"] - d["covered"])})
+        if not d["in_priority"] or d["coverage"] >= 1.0:
+            continue
+        if d["name"] == runs.TEXTLAYER_DIR and tl_usable is False:
+            continue
+        problems.append({
+            "level": "warn", "kind": "ocr_coverage",
+            "say": "%s 只覆盖 %d/%d 页（%.1f%%），用它出书会缺 %d 页正文"
+                   % (d["name"], d["covered"], d["want"],
+                      d["coverage"] * 100, d["want"] - d["covered"])})
     if chosen and chosen not in [d["name"] for d in ocr]:
         problems.append({"level": "warn", "kind": "ocr_source",
                          "say": "当前选源 %s 不在已存在的目录里" % chosen})
@@ -737,6 +745,20 @@ def collect(run_id, repo=None, with_doctor=False):
             "level": "warn", "kind": "optional_stage_failed",
             "say": "「%s」这一步上次没跑成（%s）：它只给人工裁决备料，"
                    "成书不受影响；想补就单独重跑它" % (name, st.get("detail") or "无说明")})
+
+    # 4c) 纯扫描书：verify 结构上就跑不了（A 侧文字层不存在），要明说这不是故障，
+    #     并指出候选其实来自另外两条路。判据用 _textlayer.meta 的 usable=false ——
+    #     那是「跑过、并判定不可用」，与「还没跑」是两件事（runs._textlayer_status
+    #     同一个口径）。只说「先跑文字层」会让人反复重跑一个永远跑不出东西的阶段。
+    meta = runs._textlayer_meta(root)
+    if meta.get("usable") is False:
+        why = str(meta.get("reason") or "文字层不可用").split("：")[0]
+        problems.append({
+            "level": "info", "kind": "verify_not_applicable",
+            "say": "这本书没有可用的 PDF 文字层，所以「核对」跑不了——这不是故障，"
+                   "纯扫描件本来就没有文字层。原因：%s。校对候选改走另外两条："
+                   "「双引擎比对」（disagree，需要第二套 OCR）与「形近字审核」（audit）"
+                   % why})
 
     # 5) 源 PDF 不在本机：状态 ok 但所有重跑都跑不了（实测四本书的 render 都是这种）
     if not inp.get("pdf") or not os.path.isfile(
