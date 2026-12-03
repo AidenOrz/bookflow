@@ -414,6 +414,53 @@ class TestDoctor(_Tmp):
                 self.assertNotIn(name, names,
                                  "可选件 %s 不该让阶段 %s 判成跑不了" % (name, stage))
 
+    def test_doctor_reports_which_interpreter_it_used(self):
+        """自检必须自报解释器路径，否则「某依赖没装」这个结论无法核对。
+
+        实测事故：只查了 PATH 上的 anaconda 就断言「本机没装 jieba」，进而
+        `pip install` 进那个环境——而项目真环境里 jieba 两周前就装好了。
+        一台机器上有多个 Python 时，「缺依赖」永远要连解释器一起说。
+        """
+        d = st.doctor()
+        self.assertTrue(d.get("python"), "doctor 必须报出它用的解释器路径")
+        self.assertTrue(os.path.isabs(d["python"]), d["python"])
+        self.assertTrue(d.get("python_version"), "版本也要报，换解释器时人才能对上")
+        self.assertRegex(d["python_version"], r"^\d+\.\d+\.\d+$")
+
+
+class TestEnvironmentDoc(_Tmp):
+    """docs/ENVIRONMENT.md 是依赖的唯一事实源，它必须跟着代码走。
+
+    这份文档最容易烂掉的方式不是写错，而是**没人知道该改它**：
+    依赖散在 README / requirements.txt / MEMORY / doctor 四处时，
+    改了代码却只更新其中一处，两份说法就会分叉（本文件头两条就是分叉的产物）。
+    """
+
+    def _doc(self):
+        p = os.path.join(ROOT, "docs", "ENVIRONMENT.md")
+        self.assertTrue(os.path.exists(p), "依赖必须有专门文档：docs/ENVIRONMENT.md")
+        with io.open(p, encoding="utf-8") as f:
+            return f.read()
+
+    def test_every_doctor_item_is_documented(self):
+        """doctor 认的每一项，文档里都必须提到（新增依赖不许只改代码）。"""
+        text = self._doc()
+        for x in st.doctor()["items"]:
+            self.assertIn(x["name"], text,
+                          "doctor 检查 %s，但 docs/ENVIRONMENT.md 没写它" % x["name"])
+
+    def test_doc_points_at_doctor_as_the_authority(self):
+        """文档必须告诉人用 `doctor` 验证，而不是让人信任一张会过期的表。"""
+        text = self._doc()
+        self.assertIn("doctor", text)
+        self.assertIn("bookflow.py doctor", text.replace("\\", "/"))
+
+    def test_doc_warns_about_interpreter_choice(self):
+        """必须写明「PATH 上的 python 未必装好依赖」——这是实际踩过的坑。"""
+        text = self._doc()
+        self.assertIn("解释器", text)
+        self.assertTrue("PATH" in text, "要说清 PATH 上的解释器未必可用")
+
 
 class TestCollect(_Tmp):
     """整份汇总：形状稳定、决策块能读、JSON 干净。"""
