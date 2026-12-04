@@ -3,47 +3,26 @@
 // 第三步是确认闸门：把方案与高级参数合并后的**最终生效参数**逐项摊开给人核对。
 import { el, clear, fmt, toast, errorBar } from "./ui.js";
 import { uploadPdf, createRun, describeError } from "./api.js";
+import { PARAM_ORDER, paramLabel, formatParamValue } from "./params.js";
 
 const STEP_TITLES = ["来源", "书目与方案", "确认"];
 
 const STAGE_ALL_TEXT = "全部 9 个阶段：渲染 → 文字层 → OCR → 修复 → 版面 → Markdown → 核对 → 审核 → 成品";
 
-const PARAM_LABELS = {
-  dpi: "渲染 DPI",
-  device: "OCR 设备",
-  model: "OCR 模型",
-  limit_pages: "只渲染前 N 页",
-  text_layer: "文字层策略",
-  conservative_fix: "保守修改",
-  no_layout: "跳过版面还原",
-  procs: "并行进程数",
-  toc_depth: "目录层级",
-  force: "强制重跑"
-};
 
 const PARAM_DESC = {
-  dpi: "页面渲染分辨率。扫描本 300 足够，低质扫描可降到 200 换速度。",
-  device: "OCR 推理用的计算设备。auto 由运行时自己挑。",
-  model: "OCR 模型档位。small 快，medium / server 更准但更慢。",
-  limit_pages: "只处理前若干页，用来打样。留空表示整本。",
-  text_layer: "off = 完全不信任 PDF 文字层，全程 OCR；verify = 抽文字层与 OCR 对账。",
-  conservative_fix: "开启时形近字只出候选，不自动改写正文。",
-  no_layout: "开启会跳过标题、段落、插图的版面还原，产出的是纯文本流。",
+  dpi: "页面渲染分辨率。常规扫描书设为 300 即可，低清晰度扫描件可降到 200 以提升速度。",
+  device: "OCR 推理使用的计算设备；默认 auto，由系统自动选择可用设备。",
+  model: "OCR 识别模型档位；中文印刷书默认推荐 small（兼顾速度与准确率），medium / server 仅作备选。",
+  limit_pages: "只处理前若干页，适合快速打样；留空表示处理全书。",
+  text_layer: "off = 完全不用 PDF 文字层，全程 OCR 识别；verify = 优先抽取文字层并与 OCR 核对。",
+  conservative_fix: "开启时形近字只列为待校对候选，不自动改写正文。",
+  no_layout: "开启后将跳过标题、段落、插图的版面还原，仅产出纯文本流。",
   procs: "并行处理的进程数，影响 CPU 占用与总用时。",
   toc_depth: "生成目录时保留到第几级标题。",
-  force: "忽略已有的中间产物，全部重跑。"
+  force: "忽略已有的中间文件，全部重新处理。"
 };
 
-// 参数在确认表格里的固定顺序：先界面可改的，再方案自带的
-const PARAM_ORDER = ["dpi", "device", "model", "limit_pages", "text_layer",
-                     "conservative_fix", "no_layout", "procs", "toc_depth", "force"];
-
-function valueText(key, value) {
-  if (value === null || value === undefined || value === "") return "（未设置）";
-  if (typeof value === "boolean") return value ? "开启" : "关闭";
-  if (key === "limit_pages") return String(value) + " 页";
-  return String(value);
-}
 
 // book_id：转小写 → 非字母数字换成 - → 去掉首尾 - → 最多 40 字符。
 // 后端白名单是 [a-z0-9-]+（见 webui/API.md §2 POST /api/runs），所以结果只可能含这三类字符。
@@ -185,7 +164,7 @@ export function mount(ctx) {
   });
 
   const dropTitle = el("div", { class: "nw-drop-title", text: "把 PDF 拖到这里" });
-  const dropDesc = el("div", { class: "nw-drop-desc", text: "或者点击选择文件。只接受 .pdf，上传后会落到工作目录的 input/ 下。" });
+  const dropDesc = el("div", { class: "nw-drop-desc", text: "或者点击选择文件。仅支持 .pdf 格式，上传后会自动保存到工作目录中。" });
 
   const progressBox = el("div", { class: "nw-progress", hidden: true },
     el("div", { class: "progress" },
@@ -281,7 +260,7 @@ export function mount(ctx) {
         titleInput.value = metaTitle;
       }
       if (res.replaced) {
-        toast("这个书 ID 之前是另一份 PDF，运行时会作废旧书页图/OCR（裁决表会备份，不会删除）",
+        toast("该书籍编号此前对应过另一份 PDF，开始处理前会清理旧书页图与识别结果（校对清单会自动备份，不会丢失）",
           "warn", 12000);
       } else {
         toast("上传完成：" + (res.path || file.name), "success");
@@ -299,7 +278,7 @@ export function mount(ctx) {
       progressBox.hidden = true;
       dropZone.classList.remove("is-busy");
       dropTitle.textContent = "把 PDF 拖到这里";
-      dropDesc.textContent = "或者点击选择文件。只接受 .pdf，上传后会落到工作目录的 input/ 下。";
+      dropDesc.textContent = "或者点击选择文件。仅支持 .pdf 格式，上传后会自动保存到工作目录中。";
       if (ctx.alive()) { renderSource(); renderStep2Gates(); }
     }
   }
@@ -320,13 +299,13 @@ export function mount(ctx) {
       }, "换一个文件")
     ));
     const rows = [
-      ["落盘路径", s.path || "（空）"],
-      ["页数", s.pages === null || s.pages === undefined ? "读不到（pdfinfo 未返回）" : fmt.num(s.pages) + " 页"],
-      ["任务标识", s.upload_id || "（空）"],
+      ["保存位置", s.path || "（空）"],
+      ["页数", s.pages === null || s.pages === undefined ? "无法读取（pdfinfo 未返回页数）" : fmt.num(s.pages) + " 页"],
+      ["书籍编号", s.upload_id || "（空）"],
       ["PDF 内书名", meta.title || "（空）"],
       ["PDF 内作者", meta.author || "（空）"]
     ];
-    if (s.replaced) rows.push(["重传提示", "这个书 ID 之前是另一份文件，运行前会作废旧产物"]);
+    if (s.replaced) rows.push(["覆盖提示", "该书籍编号曾用于另一份文件，开始处理前会清理旧文件"]);
     const dl = el("dl", { class: "nw-kv" });
     rows.forEach((row) => {
       dl.appendChild(el("dt", { text: row[0] }));
@@ -367,7 +346,7 @@ export function mount(ctx) {
 
   function refreshBookIdHint() {
     clear(bookIdHint);
-    bookIdHint.appendChild(el("span", { text: "将作为成品的书名。任务标识：" }));
+    bookIdHint.appendChild(el("span", { text: "将作为成书标题。书籍编号：" }));
     bookIdHint.appendChild(el("span", { class: "mono tk-id", text: bookIdOf(draft.title) }));
   }
   refreshBookIdHint();
@@ -378,7 +357,7 @@ export function mount(ctx) {
   function renderPresets() {
     clear(presetGrid);
     if (!presets.length) {
-      clear(presetError).appendChild(errorBar("后端 /api/state 没有返回任何方案（presets），无法新建任务。"));
+      clear(presetError).appendChild(errorBar("未加载到任何处理方案，请刷新页面或检查服务是否正常。"));
       presetError.hidden = false;
       return;
     }
@@ -389,12 +368,12 @@ export function mount(ctx) {
       const keys = Object.keys(params);
       const paramBox = el("div", { class: "nw-preset-params" });
       if (!keys.length) {
-        paramBox.appendChild(el("span", { class: "faint xs", text: "（方案未附带参数）" }));
+        paramBox.appendChild(el("span", { class: "faint xs", text: "（使用默认参数）" }));
       } else {
         keys.forEach((k) => {
           paramBox.appendChild(el("span", { class: "nw-preset-param" },
-            el("span", { class: "nw-preset-key", text: k }),
-            el("span", { class: "nw-preset-val", text: valueText(k, params[k]) })
+            el("span", { class: "nw-preset-key", text: paramLabel(k) }),
+            el("span", { class: "nw-preset-val", text: formatParamValue(k, params[k]) })
           ));
         });
       }
@@ -449,9 +428,9 @@ export function mount(ctx) {
   const advBody = el("div", { class: "nw-adv-body", hidden: true },
     el("div", { class: "nw-adv-grid" },
       field("DPI", dpiInput, "渲染分辨率，默认 300"),
-      field("OCR 设备", deviceSelect, "auto 由运行时选择"),
-      field("OCR 模型", modelSelect, "越大越准，也越慢"),
-      field("只渲染前 N 页", limitInput, "留空表示整本，打样时填几十页")
+      field("OCR 设备", deviceSelect, "选 auto 时由系统自动选择"),
+      field("OCR 模型", modelSelect, "中文印刷书建议保持 small（更快且准确率更佳）"),
+      field("只渲染前 N 页", limitInput, "留空表示全书，打样时可填 20~50 页")
     )
   );
   const advToggle = el("button", { class: "nw-adv-toggle", type: "button", "aria-expanded": "false",
@@ -512,7 +491,7 @@ export function mount(ctx) {
       return false;
     }
     if (!String(draft.title).trim()) {
-      clear(step2Error).appendChild(errorBar("书名是必填项。它决定成品的书名与 book_id。"));
+      clear(step2Error).appendChild(errorBar("请填写书名，它将用于成书标题及书籍编号。"));
       step2Error.hidden = false;
       titleInput.classList.add("input-invalid");
       titleInput.focus();
@@ -547,7 +526,7 @@ export function mount(ctx) {
       el("div", { class: "nw-gate-icon", text: "▣" }),
       el("div", null,
         el("div", { class: "nw-gate-title", text: "这些是本次执行的最终参数，请核对后开始" }),
-        el("div", { class: "nw-gate-sub", text: "点「开始处理」后，后端就按下面这一份参数跑完整流程。参数不对只能重跑，所以请逐项看一眼。" })
+        el("div", { class: "nw-gate-sub", text: "点击「开始处理」后，系统将严格按以下参数执行完整流程。参数有误需要重新处理，请先逐项核对。" })
       )
     ));
 
@@ -559,7 +538,7 @@ export function mount(ctx) {
       ["方案", preset ? (preset.name || preset.id) + "（" + preset.id + "）" : "（未选择）"],
       ["来源 PDF", src ? (src.path || "（空）") : "（未上传）"],
       ["页数", src && src.pages !== null && src.pages !== undefined ? fmt.num(src.pages) + " 页" : "未知"],
-      ["任务标识", rid],
+      ["书籍编号", rid],
       ["将跑阶段", STAGE_ALL_TEXT]
     ];
     infoRows.forEach((row) => {
@@ -581,10 +560,10 @@ export function mount(ctx) {
     orderedKeys(eff).forEach((k) => {
       tbody.appendChild(el("tr", null,
         el("td", null,
-          el("span", { class: "nw-param-label", text: PARAM_LABELS[k] || k }),
+          el("span", { class: "nw-param-label", text: paramLabel(k) }),
           el("span", { class: "nw-param-key mono", text: k })
         ),
-        el("td", { class: "mono nw-param-value", text: valueText(k, eff[k]) }),
+        el("td", { class: "nw-param-value", text: formatParamValue(k, eff[k]) }),
         el("td", { class: "nw-param-desc", text: PARAM_DESC[k] || "由所选方案提供，界面不单独调整。" })
       ));
     });
@@ -600,7 +579,7 @@ export function mount(ctx) {
 
     step3Body.appendChild(el("div", { class: "nw-note" },
       el("span", { class: "nw-note-dot" }),
-      el("span", { text: "改动方案或高级参数后，这张表会立刻按新的合并结果更新；看到的就是会执行的。" })
+      el("span", { text: "调整方案或高级参数后，上表会实时更新；这里显示的就是最终生效的配置。" })
     ));
     step3Body.appendChild(step3Error);
   }
@@ -651,7 +630,7 @@ export function mount(ctx) {
       if (!ctx.alive()) return;
       let msg = describeError(err);
       if (err && err.status === 409) {
-        msg += "（这个任务标识已有执行在跑，换个书名或在任务列表里打开原任务）";
+        msg += "（该书籍编号对应的任务正在运行中，请更换书名，或前往任务列表打开原任务）";
       }
       toast(msg, "error", 8000);
       clear(step3Error).appendChild(errorBar(msg));

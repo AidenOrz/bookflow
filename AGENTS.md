@@ -182,12 +182,18 @@ python lease.py --work runs/lacan extend --token <T> --ttl 60
 python lease.py --work runs/lacan release --token <T>
 ```
 
-三条约定：
+五条约定：
 
 1. **租约不推高 `revision`**。`revision` 的语义是「裁决**内容**被改过几次」，租约是协作状态。
 2. 过期的租约视为无人持有，但 `status` 会如实报 `expired: true` 与原持有者——
    这样你能看出「上一个 agent 卡住了」，而不是以为自己被永久锁在外面。
 3. 人是最终裁决者：`acquire --force` 可以接管，并在 `lease.took_over_from` 留下原持有者。
+4. **锁的归属看 `token`，不看署名。** 署名的语义是「谁写这条判定」（进 `by`），
+   `token` 的语义是「这批活谁领的」——两者会分叉：WebUI 里持锁期间改一次校对者姓名，
+   `owner` 还是旧的、`token` 没变。拿署名比就判成「被别人锁住」，只能 force 抢回自己的锁。
+   判据：`holdsLease()` 在 `webui/static/js/proofread.js`（有纯函数用例），后端是 `lease.check()`。
+5. **WebUI 领锁时的 `role` 跟校对者类别走**：类别「人工」发 `role="human"`，「AI 助手」发
+   `role="agent"`。以前这里写死 `human`，等于让一个自称 AI 的界面拿到了人的权限。
 
 ---
 

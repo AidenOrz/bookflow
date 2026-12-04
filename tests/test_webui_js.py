@@ -1,0 +1,235 @@
+"""前端纯函数的回归测试：身份串与锁归属。
+
+## 为什么前端也要有用例
+
+校对页有两处判断错一次就静默出错，而且都在纯函数里，跑一遍就等于验完了：
+
+1. **署名 -> 身份**。判「谁是人」是白名单（decisions._is_agent_actor：署名以
+   「人:」/「human:」开头才算人，其余一律按 agent）。所以「姓名」里一旦能藏前缀，
+   补完前缀方向就会反转，L3 的 conflict_locked 防线等于开了后门。
+2. **锁是不是我上的**。判据必须是 token，不能是署名——署名是「谁写这条判定」，
+   锁是「这批活谁领的」，同一个人可以在持锁期间改名而锁不动。
+
+这两条都在 webui/static/js/proofread.js 里，是**不需要 DOM** 的导出函数，
+所以直接用 node 跑，不引前端构建（本项目零 npm 依赖，这条不能破）。
+
+node 不在时整类 skip：另有环境只装 Python，不能因为缺 node 就让整仓测试变红。
+"""
+import json
+import os
+import shutil
+import subprocess
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROOFREAD_JS = os.path.join(ROOT, "webui", "static", "js", "proofread.js")
+
+NODE = shutil.which("node")
+
+# 一段 node 脚本：导入前端模块，对每个入参调一次函数，把「返回布尔值」的
+# 那组按函数名裁出来——lease 那组是布尔，混进一个 dict 会让断言报错难读。
+# 断言写在 Python 这边：错误信息用 unittest 的格式，比 node 的 assert 好读。
+PROBE = r"""
+import { stripRolePrefixes, cleanActorName, parseLegacyActor,
+         actorStringOf, holdsLease } from %(mod)s;
+
+// 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
+function roundTrip(name, kind) {
+  const prefixed = actorStringOf({ name: name, kind: kind });
+  const parsed = parseLegacyActor(prefixed);
+  const stored = cleanActorName(name);
+  return { name: stored, kind: parsed.kind, prefixed: prefixed,
+           nameClean: stripRolePrefixes(stored) === stored };
+}
+
+const out = {
+  strip: %(stripJs)s.map((s) => stripRolePrefixes(s)),
+  legacy: %(legacyJs)s.map((s) => parseLegacyActor(s)),
+  roundtrip: %(roundTripJs)s.map((pair) => roundTrip(pair[0], pair[1])),
+  lease: %(leaseJs)s.map((t) => holdsLease(t[0], t[1], t[2]))
+};
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def _mod_url():
+    r"""模块 URL：Windows 上 E:\... 直接进 import 会被当成协议，要转 file:///。"""
+    p = PROOFREAD_JS.replace("\\", "/")
+    if not p.startswith("/"):
+        p = "/" + p
+    return '"file://' + p + '"'
+
+
+def _node_probe(spec):
+    """跑一段探测脚本，返回它 JSON 化的结果。"""
+    js = PROBE % spec
+    r = subprocess.run([NODE, "--input-type=module", "-e", js],
+                       capture_output=True, text=True, encoding="utf-8",
+                       cwd=ROOT, timeout=120)
+    if r.returncode != 0:
+        raise AssertionError("node 跑失败：\nstdout=%s\nstderr=%s"
+                             % (r.stdout, r.stderr))
+    return json.loads(r.stdout)
+
+
+# 三个用例类共用一次探测：node 启动要几百毫秒，没必要跑三遍。
+_PROBE_CACHE = {}
+
+
+def _probe():
+    if "r" not in _PROBE_CACHE:
+        _PROBE_CACHE["r"] = _node_probe({
+            "mod": _mod_url(),
+            "stripJs": json.dumps([
+                "小王", "agent:claude", "人:小王", "human:x", "人:agent:claude",
+                "agent：claude", "AGENT/y", "  agent:  小王  ", "", "人:", "agent:",
+            ], ensure_ascii=False),
+            "legacyJs": json.dumps([
+                "人:小王", "human:小王", "agent:claude", "claude", "webui", "cli", "",
+            ], ensure_ascii=False),
+            "roundTripJs": json.dumps([
+                ["小王", "human"], ["claude", "agent"],
+                ["agent:claude", "human"],
+                ["人:小王", "agent"],
+                ["human:x", "human"], ["校对", "human"],
+            ], ensure_ascii=False),
+            "leaseJs": json.dumps([
+                [{"active": True, "token": "T", "owner": "人:小王"}, "T", "人:小王"],
+                [{"active": True, "token": "T", "owner": "人:小王"}, "T", "人:老王"],
+                [{"active": True, "token": "T", "owner": "人:小王"}, "OTHER", "人:小王"],
+                [{"active": True, "token": "T", "owner": "人:小王"}, "", "人:小王"],
+                [{"active": False, "token": "T", "owner": "人:小王"}, "T", "人:小王"],
+                [{"active": True, "owner": "人:小王"}, "T", "人:小王"],
+                [{"active": True, "owner": "人:小王"}, "T", "人:老王"],
+            ], ensure_ascii=False),
+        })
+    return _PROBE_CACHE["r"]
+
+
+@unittest.skipUnless(NODE, "node 不在 PATH（前端用例需要它，后端不需要）")
+@unittest.skipUnless(os.path.exists(PROOFREAD_JS), "前端源码不在（只装后端的环境）")
+class TestActorIdentity(unittest.TestCase):
+    """署名与身份：姓名不许藏前缀，迁移不许把 agent 升格成人。"""
+
+    def test_strip_removes_every_role_prefix(self):
+        """姓名里的身份前缀必须剥干净——它是权限开关，不是装饰。"""
+        got = _probe()["strip"]
+        self.assertEqual(got[0], "小王", "普通姓名不该被动")
+        self.assertEqual(got[1], "claude", "agent: 前缀要剥掉")
+        self.assertEqual(got[2], "小王", "人: 前缀要剥掉")
+        self.assertEqual(got[7], "小王", "前后空白与前缀都要处理")
+
+    def test_stacked_prefix_is_fully_stripped(self):
+        """「人:agent:claude」这类叠起来的前缀要反复剥到底。"""
+        got = _probe()["strip"]
+        self.assertEqual(got[3], "x", "human:x 应剥成 x")
+        self.assertEqual(got[4], "claude", "人:agent:claude 应剥成 claude")
+
+    def test_prefix_variants_are_all_recognized(self):
+        """冒号、斜杠、全角冒号、大小写都算前缀——后端也是这么认的。"""
+        got = _probe()["strip"]
+        self.assertEqual(got[5], "claude", "全角冒号 agent：claude 要剥")
+        self.assertEqual(got[6], "y", "大写 + 斜杠 AGENT/y 要剥")
+
+    def test_prefix_only_name_is_empty(self):
+        """只剩一个前缀时剥完是空串——调用方据此提示「姓名不能只有前缀」。"""
+        got = _probe()["strip"]
+        self.assertEqual(got[9], "", "「人:」剥完必须为空")
+        self.assertEqual(got[10], "", "「agent:」剥完必须为空")
+
+    def test_legacy_bare_name_migrates_to_agent(self):
+        """旧版裸名（claude/webui/cli）必须迁移成 **agent**，不能升格成人。
+
+        后端的默认 actor 正是 cli / webui，decisions._is_agent_actor 把它们判成
+        agent。迁移时判成人的话，升级后一批原本按 agent 拦下的条目会突然能改
+        L3，方向与「除人以外谁都不能改 conflict_locked」正好相反。
+        """
+        legacy = _probe()["legacy"]
+        names = ["人:小王", "human:小王", "agent:claude", "claude", "webui", "cli"]
+        by_kind = {raw: p["kind"] for raw, p in zip(names, legacy[:6])}
+        self.assertEqual(by_kind["人:小王"], "human")
+        self.assertEqual(by_kind["human:小王"], "human")
+        self.assertEqual(by_kind["agent:claude"], "agent")
+        self.assertEqual(by_kind["claude"], "agent", "裸名不能升格成人")
+        self.assertEqual(by_kind["webui"], "agent", "webui 是后端默认 actor，按 agent 处理")
+        self.assertEqual(by_kind["cli"], "agent", "cli 是后端默认 actor，按 agent 处理")
+        self.assertEqual(legacy[1]["name"], "小王", "前缀要剥掉，姓名只留人名")
+
+    def test_empty_legacy_falls_back_to_default_profile(self):
+        """从没设过身份时给一个默认人工档案，不能是空名。"""
+        profile = _probe()["legacy"][6]
+        self.assertTrue(profile["name"], "默认档案必须有姓名")
+        self.assertIn(profile["kind"], ("human", "agent"))
+
+    def test_identity_survives_roundtrip(self):
+        """姓名 -> 署名 -> 再解析回来，**类别不能变**。
+
+        这是本类最要紧的一条：姓名里藏 agent: 时，补前缀会把身份翻过来。
+        """
+        r = _probe()["roundtrip"]
+        cases = [("小王", "human"), ("claude", "agent"),
+                 ("agent:claude", "human"), ("人:小王", "agent"),
+                 ("human:x", "human"), ("校对", "human")]
+        for (name, kind), got in zip(cases, r):
+            self.assertEqual(got["kind"], kind,
+                             "姓名 %r / 类别 %r 往返后成了 %r"
+                             % (name, kind, got["kind"]))
+            self.assertEqual(got["prefixed"],
+                             ("agent:" if kind == "agent" else "人:") + got["name"],
+                             "署名格式必须仍是 <前缀><姓名>")
+            # 存下来的姓名本身**不许再带前缀**。带上的话署名里会出现两个前缀
+            # （「人:agent:claude」），读 by 字段的人分不清责任方，二次迁移时
+            # 也会把内层前缀当成名字的一部分。
+            self.assertTrue(got["nameClean"],
+                            "存下来的姓名 %r 里还藏着身份前缀" % (got["name"],))
+
+    def test_frontend_identity_agrees_with_backend(self):
+        """前端拼出的署名，后端的判据必须得到同一个身份。
+
+        两侧分属 JS 与 Python，不共用数据源，只能靠断言钉住。
+        """
+        import decisions as dec
+        r = _probe()["roundtrip"]
+        for got in r:
+            who = got["prefixed"]
+            is_agent = dec._is_agent_actor(who, None)
+            self.assertEqual(is_agent, got["kind"] == "agent",
+                             "署名 %r 前端认为 kind=%s，后端判 is_agent=%s"
+                             % (who, got["kind"], is_agent))
+
+
+@unittest.skipUnless(NODE, "node 不在 PATH（前端用例需要它，后端不需要）")
+@unittest.skipUnless(os.path.exists(PROOFREAD_JS), "前端源码不在（只装后端的环境）")
+class TestLeaseOwnership(unittest.TestCase):
+    """锁归属：判据是 token，不是署名。"""
+
+    def test_token_match_means_mine(self):
+        self.assertTrue(_probe()["lease"][0], "token 对得上就该是我持锁")
+
+    def test_rename_while_holding_keeps_the_lock(self):
+        """持锁期间改名，锁必须仍在手上。
+
+        真机复现过的回归：旧判据拿 owner 与当前署名比，改名后立刻判成
+        「别人锁着」，只能 force 抢回来，lease.took_over_from 留下自己抢自己。
+        """
+        self.assertTrue(_probe()["lease"][1],
+                        "改了名但 token 没变，锁仍属于自己——判成别人的话，"
+                        "用户会看到「接管编辑」并被迫做一次自我抢占")
+
+    def test_other_token_is_not_mine(self):
+        self.assertFalse(_probe()["lease"][2], "别人的 token 不是我的锁")
+
+    def test_no_token_is_not_mine(self):
+        self.assertFalse(_probe()["lease"][3], "本页没有 token 时不能声称持锁")
+
+    def test_expired_lease_is_not_active(self):
+        self.assertFalse(_probe()["lease"][4], "过期租约不算持有")
+
+    def test_missing_token_field_falls_back_to_owner(self):
+        """老数据没有 lease.token 字段时按署名兜底，别把人锁在外面。"""
+        self.assertTrue(_probe()["lease"][5], "没有 token 字段时，署名一致算自己")
+        self.assertFalse(_probe()["lease"][6], "没有 token 字段时，署名不一致算别人")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,7 @@
 import { el, clear, fmt, errorBar, emptyState, skeleton,
          STAGES, STAGE_LABELS, STATUS_LABELS, statusClass } from "./ui.js";
 import { getReport, getMarkdown, getManifest, epubUrl, describeError } from "./api.js";
+import { paramLabel, formatParamValue } from "./params.js";
 
 // 任务 id 可能含斜杠，逐段编码
 export function taskHash(id, view) {
@@ -23,11 +24,13 @@ const QA_LEVEL = {
 // 缺项时直接显示原代码名，不隐藏——一个没人认得的类型也比一行空白好。
 const QA_KIND_LABELS = {
   EMPTY_PAGE: "整页无文字", SPARSE_PAGE: "页面过空", SHORT_LINE: "可疑短行",
-  LOW_SCORE: "低置信行", SHORT_PARA: "过短段落", NO_END_PUNCT: "段末无标点",
+  LOW_SCORE: "低可信度行", SHORT_PARA: "过短段落", NO_END_PUNCT: "段末无标点",
   DUP_PARA: "重复段落", 断句被切开: "段落被页尾切开", 疑似连读: "疑似两段连读",
   FN_NO_DEF: "脚注缺定义", FN_NO_REF: "脚注缺引用", FN_DUP_REF: "脚注重复引用",
-  DASH_SUSPECT: "破折号可疑"
+  DASH_SUSPECT: "疑似破折号误识"
 };
+
+
 
 function qaBadge(level) {
   const cfg = QA_LEVEL[level] || QA_LEVEL.info;
@@ -82,7 +85,7 @@ export function mount(ctx) {
     clear(body).appendChild(el("section", { class: "card" },
       el("div", { class: "card-body op-empty" },
         task
-          ? emptyState("这本书还没有成品，先跑完审核与成品阶段",
+          ? emptyState("这本书还没有成品，请先完成审核与成品阶段",
               "成品阶段（EPUB）跑完后，这里会出现下载入口、目录树、质检问题与执行记录。",
               el("div", { class: "op-empty-actions" },
                 el("a", { class: "btn btn-primary", href: backHash }, "回到处理进度")))
@@ -159,7 +162,7 @@ export function mount(ctx) {
 
     if (!tree.length) {
       tocHost.appendChild(el("div", { class: "card-body" },
-        emptyState("这本书没有目录树", "report.json 里没有 toc.tree，可能是版面阶段没有识别到目录。")));
+        emptyState("这本书没有目录树", "未生成目录结构，可能是版面分析阶段没有识别出目录页。")));
       return;
     }
 
@@ -211,7 +214,7 @@ export function mount(ctx) {
     tocHost.appendChild(list);
     tocHost.appendChild(el("div", { class: "card-foot" },
       el("span", { class: "faint xs",
-        text: "匹配度低于 1 的条目标黄，说明目录标题与正文里找到的位置不完全一致。" })));
+        text: "匹配度低于 1 的条目会高亮提示，表示目录标题与正文位置不完全一致。" })));
   }
 
   // ============ 渲染：质检问题 ============
@@ -263,7 +266,7 @@ export function mount(ctx) {
           const lbl = QA_KIND_LABELS[k] || k;
           return el("span", {
             class: "chip",
-            title: isLb ? "该类清单在 report.json 已达上限，此计数仅为下界" : "",
+            title: isLb ? "该类别明细已达展示上限，这里只能给出保底数量" : "",
             text: lbl + " " + (isLb ? "≥ " : "") + fmt.num(allCounts[k])
           });
         })));
@@ -272,10 +275,9 @@ export function mount(ctx) {
     if (!issues.length) {
       qaHost.appendChild(el("div", { class: "card-body" },
         kindTotal
-          ? emptyState("有 " + fmt.num(kindTotal) + " 条计数，但没有可展示的明细",
-              "后端只给了全量计数（report.json 的 qa.issue_counts），明细清单是空的。"
-              + "重跑 md 阶段可以重新生成明细。")
-          : emptyState("没有质检问题", "report.json 的 qa 计数全是 0，说明这本书没有检出异常。")));
+          ? emptyState("已统计到 " + fmt.num(kindTotal) + " 条问题，但暂无明细列表",
+              "当前仅记录了各类别的问题总数，未能生成逐条明细；重新运行 Markdown 阶段即可补全。")
+          : emptyState("没有质检问题", "本书未检出明显的文本或排版异常。")));
       return;
     }
 
@@ -296,11 +298,11 @@ export function mount(ctx) {
     qaHost.appendChild(el("div", { class: "op-table-wrap" }, table));
     if (truncated || hasLower) {
       const lbLabel = hasLower
-        ? "以下类别已截断且计数仅为下界（实际更多）：" + lowerBound.map((k) => QA_KIND_LABELS[k] || k).join("、") + "。"
-        : "明细清单有上限（段落异常 60 条、短行/低置信各 40 条）：上表是样本，不是全量。";
+        ? "以下类别因展示数量达上限，仅列出部分明细与保底总数（实际更多）：" + lowerBound.map((k) => QA_KIND_LABELS[k] || k).join("、") + "。"
+        : "受明细展示上限（段落异常 60 条、短行/低可信度各 40 条）限制，上表为抽样结果，并非全量。";
       qaHost.appendChild(el("div", { class: "card-foot" },
         el("span", { class: "faint xs",
-          text: lbLabel + " 重算全量请运行 `bookflow.py status --work <run>`。" })));
+          text: lbLabel + " 如需重算全部问题数量，请在命令行运行 status 命令。" })));
     }
   }
 
@@ -322,13 +324,14 @@ export function mount(ctx) {
     Object.keys(params).forEach((k) => {
       const v = params[k];
       if (v === null || v === undefined || v === "") return;
-      metaBits.push(k + " = " + (typeof v === "object" ? JSON.stringify(v) : String(v)));
+      // 键与值都走 params.js：执行记录里的参数必须与「新建任务」确认表同一个说法。
+      metaBits.push(paramLabel(k) + "：" + formatParamValue(k, v));
     });
 
     if (!keys.length) {
       manifestHost.appendChild(el("div", { class: "card-body" },
-        emptyState("这本书是旧布局，没有执行记录",
-          "manifest.json 里没有阶段记录。旧布局的书在迁移到新布局之前，只能从产物反推跑过哪些阶段。")));
+        emptyState("这本书为旧版布局，暂无执行记录",
+          "旧版布局不保存分阶段执行记录，目前只能从已有产物反推各阶段状态。")));
       return;
     }
 
@@ -345,7 +348,7 @@ export function mount(ctx) {
         el("th", { style: { width: "110px" }, text: "状态" }),
         el("th", { style: { width: "180px" }, text: "结束时间" }),
         el("th", { style: { width: "110px" }, text: "耗时" }),
-        el("th", { style: { width: "90px" }, text: "件数" }),
+        el("th", { style: { width: "90px" }, text: "数量" }),
         el("th", { text: "说明" })
       )),
       el("tbody", null, order.map((name, idx) => {

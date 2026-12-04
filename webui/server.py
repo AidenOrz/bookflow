@@ -1154,17 +1154,38 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- 通用 ----
     def _body(self):
-        """读请求体（只读一次，后续走缓存）。
+        """读请求体（同一条请求内只读一次，后续走缓存）。
 
         必须**在路由之前**把体读完：HTTP/1.1 是长连接，一旦某个分支直接回了
         400 却没消费 body，剩下的字节会被当成下一个请求的开头，
         服务端日志里出现一串 "Bad request syntax"（实测踩过）。
+
+        **缓存的生命周期是「一条请求」，不是「一条连接」。**
+        BaseHTTPRequestHandler 对长连接会复用同一个 handler 实例反复调用
+        handle_one_request()，所以实例上的 _cached_body 必须在新请求开始时清掉，
+        否则第二条请求拿到的是第一条的 body、**自己那份根本没读**，
+        留在连接里就成了下一条请求的开头。实测症状（真机上抓到的）：
+
+            127.0.0.1 code 400, message Bad request syntax
+              ('{"owner":"äºº:x…"}GET /api/…')
+
+        即「上一条 POST 的 body + 本条 GET 的请求行」被当成一个新请求解析。
         """
         if getattr(self, "_cached_body", None) is not None:
             return self._cached_body
         n = int(self.headers.get("Content-Length") or 0)
         self._cached_body = self.rfile.read(n) if n else b""
         return self._cached_body
+
+    def handle_one_request(self):
+        """每条请求进来时先清掉上一条留下的 body 缓存，再走正常流程。
+
+        这是 _body() 那份缓存的作用域边界，漏了它会串包（见 _body 的 docstring）。
+        清在最前面而不是 _dispatch 里：连接被对端提前关掉、请求行读失败等路径
+        不会进 _dispatch，而它们同样不该把旧缓存留给下一条请求。
+        """
+        self._cached_body = None
+        return BaseHTTPRequestHandler.handle_one_request(self)
 
     def _json_body(self):
         raw = self._body()
@@ -1202,10 +1223,15 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(u.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-        # DELETE 也要先消费：租约的 DELETE 带 {token} 请求体，长连接下不读完会把
-        # 剩下的字节当成下一个请求的开头（与 POST 同一条纪律）。
-        if method in ("POST", "PUT", "PATCH", "DELETE"):
-            self._body()                 # 先消费完请求体，见 _body 的注释
+        # **任何方法**都先把请求体读完。
+        #
+        # 原来只对 POST/PUT/PATCH/DELETE 消费，理由是「GET 不会有 body」。HTTP 允许
+        # 任何方法带 body，而一旦没读完，剩下的字节会被当成下一个请求的开头——
+        # 长连接上紧接着的那条 GET 会收到 `501 Unsupported method ('...GET')`，
+        # 报错内容里还带着上一个请求的 JSON。实测：一条带 body 的 GET 后面跟一条正常
+        # GET，第二条就 501；HEAD 带 body 同理（那条更险，HEAD 的响应没有 body，
+        # 前端只能看到一个空响应）。
+        self._body()                     # 先消费完请求体，见 _body 的注释
         try:
             if path.startswith("/api/"):
                 return self._api(method, path, q)

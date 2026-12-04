@@ -104,9 +104,9 @@ export function mount(ctx) {
     clear(noticeText);
     if (n > 0) {
       noticeText.appendChild(el("div", { class: "pg-notice-title" },
-        "这本书有 " + fmt.num(n) + " 条待校对，校对完再出成品质量更好"));
+        "这本书还有 " + fmt.num(n) + " 条待校对内容，校对后再生成成品效果更好"));
       noticeText.appendChild(el("div", { class: "pg-notice-sub" },
-        "校对结果会在回填后重建版面与成品，早校对早受益。"));
+        "校对结果会在写回后重建版面与成品，早校对早受益。"));
     }
   }
 
@@ -124,14 +124,14 @@ export function mount(ctx) {
     const bits = [STAGE_LABELS[name] + " · " + (STATUS_LABELS[rec.status] || rec.status || "")];
     if (STAGE_HINTS[name]) bits.push(STAGE_HINTS[name]);
     if (rec.count !== null && rec.count !== undefined && rec.count !== "") {
-      bits.push("件数 " + rec.count);
+      bits.push("数量 " + rec.count);
     }
     if (rec.elapsed) bits.push("耗时 " + fmt.dur(rec.elapsed));
     if (rec.detail) bits.push(rec.detail);
     // 跑不了时理由也要进 tooltip，不论跑过没有（跑过但现在跑不动的情况真实存在，
     // 见 stageRow 里的说明）。状态不在这里重复算：原来这里自己算了一遍
     // effective status，就为了判断要不要加这句——判据改掉之后它没有存在的理由了。
-    if (!rec.can_run && rec.why_not) bits.push("跑不了：" + rec.why_not);
+    if (!rec.can_run && rec.why_not) bits.push("无法运行：" + rec.why_not);
     return bits.join("\n");
   }
 
@@ -147,7 +147,7 @@ export function mount(ctx) {
       metaParts.push("耗时 " + fmt.dur(rec.elapsed));
     }
     if (rec.count !== null && rec.count !== undefined && rec.count !== "") {
-      metaParts.push("件数 " + fmt.num(rec.count));
+      metaParts.push("数量 " + fmt.num(rec.count));
     }
     if (live.percent !== undefined && live.percent !== null && !isNaN(Number(live.percent))) {
       metaParts.push(fmt.percent(live.percent));
@@ -195,7 +195,7 @@ export function mount(ctx) {
     } else {
       actionBtn = el("button", {
         class: "btn btn-sm btn-ghost pg-rerun", type: "button", disabled: true,
-        title: whyNot || "这一阶段现在跑不了"
+        title: whyNot || "这一阶段暂不可运行"
       }, runLabel);
     }
 
@@ -206,7 +206,7 @@ export function mount(ctx) {
     const whyNode = (!canRun && whyNot)
       ? el("div", {
           class: "pg-stage-why" + (isMissing ? "" : " is-done"),
-          text: (isMissing ? "跑不了：" : "现在无法重跑：") + whyNot
+          text: (isMissing ? "无法运行：" : "暂不可重跑：") + whyNot
         })
       : null;
 
@@ -379,7 +379,7 @@ export function mount(ctx) {
   function appendSys(text, kind) {
     appendRow(el("div", { class: "pg-log-line is-sys" + (kind ? " is-" + kind : "") },
       el("span", { class: "pg-log-t", text: nowClock() }),
-      el("span", { class: "pg-log-tag is-empty", text: "前端" }),
+      el("span", { class: "pg-log-tag is-empty", text: "系统" }),
       el("span", { class: "pg-log-text", text: text })
     ));
   }
@@ -393,7 +393,7 @@ export function mount(ctx) {
     logBody.appendChild(el("div", { class: "pg-log-note" },
       el("div", { class: "pg-log-note-title", text: "这个任务当前没有正在执行的阶段" }),
       el("div", { class: "pg-log-note-sub",
-        text: "从任务列表或校对页启动执行后会自动回到这里；也可以直接刷新状态看最新进度。" }),
+        text: "从任务列表或校对页发起处理后会自动跳转到这里；你也可以点击下方按钮刷新最新进度。" }),
       el("button", {
         class: "btn btn-primary", type: "button",
         onclick: (ev) => reloadState(ev.target)
@@ -439,7 +439,7 @@ export function mount(ctx) {
       message: "中断会杀掉这一阶段的后台进程树，未写完的产物保持现状。" +
                "确定要中断「" + (task.title || taskId) + "」当前正在执行的阶段吗？",
       confirmText: "中断执行",
-      cancelText: "继续跑",
+      cancelText: "继续运行",
       danger: true
     });
     if (!ok) return;
@@ -451,8 +451,8 @@ export function mount(ctx) {
       if (!ctx.alive()) return;
       closedByUs = true;
       closeStream();
-      appendSys("已请求中断，后端正在清理子进程树", "warn");
-      toast("已请求中断，后端正在清理子进程树", "success");
+      appendSys("已发送中断请求，正在停止后台进程", "warn");
+      toast("已发送中断请求，正在停止后台进程", "success");
       await refreshState();
     } catch (err) {
       if (ctx.alive()) toast("中断失败：" + describeError(err), "error", 8000);
@@ -473,11 +473,9 @@ export function mount(ctx) {
     const ok = await confirmDialog({
       title: isRerun ? "重跑阶段" : "运行阶段",
       message: isRerun
-        ? "将只重跑「" + label + "」这一阶段，沿用当前任务已确定的参数，" +
-          "这一阶段已有的产物会被覆盖。确定继续吗？"
-        : "将只跑这一阶段：「" + label + "」。沿用当前任务已确定的参数，" +
-          "这一阶段还没有产物，不会覆盖任何东西。确定继续吗？",
-      confirmText: isRerun ? "重跑" : "只跑这一阶段",
+        ? "将重新运行「" + label + "」阶段，沿用当前任务的已有参数，并覆盖该阶段此前生成的文件。确定继续吗？"
+        : "将单独运行「" + label + "」阶段，沿用当前任务的已有参数；该阶段尚未生成过文件，不会覆盖已有结果。确定继续吗？",
+      confirmText: isRerun ? "重新运行" : "运行此阶段",
       cancelText: "取消",
       danger: isRerun
     });
@@ -493,7 +491,7 @@ export function mount(ctx) {
       const jid = res && res.job_id ? String(res.job_id) : "";
       if (!jid) {
         if (btn) { btn.disabled = false; btn.textContent = restLabel; }
-        toast("后端没有返回执行 id，无法跟踪日志", "error", 8000);
+        toast("未获取到任务执行编号，暂时无法跟踪实时日志", "error", 8000);
         return;
       }
       toast("已启动「" + label + "」，正在进入日志面板", "success");
@@ -561,7 +559,9 @@ export function mount(ctx) {
       },
       job: (data) => {
         const status = data && data.status ? data.status : "unknown";
-        appendSys("执行结束：" + status + (data && data.rc !== undefined ? "（退出码 " + data.rc + "）" : ""),
+        const jobLabel = { done: "已完成", failed: "失败", killed: "已中断", running: "进行中" }[status]
+          || STATUS_LABELS[status] || status;
+        appendSys("执行结束：" + jobLabel + (data && data.rc !== undefined ? "（退出码 " + data.rc + "）" : ""),
           status === "done" ? "ok" : "warn");
         setStreamState("执行已结束", status === "done" ? "ok" : "warn");
         closeStream();
@@ -581,7 +581,9 @@ export function mount(ctx) {
             setStreamState("正在接收日志", "live");
             return;
           }
-          appendSys("执行状态为 " + info.status + "，连接关闭", "");
+          const jobLabel = { done: "已完成", failed: "失败", killed: "已中断", running: "进行中" }[info.status]
+            || STATUS_LABELS[info.status] || info.status;
+          appendSys("当前执行状态：" + jobLabel + "，连接已关闭", "");
           setStreamState("执行已结束", info.status === "done" ? "ok" : "warn");
           closeStreamSafely();
           refreshState();
