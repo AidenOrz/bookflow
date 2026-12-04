@@ -10,9 +10,11 @@ function taskHref(runId, suffix) {
 }
 
 function layoutLabel(layout) {
-  if (layout === "tiered") return "新版目录";
-  if (layout === "flat") return "旧版目录";
-  return layout ? String(layout) : "结构未知";
+  // 说的是**磁盘上的目录怎么分层**（work/report/review 还是平铺的 pages/out），
+  // 不是书的目录（TOC）。写成「新版目录」会紧挨着「页数」被读成书籍结构。
+  if (layout === "tiered") return "新版布局";
+  if (layout === "flat") return "旧版布局";
+  return layout ? String(layout) : "布局未知";
 }
 
 function failedStages(run) {

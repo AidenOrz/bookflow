@@ -306,7 +306,7 @@ export const STAGE_HINTS = {
   layout: "还原标题、段落、插图与脚注的版面结构",
   md: "生成 Markdown 正文与目录",
   verify: "与 PDF 自带文字层逐行核对，列出差异供校对",
-  audit: "检查常见误识与排版异常，生成质检报告",
+  audit: "按词表找出形近字误识，生成待校对清单",
   epub: "打包成 EPUB 交付物"
 };
 

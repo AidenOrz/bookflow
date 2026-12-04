@@ -106,7 +106,7 @@ export function mount(ctx) {
       noticeText.appendChild(el("div", { class: "pg-notice-title" },
         "这本书还有 " + fmt.num(n) + " 条待校对内容，校对后再生成成品效果更好"));
       noticeText.appendChild(el("div", { class: "pg-notice-sub" },
-        "校对结果会在回填后重建版面与成品，早校对早受益。"));
+        "校对结果会在写回后重建版面与成品，早校对早受益。"));
     }
   }
 
