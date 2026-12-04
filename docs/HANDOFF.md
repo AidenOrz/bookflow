@@ -1,6 +1,49 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-03
+更新时间：2026-12-05
+
+## 2026-12-05：WebUI 校对者列表的返工（两个真机复现的缺陷）
+
+上一个提交（`58568f4` 校对者列表）功能做完了，但审阅时在无头 Edge 里跑出两个逻辑缺陷，
+都已修复并有纯函数用例钉住（`tests/test_webui_js.py`，14 条，node 缺席时 skip）。
+
+### 1. 持锁后改名 = 被自己锁住（该提交引入的回归）
+
+`isLockedByOther()` 拿 `lease.owner !== actor` 判「别人的锁」。`owner` 是领锁那刻的署名，
+`actor` 是**现在**的署名——持锁期间改一次名就必然不等。实测：
+
+```
+A 上锁后: 解除锁定 | 🔓你已锁定编辑权（人:校对）
+B 改名后: 接管编辑 | 🔒当前正由 人:校对（人工）锁定处理，暂不能提交    ← token 就在手里
+```
+
+恢复只能点「接管编辑」做一次 force，`took_over_from` 里留下一条**自己抢自己**。
+`main` 上的旧判据（`ls.role !== "human"`）与名字无关，所以这是这轮改出来的。
+修法：判 `leaseToken === lease.token`（`holdsLease()`）；缺 `token` 字段的老数据才退回比署名。
+
+### 2. 姓名藏 `agent:` 前缀可绕过 L3 防线
+
+`cleanActorName(rawName, kind)` 按**类别**剥前缀，于是「人工」+ 姓名 `agent:claude`
+拼出 `人:agent:claude`，被白名单判成**人**。用真实 `decisions.submit()` 验过同一份
+`conflict_locked` 条目：`agent:claude` 被拦、`人:claude` 写进去了。
+第二个入口是旧身份迁移：旧版存的是整串署名，裸名（`claude`/`webui`/`cli`）原来一律迁成人工，
+而它们正是后端的默认 actor——升级后一批原本按 agent 拦的条目会集体升格。
+修法：姓名一律剥前缀（身份只由类别决定，剥了给提示）；迁移时裸名 → **AI 助手**。
+
+### 其余（文案收口）
+
+- 方案/执行记录里的**参数值**原来是英文原样（`文字层策略：off`、`设备：auto`），
+  现在键与值合成一份 [webui/static/js/params.js](../webui/static/js/params.js)，两处共用。
+  实测：`文字层策略 = 完全不用文字层`、`OCR 设备 = 自动选择`、`正文来源 = 版面还原后的 OCR`。
+- 三处漏网文案：`report.json` tooltip、进度页「回填」、审核阶段提示（把 audit 说成
+  「检查排版异常」，那是 `md` 阶段 `qa.py` 的事）。
+- 任务卡的 `tiered/flat` 从「新版目录/旧版目录」改回「**新版布局/旧版布局**」：
+  它说的是磁盘目录怎么分层，不是书的目录，而旁边就并排着「页数」。
+
+**验收（全部实跑）**：`unittest discover` → 554 OK（原 540 + 新 14）；
+`node --check` 全部 JS 通过；无头 Edge 打五个页面控制台零报错；
+P1-1 / P1-2 两条都在真机按原复现路径重跑并确认行为已改；
+三处变异（退回按署名比、迁移判成人工、按类别剥前缀）都能让用例变红。
 
 ## 2026-12-03：核对阶段的定位与 status 的通俗化
 
@@ -114,7 +157,7 @@
    - `status.py` 增加 `levels`/`l3_pending`/`escalated`/`collab`/`high_freq_groups` 与 `--compare <snapshot>` 前后验收对比。
 5. **WebUI 校对/成品前端升级**：
    - 修复 `proofread.js` 原 `need_line_confirm` 多行未闭合字符串语法错误；
-   - 校对页支持 `lease` 锁定提示、强制接管、自身持锁/释放、身份名设置、`409` 租约/revision 区分且不丢本地改动、归属与改判历史展示、阶段筛选 pills、L2 规则批量弹窗；
+   - 校对页支持 `lease` 锁定提示、强制接管、自身持锁/释放、校对者列表（选用/新建/改名/改类别，见 [UI-DESIGN.md](UI-DESIGN.md) §5.6.1）、`409` 租约/revision 区分且不丢本地改动、归属与改判历史展示、阶段筛选 pills、L2 规则批量弹窗；
    - `output.js` 在 `qa.lower_bound` 非空时标出「至少 / ≥ / 下界」。
 
 ---
