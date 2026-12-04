@@ -8,16 +8,98 @@ import { getDecisions, postDecisions, applyPreview, applyRun, pageUrl, cropUrl,
          describeError } from "./api.js";
 import { matchKey, keyLabel, keys } from "./keys.js";
 
-function loadActor() {
-  try {
-    const v = localStorage.getItem("bookflow.actor");
-    if (v && v.trim()) return v.trim();
-  } catch (e) { /* 隐私模式忽略 */ }
-  return "人:校对";
+const ACTOR_STORE_KEY = "bookflow.actors.v1";
+const LEGACY_ACTOR_KEY = "bookflow.actor";
+const DEFAULT_ACTOR_PROFILE = { id: "default-human", name: "校对", kind: "human" };
+
+function normalizeActorKind(kind) {
+  return kind === "agent" ? "agent" : "human";
 }
-function saveActor(v) {
-  try { localStorage.setItem("bookflow.actor", String(v || "").trim() || "人:校对"); }
-  catch (e) { /* 忽略 */ }
+
+function cleanActorName(rawName, kind) {
+  let s = String(rawName || "").trim();
+  if (kind === "agent") s = s.replace(/^agent\s*[:/：]\s*/i, "");
+  else s = s.replace(/^(?:人|human)\s*[:/：]\s*/i, "");
+  return s.trim();
+}
+
+function parseLegacyActor(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return Object.assign({}, DEFAULT_ACTOR_PROFILE);
+  if (/^agent\s*[:/：]/i.test(s)) {
+    return { id: "default-agent", name: cleanActorName(s, "agent") || "AI助手", kind: "agent" };
+  }
+  return { id: "default-human", name: cleanActorName(s, "human") || "校对", kind: "human" };
+}
+
+function actorStringOf(profile) {
+  const p = profile || DEFAULT_ACTOR_PROFILE;
+  const kind = normalizeActorKind(p.kind);
+  const name = cleanActorName(p.name, kind) || (kind === "agent" ? "AI助手" : "校对");
+  return (kind === "agent" ? "agent:" : "人:") + name;
+}
+
+function actorKindLabel(kind) {
+  return kind === "agent" ? "AI 助手" : "人工";
+}
+
+function formatActorBtnLabel(profile) {
+  const p = profile || DEFAULT_ACTOR_PROFILE;
+  const suffix = p.kind === "agent" ? "（AI）" : "";
+  return "校对者：" + p.name + suffix;
+}
+
+function genActorId() {
+  return "p-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
+}
+
+function normalizeActorStore(raw) {
+  const rawItems = raw && Array.isArray(raw.items) ? raw.items : [];
+  const items = [];
+  const seenIds = new Set();
+  rawItems.forEach((it, idx) => {
+    if (!it || typeof it !== "object") return;
+    const kind = normalizeActorKind(it.kind);
+    const name = cleanActorName(it.name, kind);
+    if (!name) return;
+    let id = String(it.id || "").trim() || ("p-" + idx);
+    while (seenIds.has(id)) id += "_" + idx;
+    seenIds.add(id);
+    items.push({ id: id, name: name, kind: kind });
+  });
+  if (!items.length) {
+    let legacy = "";
+    try { legacy = localStorage.getItem(LEGACY_ACTOR_KEY) || ""; } catch (e) { /* 忽略 */ }
+    items.push(parseLegacyActor(legacy));
+  }
+  const activeId = items.some((p) => p.id === (raw && raw.activeId))
+    ? raw.activeId
+    : items[0].id;
+  return { activeId: activeId, items: items };
+}
+
+function getActiveProfile(store) {
+  const s = store && Array.isArray(store.items) && store.items.length
+    ? store
+    : { activeId: DEFAULT_ACTOR_PROFILE.id, items: [DEFAULT_ACTOR_PROFILE] };
+  return s.items.find((p) => p.id === s.activeId) || s.items[0];
+}
+
+function loadActorStore() {
+  try {
+    const raw = localStorage.getItem(ACTOR_STORE_KEY);
+    if (raw) return normalizeActorStore(JSON.parse(raw));
+  } catch (e) { /* 隐私模式或损坏数据忽略 */ }
+  return normalizeActorStore(null);
+}
+
+function saveActorStore(store) {
+  const norm = normalizeActorStore(store);
+  try {
+    localStorage.setItem(ACTOR_STORE_KEY, JSON.stringify(norm));
+    localStorage.setItem(LEGACY_ACTOR_KEY, actorStringOf(getActiveProfile(norm)));
+  } catch (e) { /* 忽略 */ }
+  return norm;
 }
 function loadLeaseToken(runId) {
   try { return sessionStorage.getItem("bookflow.lease." + runId) || ""; }
@@ -103,7 +185,9 @@ export function mount(ctx) {
   let zoom = 1;               // 1 / 1.5 / 2 / 3
   let mode = "crop";          // crop | page
   let filterText = "";
-  let actor = loadActor();
+  let actorStore = loadActorStore();
+  let activeProfile = getActiveProfile(actorStore);
+  let actor = actorStringOf(activeProfile);
   let leaseToken = loadLeaseToken(taskId);
   let alive = () => ctx.alive();
   let es = null;
@@ -129,9 +213,9 @@ export function mount(ctx) {
   );
   const pendingBadge = el("span", { class: "badge badge-neutral", text: "0 条待提交" });
   const actorBtn = el("button", {
-    class: "btn btn-sm", type: "button", title: "设置当前校对人署名",
+    class: "btn btn-sm", type: "button", title: "选择、新建或修改当前校对者",
     onclick: () => promptActor()
-  }, "校对人：" + actor);
+  }, formatActorBtnLabel(activeProfile));
   const leaseBtn = el("button", {
     class: "btn btn-sm", type: "button", onclick: () => toggleLease()
   }, "锁定编辑");
@@ -322,7 +406,7 @@ export function mount(ctx) {
     const ls = (data && data.lease) || {};
     if (!ls.active) return false;
     if (!leaseToken) return true;
-    if (ls.role && ls.role !== "human") return true;
+    if (ls.owner && ls.owner !== actor) return true;
     return false;
   }
 
@@ -841,26 +925,177 @@ export function mount(ctx) {
 
   // ================= 提交 =================
 
+  function syncActiveActor(nextStore) {
+    actorStore = saveActorStore(nextStore);
+    activeProfile = getActiveProfile(actorStore);
+    actor = actorStringOf(activeProfile);
+    actorBtn.textContent = formatActorBtnLabel(activeProfile);
+    showBanner();
+    refreshProgress();
+  }
+
   function promptActor() {
-    const inp = el("input", { class: "input", type: "text", value: actor,
-      placeholder: "例如：人:小王" });
+    const bodyHost = el("div");
+    let editingId = null;   // null | "__new__" | profile.id
+    let draftName = "";
+    let draftKind = "human";
+
+    function renderModalBody() {
+      clear(bodyHost);
+      bodyHost.appendChild(el("p", {
+        class: "modal-text",
+        text: "选择当前校对者，或新建、修改校对者姓名与类别。提交校对与锁定编辑权时会自动记录该身份。"
+      }));
+
+      const toolbar = el("div", { class: "pr-actor-toolbar" },
+        el("span", { class: "faint", text: "共 " + actorStore.items.length + " 位校对者" }),
+        el("button", {
+          class: "btn btn-sm btn-primary", type: "button",
+          onclick: () => {
+            editingId = "__new__";
+            draftName = "";
+            draftKind = "human";
+            renderModalBody();
+          }
+        }, "+ 新建校对者")
+      );
+      bodyHost.appendChild(toolbar);
+
+      let focusInp = null;
+      if (editingId !== null) {
+        const isCreate = editingId === "__new__";
+        const nameInp = el("input", {
+          class: "input", type: "text", value: draftName,
+          placeholder: "输入校对者姓名，例如：小王"
+        });
+        const kindSel = el("select", { class: "input" },
+          el("option", { value: "human" }, "人工"),
+          el("option", { value: "agent" }, "AI 助手")
+        );
+        kindSel.value = normalizeActorKind(draftKind);
+
+        const saveForm = () => {
+          const kind = normalizeActorKind(kindSel.value);
+          const name = cleanActorName(nameInp.value, kind);
+          if (!name) {
+            toast("请输入校对者姓名", "warn");
+            nameInp.focus();
+            return;
+          }
+          const dup = actorStore.items.some((p) =>
+            p.id !== editingId && p.kind === kind && p.name === name
+          );
+          if (dup) {
+            toast("列表中已存在同名同类别的校对者", "warn");
+            nameInp.focus();
+            return;
+          }
+          if (isCreate) {
+            const created = { id: genActorId(), name: name, kind: kind };
+            syncActiveActor({
+              activeId: created.id,
+              items: actorStore.items.concat([created])
+            });
+            editingId = null;
+            toast("已新建并切换为「" + name + "」（" + actorKindLabel(kind) + "）", "success");
+          } else {
+            const items = actorStore.items.map((p) =>
+              p.id === editingId ? { id: p.id, name: name, kind: kind } : p
+            );
+            syncActiveActor({ activeId: actorStore.activeId, items: items });
+            editingId = null;
+            toast("已更新校对者信息", "success");
+          }
+          renderModalBody();
+        };
+
+        nameInp.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            saveForm();
+          }
+        });
+
+        bodyHost.appendChild(el("div", { class: "pr-actor-form" },
+          el("div", { class: "field-hint", text: isCreate ? "新建校对者" : "修改校对者" }),
+          el("div", { class: "pr-actor-form-grid" }, nameInp, kindSel),
+          el("div", { class: "pr-actor-form-actions" },
+            el("button", {
+              class: "btn btn-sm btn-ghost", type: "button",
+              onclick: () => { editingId = null; renderModalBody(); }
+            }, "取消"),
+            el("button", {
+              class: "btn btn-sm btn-primary", type: "button",
+              onclick: saveForm
+            }, isCreate ? "添加并选用" : "保存修改")
+          )
+        ));
+        focusInp = nameInp;
+      }
+
+      const listEl = el("div", { class: "pr-actor-list" });
+      actorStore.items.forEach((item) => {
+        const isActive = item.id === actorStore.activeId;
+        const canDelete = actorStore.items.length > 1;
+        const row = el("div", { class: "pr-actor-row" + (isActive ? " is-active" : "") },
+          el("button", {
+            class: "pr-actor-main", type: "button", title: "点击选用此校对者",
+            onclick: () => {
+              if (!isActive) {
+                syncActiveActor({ activeId: item.id, items: actorStore.items });
+                toast("已切换校对者为「" + item.name + "」（" + actorKindLabel(item.kind) + "）", "success");
+                renderModalBody();
+              }
+            }
+          },
+            el("span", { text: isActive ? "●" : "○" }),
+            el("span", { class: "pr-actor-name", text: item.name }),
+            el("span", {
+              class: "pr-actor-kind" + (item.kind === "agent" ? " is-agent" : ""),
+              text: actorKindLabel(item.kind)
+            }),
+            isActive ? el("span", { class: "badge badge-neutral", text: "当前" }) : null
+          ),
+          el("div", { class: "pr-actor-actions" },
+            el("button", {
+              class: "btn btn-sm btn-ghost", type: "button",
+              onclick: () => {
+                editingId = item.id;
+                draftName = item.name;
+                draftKind = item.kind;
+                renderModalBody();
+              }
+            }, "修改"),
+            el("button", {
+              class: "btn btn-sm btn-ghost", type: "button",
+              disabled: !canDelete,
+              title: canDelete ? "删除此校对者" : "至少保留一位校对者",
+              onclick: () => {
+                if (!canDelete) return;
+                const rest = actorStore.items.filter((p) => p.id !== item.id);
+                const nextActiveId = actorStore.activeId === item.id ? rest[0].id : actorStore.activeId;
+                if (editingId === item.id) editingId = null;
+                syncActiveActor({ activeId: nextActiveId, items: rest });
+                toast("已删除校对者「" + item.name + "」", "success");
+                renderModalBody();
+              }
+            }, "删除")
+          )
+        );
+        listEl.appendChild(row);
+      });
+      bodyHost.appendChild(listEl);
+
+      if (focusInp) setTimeout(() => focusInp.focus(), 0);
+    }
+
+    renderModalBody();
     openModal({
-      title: "设置当前校对人署名",
-      width: 420,
-      body: [
-        el("p", { class: "modal-text",
-          text: "填写你的名字（例如「人:小王」），提交校对和锁定编辑权时会自动记录在清单中，方便区分人工与 AI 处理结果。" }),
-        inp,
-      ],
+      title: "选择与管理校对者",
+      width: 520,
+      body: [bodyHost],
       actions: [
-        { label: "取消", kind: "ghost" },
-        { label: "保存", kind: "primary", onClick: () => {
-            const v = (inp.value || "").trim() || "人:校对";
-            actor = v;
-            saveActor(v);
-            actorBtn.textContent = "校对人：" + actor;
-            toast("已切换校对人为 " + actor, "success");
-          } }
+        { label: "完成", kind: "primary" }
       ]
     });
   }
@@ -883,7 +1118,7 @@ export function mount(ctx) {
     }
     const doAcquire = (force) => {
       acquireLease(taskId, {
-        owner: actor, role: "human", ttl_minutes: 60,
+        owner: actor, role: activeProfile.kind === "agent" ? "agent" : "human", ttl_minutes: 60,
         base_revision: baseRevision, force: !!force
       }).then((res) => {
         if (res && res.token) {

@@ -313,4 +313,54 @@
 .pr-preview-cell.is-apply .pr-preview-num { color: var(--accent); }
 .pr-preview-cell.is-already .pr-preview-num { color: var(--ok); }
 .pr-preview-cell.is-missing .pr-preview-num { color: var(--warn); }
+
+/* ---------- 校对者列表弹窗 ---------- */
+.pr-actor-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--sp-2); margin-bottom: var(--sp-3);
+}
+.pr-actor-list {
+  display: flex; flex-direction: column; gap: var(--sp-2);
+  max-height: 280px; overflow-y: auto; margin-bottom: var(--sp-2);
+}
+.pr-actor-row {
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-2); transition: border-color .15s, background .15s;
+}
+.pr-actor-row.is-active {
+  border-color: var(--accent); background: var(--accent-soft);
+}
+.pr-actor-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2);
+  cursor: pointer; background: none; border: 0; padding: 0; text-align: left;
+  color: var(--fg); font: inherit;
+}
+.pr-actor-name {
+  font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pr-actor-kind {
+  flex-shrink: 0; font-size: var(--fs-xs); padding: 1px 6px;
+  border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--fg-muted);
+}
+.pr-actor-kind.is-agent {
+  border-color: var(--accent); color: var(--accent);
+}
+.pr-actor-actions {
+  display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+}
+.pr-actor-form {
+  padding: var(--sp-3); margin-bottom: var(--sp-3);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.pr-actor-form-grid {
+  display: grid; grid-template-columns: 1fr 130px; gap: var(--sp-2);
+  margin: var(--sp-2) 0;
+}
+.pr-actor-form-actions {
+  display: flex; justify-content: flex-end; gap: var(--sp-2);
+}
 .pr-preview-table { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
