@@ -4,6 +4,7 @@
 import { el, clear, fmt, errorBar, emptyState, skeleton,
          STAGES, STAGE_LABELS, STATUS_LABELS, statusClass } from "./ui.js";
 import { getReport, getMarkdown, getManifest, epubUrl, describeError } from "./api.js";
+import { paramLabel, formatParamValue } from "./params.js";
 
 // 任务 id 可能含斜杠，逐段编码
 export function taskHash(id, view) {
@@ -29,18 +30,7 @@ const QA_KIND_LABELS = {
   DASH_SUSPECT: "疑似破折号误识"
 };
 
-const MANIFEST_PARAM_LABELS = {
-  md_src: "正文来源",
-  dpi: "渲染 DPI",
-  procs: "并行进程数",
-  device: "OCR 设备",
-  model: "OCR 模型",
-  text_layer: "文字层策略",
-  no_layout: "跳过版面还原",
-  conservative_fix: "保守修改",
-  toc_depth: "目录层级",
-  limit_pages: "只渲染前 N 页"
-};
+
 
 function qaBadge(level) {
   const cfg = QA_LEVEL[level] || QA_LEVEL.info;
@@ -276,7 +266,7 @@ export function mount(ctx) {
           const lbl = QA_KIND_LABELS[k] || k;
           return el("span", {
             class: "chip",
-            title: isLb ? "该类清单在 report.json 已达上限，此计数仅为下界" : "",
+            title: isLb ? "该类别明细已达展示上限，这里只能给出保底数量" : "",
             text: lbl + " " + (isLb ? "≥ " : "") + fmt.num(allCounts[k])
           });
         })));
@@ -334,16 +324,14 @@ export function mount(ctx) {
     Object.keys(params).forEach((k) => {
       const v = params[k];
       if (v === null || v === undefined || v === "") return;
-      const lbl = MANIFEST_PARAM_LABELS[k] || k;
-      const valText = typeof v === "boolean" ? (v ? "开启" : "关闭")
-        : (typeof v === "object" ? JSON.stringify(v) : String(v));
-      metaBits.push(lbl + "：" + valText);
+      // 键与值都走 params.js：执行记录里的参数必须与「新建任务」确认表同一个说法。
+      metaBits.push(paramLabel(k) + "：" + formatParamValue(k, v));
     });
 
     if (!keys.length) {
       manifestHost.appendChild(el("div", { class: "card-body" },
-        emptyState("这本书为旧版目录结构，暂无执行记录",
-          "旧版目录未保存分阶段执行记录，目前只能从已有产物反推各阶段状态。")));
+        emptyState("这本书为旧版布局，暂无执行记录",
+          "旧版布局不保存分阶段执行记录，目前只能从已有产物反推各阶段状态。")));
       return;
     }
 

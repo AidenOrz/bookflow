@@ -3,23 +3,12 @@
 // 第三步是确认闸门：把方案与高级参数合并后的**最终生效参数**逐项摊开给人核对。
 import { el, clear, fmt, toast, errorBar } from "./ui.js";
 import { uploadPdf, createRun, describeError } from "./api.js";
+import { PARAM_ORDER, paramLabel, formatParamValue } from "./params.js";
 
 const STEP_TITLES = ["来源", "书目与方案", "确认"];
 
 const STAGE_ALL_TEXT = "全部 9 个阶段：渲染 → 文字层 → OCR → 修复 → 版面 → Markdown → 核对 → 审核 → 成品";
 
-const PARAM_LABELS = {
-  dpi: "渲染 DPI",
-  device: "OCR 设备",
-  model: "OCR 模型",
-  limit_pages: "只渲染前 N 页",
-  text_layer: "文字层策略",
-  conservative_fix: "保守修改",
-  no_layout: "跳过版面还原",
-  procs: "并行进程数",
-  toc_depth: "目录层级",
-  force: "强制重跑"
-};
 
 const PARAM_DESC = {
   dpi: "页面渲染分辨率。常规扫描书设为 300 即可，低清晰度扫描件可降到 200 以提升速度。",
@@ -34,16 +23,6 @@ const PARAM_DESC = {
   force: "忽略已有的中间文件，全部重新处理。"
 };
 
-// 参数在确认表格里的固定顺序：先界面可改的，再方案自带的
-const PARAM_ORDER = ["dpi", "device", "model", "limit_pages", "text_layer",
-                     "conservative_fix", "no_layout", "procs", "toc_depth", "force"];
-
-function valueText(key, value) {
-  if (value === null || value === undefined || value === "") return "（未设置）";
-  if (typeof value === "boolean") return value ? "开启" : "关闭";
-  if (key === "limit_pages") return String(value) + " 页";
-  return String(value);
-}
 
 // book_id：转小写 → 非字母数字换成 - → 去掉首尾 - → 最多 40 字符。
 // 后端白名单是 [a-z0-9-]+（见 webui/API.md §2 POST /api/runs），所以结果只可能含这三类字符。
@@ -393,8 +372,8 @@ export function mount(ctx) {
       } else {
         keys.forEach((k) => {
           paramBox.appendChild(el("span", { class: "nw-preset-param" },
-            el("span", { class: "nw-preset-key", text: PARAM_LABELS[k] || k }),
-            el("span", { class: "nw-preset-val", text: valueText(k, params[k]) })
+            el("span", { class: "nw-preset-key", text: paramLabel(k) }),
+            el("span", { class: "nw-preset-val", text: formatParamValue(k, params[k]) })
           ));
         });
       }
@@ -581,10 +560,10 @@ export function mount(ctx) {
     orderedKeys(eff).forEach((k) => {
       tbody.appendChild(el("tr", null,
         el("td", null,
-          el("span", { class: "nw-param-label", text: PARAM_LABELS[k] || k }),
+          el("span", { class: "nw-param-label", text: paramLabel(k) }),
           el("span", { class: "nw-param-key mono", text: k })
         ),
-        el("td", { class: "mono nw-param-value", text: valueText(k, eff[k]) }),
+        el("td", { class: "nw-param-value", text: formatParamValue(k, eff[k]) }),
         el("td", { class: "nw-param-desc", text: PARAM_DESC[k] || "由所选方案提供，界面不单独调整。" })
       ));
     });
