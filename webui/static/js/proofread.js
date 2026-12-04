@@ -1007,8 +1007,10 @@ export function mount(ctx) {
       let focusInp = null;
       if (editingId !== null) {
         const isCreate = editingId === "__new__";
+        // maxlength：姓名会出现在顶栏按钮与清单的 by 字段里，几行字就够。
+        // 不设的话，一个 30 字的姓名能把顶栏按钮撑到 450px（实测 1100px 视口勉强不溢出）。
         const nameInp = el("input", {
-          class: "input", type: "text", value: draftName,
+          class: "input", type: "text", value: draftName, maxlength: "20",
           placeholder: "输入校对者姓名，例如：小王"
         });
         const kindSel = el("select", { class: "input" },
