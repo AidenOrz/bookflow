@@ -16,26 +16,48 @@ function normalizeActorKind(kind) {
   return kind === "agent" ? "agent" : "human";
 }
 
-function cleanActorName(rawName, kind) {
+// 姓名里**不许藏着身份前缀**。
+//
+// 判「谁是人」是白名单（decisions._is_agent_actor）：署名以「人:」/「human:」开头
+// 才算人，其余一律按 agent。所以姓名本身一旦带前缀，补完前缀后方向会反转：
+// 类别选「人工」、姓名填「agent:claude」→ 署名「人:agent:claude」→ 被判成人，
+// 而一条 conflict_locked 的 L3 条目**只许人和 --force-l3 改**，等于开了个后门。
+// 别指望「用户不会这么填」——旧版把整串署名当姓名存过，升级时就会这么出现。
+const ROLE_PREFIX_RE = /^(?:agent|human|人)\s*[:/：]\s*/i;
+
+// 导出是为了能被 tests/test_webui_js.py 直接断言（前端没有构建，测的就是这几个纯函数）。
+export function stripRolePrefixes(rawName) {
   let s = String(rawName || "").trim();
-  if (kind === "agent") s = s.replace(/^agent\s*[:/：]\s*/i, "");
-  else s = s.replace(/^(?:人|human)\s*[:/：]\s*/i, "");
-  return s.trim();
+  // 反复剥：单个「agent:」只是最常见的形态，叠成「人:agent:x」也得剥干净。
+  for (let i = 0; i < 8; i++) {
+    const next = s.replace(ROLE_PREFIX_RE, "").trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s;
 }
 
-function parseLegacyActor(raw) {
+export function cleanActorName(rawName) {
+  return stripRolePrefixes(rawName);
+}
+
+// 旧版只存了一整串署名（bookflow.actor）。迁移时**前缀就是全部证据**：
+//   「人:」/「human:」→ 人工；其余（含 claude / webui / cli 这类裸名）→ AI 助手。
+// 裸名不能当人：后端的默认 actor 正是 cli / webui，`_is_agent_actor` 把它们判成
+// agent；这里判成人的话，升级后一批原本按 agent 处理的署名会集体升格，方向反了。
+export function parseLegacyActor(raw) {
   const s = String(raw || "").trim();
   if (!s) return Object.assign({}, DEFAULT_ACTOR_PROFILE);
-  if (/^agent\s*[:/：]/i.test(s)) {
-    return { id: "default-agent", name: cleanActorName(s, "agent") || "AI助手", kind: "agent" };
+  if (/^(?:人|human)\s*[:/：]/i.test(s)) {
+    return { id: "legacy-human", name: cleanActorName(s) || "校对", kind: "human" };
   }
-  return { id: "default-human", name: cleanActorName(s, "human") || "校对", kind: "human" };
+  return { id: "legacy-agent", name: cleanActorName(s) || "AI助手", kind: "agent" };
 }
 
-function actorStringOf(profile) {
+export function actorStringOf(profile) {
   const p = profile || DEFAULT_ACTOR_PROFILE;
   const kind = normalizeActorKind(p.kind);
-  const name = cleanActorName(p.name, kind) || (kind === "agent" ? "AI助手" : "校对");
+  const name = cleanActorName(p.name) || (kind === "agent" ? "AI助手" : "校对");
   return (kind === "agent" ? "agent:" : "人:") + name;
 }
 
@@ -75,7 +97,7 @@ function normalizeActorStore(raw) {
   rawItems.forEach((it, idx) => {
     if (!it || typeof it !== "object") return;
     const kind = normalizeActorKind(it.kind);
-    const name = cleanActorName(it.name, kind);
+    const name = cleanActorName(it.name);
     if (!name) return;
     let id = String(it.id || "").trim() || ("p-" + idx);
     while (seenIds.has(id)) id += "_" + idx;
@@ -997,11 +1019,17 @@ export function mount(ctx) {
 
         const saveForm = () => {
           const kind = normalizeActorKind(kindSel.value);
-          const name = cleanActorName(nameInp.value, kind);
+          const raw = String(nameInp.value || "").trim();
+          const name = cleanActorName(raw);
           if (!name) {
-            toast("请输入校对者姓名", "warn");
+            toast(String(raw) ? "姓名不能只有「人:」/「agent:」这类前缀" : "请输入校对者姓名", "warn");
             nameInp.focus();
             return;
+          }
+          // 剥掉了前缀就说一声：不提示的话，人以为自己叫「agent:claude」，
+          // 顶栏却显示「claude」，会当成没保存成功。
+          if (name !== raw) {
+            toast("姓名里的身份前缀已去掉，改由下方的「人工 / AI 助手」决定", "warn", 6000);
           }
           const dup = actorStore.items.some((p) =>
             p.id !== editingId && p.kind === kind && p.name === name
