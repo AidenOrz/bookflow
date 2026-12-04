@@ -691,5 +691,83 @@ class TestCollabAndRuleApi(ServerCase):
         self.assertEqual(st, 409, conf)
 
 
+class TestKeepAliveBodyConsumed(ServerCase):
+    """任何方法都必须先读完请求体，否则长连接上的**下一条请求**被串包。
+
+    实测复现（修之前的形态）：`server._dispatch` 只对 POST/PUT/PATCH/DELETE 调 `_body()`，
+    于是「带 body 的 GET」之后那条正常 GET 会读到上一个请求的 JSON 开头，BaseHTTPRequestHandler
+    把它当成请求行 → `501 Unsupported method ('{"token":"x"}GET')`。真机上是这样冒出来的：
+    校对页先 `DELETE` 释放租约、再 `GET` 拉清单，浏览器复用同一条 keep-alive 连接，
+    GET 收到 501，界面弹「操作失败：<h1>Error response</h1>…」。
+
+    这里直接用**裸 socket** 连发两条请求：`http.client` 每条都要新建连接，复现不出来。
+    """
+
+    def _raw(self, reqs):
+        """一条连接上把 reqs 全部发出去，读回能读到的全部字节。
+
+        读取用一个**很短的 socket 超时**收尾：服务端在 keep-alive 上不会再主动关连接，
+        等 recv 返回空会一直挂到超时；正常情况下两条响应都读完只需要几毫秒。
+        """
+        import socket
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        s.settimeout(1.5)
+        buf = b""
+        try:
+            s.sendall(reqs.encode("utf-8"))
+            while True:
+                try:
+                    chunk = s.recv(65536)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                if b"Unsupported method" in buf or b"Bad request syntax" in buf:
+                    break
+                # 两条状态行都到齐就不用再等了
+                if len([ln for ln in buf.split(b"\r\n") if ln.startswith(b"HTTP/")]) >= 2:
+                    break
+        finally:
+            s.close()
+        return buf.decode("utf-8", "replace")
+
+    def _two(self, first_method, with_body):
+        """同一连接上：第一条（可选带 body）+ 第二条普通 GET。返回完整响应文本。"""
+        body = json.dumps({"token": ""})
+        first = first_method + " /api/runs/run-a/decisions HTTP/1.1\r\nHost: h\r\n"
+        if with_body:
+            first += ("Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+                      % (len(body.encode()), body))
+        else:
+            first += "Content-Length: 0\r\n\r\n"
+        second = ("GET /api/runs/run-a/decisions HTTP/1.1\r\nHost: h\r\n"
+                  "Content-Length: 0\r\n\r\n")
+        return self._raw(first + second)
+
+    def test_get_with_body_does_not_poison_next_request(self):
+        _mk_run(self.tmp, "run-a", lines=1)
+        out = self._two("GET", with_body=True)
+        self.assertNotIn("Unsupported method", out,
+                         "带 body 的 GET 把请求体留在了连接里，下一条请求被串包：\n%s" % out[:600])
+        self.assertNotIn("Bad request syntax", out, out[:600])
+        self.assertEqual(out.count("HTTP/1.1 200"), 2,
+                         "两条请求都该正常拿到 200：\n%s" % out[:600])
+
+    def test_delete_with_body_does_not_poison_next_request(self):
+        """校对页真实的调用顺序：DELETE 释放租约，紧接着 GET 拉清单。"""
+        _mk_run(self.tmp, "run-a", lines=1)
+        out = self._two("DELETE", with_body=True)
+        self.assertNotIn("Unsupported method", out, out[:600])
+        self.assertNotIn("Bad request syntax", out, out[:600])
+
+    def test_head_with_body_does_not_poison_next_request(self):
+        """HEAD 更险：它的响应没有 body，前端只能看到一个空响应，连报错都看不见。"""
+        _mk_run(self.tmp, "run-a", lines=1)
+        out = self._two("HEAD", with_body=True)
+        self.assertNotIn("Unsupported method", out, out[:600])
+        self.assertNotIn("Bad request syntax", out, out[:600])
+
+
 if __name__ == "__main__":
     unittest.main()

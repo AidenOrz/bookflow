@@ -1202,10 +1202,15 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(u.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-        # DELETE 也要先消费：租约的 DELETE 带 {token} 请求体，长连接下不读完会把
-        # 剩下的字节当成下一个请求的开头（与 POST 同一条纪律）。
-        if method in ("POST", "PUT", "PATCH", "DELETE"):
-            self._body()                 # 先消费完请求体，见 _body 的注释
+        # **任何方法**都先把请求体读完。
+        #
+        # 原来只对 POST/PUT/PATCH/DELETE 消费，理由是「GET 不会有 body」。HTTP 允许
+        # 任何方法带 body，而一旦没读完，剩下的字节会被当成下一个请求的开头——
+        # 长连接上紧接着的那条 GET 会收到 `501 Unsupported method ('...GET')`，
+        # 报错内容里还带着上一个请求的 JSON。实测：一条带 body 的 GET 后面跟一条正常
+        # GET，第二条就 501；HEAD 带 body 同理（那条更险，HEAD 的响应没有 body，
+        # 前端只能看到一个空响应）。
+        self._body()                     # 先消费完请求体，见 _body 的注释
         try:
             if path.startswith("/api/"):
                 return self._api(method, path, q)
