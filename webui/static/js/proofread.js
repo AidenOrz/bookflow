@@ -39,6 +39,21 @@ function actorStringOf(profile) {
   return (kind === "agent" ? "agent:" : "人:") + name;
 }
 
+// 这把锁「是不是我上的」——**只看 token，不看署名**。
+//
+// 署名的意思是「谁在写这条判定」（写进 by 字段），token 的意思是「这批活是我领的」。
+// 拿署名当锁的身份，持锁期间只要改一次名（或新建一位校对者顶替自己）就判成
+// 「被别人锁住」，而其实 token 就在自己手里——实测表现为：锁着的时候改名，
+// 顶栏立刻从「解除锁定」变成「接管编辑」，只能靠 force 抢回自己的锁，
+// 于是 lease.took_over_from 里留下一条自己抢自己的记录。
+export function holdsLease(lease, token, actor) {
+  const ls = lease || {};
+  if (!ls.active || !token) return false;
+  // 老数据可能没有 token 字段（或后端没回），那时按署名兜底，别把人锁在外面。
+  if (!ls.token) return !!(ls.owner && ls.owner === actor);
+  return token === ls.token;
+}
+
 function actorKindLabel(kind) {
   return kind === "agent" ? "AI 助手" : "人工";
 }
@@ -402,12 +417,18 @@ export function mount(ctx) {
     });
   }
 
+  // 锁归属判定的纯函数在模块级（holdsLease），这里只补上「当前页面」的上下文。
+  function iHoldLease() {
+    return holdsLease((data && data.lease) || {}, leaseToken, actor);
+  }
+
   function isLockedByOther() {
     const ls = (data && data.lease) || {};
     if (!ls.active) return false;
+    // 没有 token 的页面（换浏览器、清了 sessionStorage）一律算「别人在锁」：
+    // 它确实改不了，硬说能提交只会在提交时吃一次 409。
     if (!leaseToken) return true;
-    if (ls.owner && ls.owner !== actor) return true;
-    return false;
+    return !iHoldLease();
   }
 
   // ---- 顶栏进度 ----
@@ -440,7 +461,7 @@ export function mount(ctx) {
     submitBtn.disabled = n === 0 || lockedOther;
     submitBtn.title = lockedOther ? "校对清单当前正由他人或 AI 锁定，请等待对方结束或点击「接管编辑」" : "";
     const ls = (data && data.lease) || {};
-    if (ls.active && leaseToken && !lockedOther) {
+    if (ls.active && iHoldLease()) {
       leaseBtn.textContent = "解除锁定";
       leaseBtn.className = "btn btn-sm btn-warn";
     } else if (ls.active) {
@@ -1102,7 +1123,8 @@ export function mount(ctx) {
 
   function toggleLease(forceTakeover) {
     const ls = (data && data.lease) || {};
-    if (ls.active && leaseToken && !isLockedByOther() && !forceTakeover) {
+    // 释放只在「这条锁确实是我上的」时走：判据是 token，不是署名（见 holdsLease）。
+    if (ls.active && iHoldLease() && !forceTakeover) {
       releaseLease(taskId, leaseToken).then(() => {
         leaseToken = "";
         saveLeaseToken(taskId, "");
@@ -1437,9 +1459,13 @@ export function mount(ctx) {
       } else {
         const relBtn = el("button", { class: "btn btn-sm", type: "button",
           onclick: () => toggleLease(false) }, "解除锁定");
+        // 持锁期间改过名时要说清楚：后端写 by 时优先用**领锁那个署名**（API.md §4），
+        // 所以现在这批活还是记在旧名下。不说的话，改完名提交会发现归属没变。
+        const renamed = ls.owner && ls.owner !== actor;
         rows.push(el("div", { class: "pr-banner-row pr-banner-info" },
           el("span", { text: "🔓" }),
-          el("span", null, "你已锁定编辑权（" + (ls.owner || actor) + "），有效期至 " + expStr + "。"),
+          el("span", null, "你已锁定编辑权（" + (ls.owner || actor) + "），有效期至 " + expStr + "。"
+            + (renamed ? "锁登记在旧署名下，提交会记到它名下；要改归属请先解除锁定再重新锁定。" : "")),
           relBtn
         ));
       }
