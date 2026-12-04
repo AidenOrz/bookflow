@@ -22,7 +22,7 @@ function keyCapButton(action, onChanged) {
 
   function capture() {
     btn.classList.add("is-capturing");
-    btn.textContent = "按键…";
+    btn.textContent = "请按键…";
     let done = false;
 
     function finish() {
@@ -65,11 +65,11 @@ function buildBody(onChanged) {
   const wrap = el("div", { class: "keys-panel" });
 
   wrap.appendChild(el("p", { class: "modal-text" },
-    "校对页的键盘绑定。点键帽后直接按你想用的那个键，改完立即生效，存在本机浏览器里。"));
+    "校对页快捷键设置。点击右侧键帽后直接按下目标按键，修改会立即生效并保存在当前浏览器中。"));
 
   const table = el("div", { class: "keys-table" });
   const head = el("div", { class: "keys-row keys-head" },
-    el("span", { text: "动作" }),
+    el("span", { text: "操作" }),
     el("span", { text: "按键" })
   );
   table.appendChild(head);
@@ -83,9 +83,9 @@ function buildBody(onChanged) {
   wrap.appendChild(table);
 
   wrap.appendChild(el("div", { class: "keys-note" },
-    el("div", null, "Esc 用于关闭弹窗、Tab 用于切换焦点、Enter 会误触当前按钮，这三颗键不开放绑定。"),
-    el("div", null, "带 Ctrl / Alt / Cmd 的组合键一律不匹配，它们留给浏览器和系统。"),
-    el("div", null, "同一颗键不能同时给两个动作：要换用请先把原动作改掉。")
+    el("div", null, "Esc（关闭弹窗）、Tab（切换焦点）、Enter（确认当前按钮）为系统保留键，不支持绑定。"),
+    el("div", null, "包含 Ctrl / Alt / Cmd 的组合键保留给浏览器和系统，不参与快捷键触发。"),
+    el("div", null, "一个按键只能绑定一个操作；如需更换，请先调整原来的按键绑定。")
   ));
 
   return wrap;

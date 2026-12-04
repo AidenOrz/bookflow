@@ -10,9 +10,9 @@ function taskHref(runId, suffix) {
 }
 
 function layoutLabel(layout) {
-  if (layout === "tiered") return "三层布局";
-  if (layout === "flat") return "单层布局";
-  return layout ? String(layout) : "布局未知";
+  if (layout === "tiered") return "新版目录";
+  if (layout === "flat") return "旧版目录";
+  return layout ? String(layout) : "结构未知";
 }
 
 function failedStages(run) {
@@ -43,7 +43,7 @@ function pendingBadge(run) {
   if (pending > 0) {
     return el("span", {
       class: "badge badge-warn",
-      title: "校对清单里还没判定的条数（pending_decisions）"
+      title: "校对清单中尚未确认的条目数"
     }, "待校对 " + fmt.num(pending) + " 条");
   }
   return el("span", { class: "badge badge-neutral", title: "没有待校对的条目" }, "无待校对");
@@ -73,7 +73,7 @@ function taskCard(run, navigate) {
       el("span", { text: pages }),
       el("span", { class: "dot-sep", text: "·" }),
       el("span", { text: layoutLabel(run.layout) }),
-      el("span", { class: "tk-rid mono", text: run.id || "-", title: "任务标识" })
+      el("span", { class: "tk-rid mono", text: run.id || "-", title: "任务编号" })
     ),
     el("div", { class: "tk-stages" },
       stageStrip(run),
@@ -144,8 +144,8 @@ export function mount(ctx) {
   const search = el("input", {
     class: "input input-sm tk-search",
     type: "search",
-    placeholder: "按书名 / id 搜索…",
-    "aria-label": "按书名或 id 搜索任务",
+    placeholder: "按书名或编号搜索…",
+    "aria-label": "按书名或编号搜索任务",
     oninput: (ev) => filter(ev.target.value)
   });
 
@@ -174,7 +174,7 @@ export function mount(ctx) {
   const noResult = el("div", { class: "card tk-noresult", hidden: true },
     emptyState(
       "没有匹配的任务",
-      "当前搜索词找不到任何书名或 id。换个关键词，或者清空搜索框看全部。",
+      "没有找到匹配该书名或编号的任务。请换个关键词，或清空搜索框查看全部。",
       el("button", {
         class: "btn", type: "button",
         onclick: () => { search.value = ""; filter(""); search.focus(); }

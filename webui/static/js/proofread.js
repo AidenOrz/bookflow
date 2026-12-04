@@ -129,15 +129,15 @@ export function mount(ctx) {
   );
   const pendingBadge = el("span", { class: "badge badge-neutral", text: "0 条待提交" });
   const actorBtn = el("button", {
-    class: "btn btn-sm", type: "button", title: "设置提交归属名（写入 by 字段）",
+    class: "btn btn-sm", type: "button", title: "设置当前校对人署名",
     onclick: () => promptActor()
-  }, "身份: " + actor);
+  }, "校对人：" + actor);
   const leaseBtn = el("button", {
     class: "btn btn-sm", type: "button", onclick: () => toggleLease()
-  }, "领独占锁");
+  }, "锁定编辑");
   const ruleBtn = el("button", {
     class: "btn btn-sm", type: "button", onclick: () => openRuleModal()
-  }, "L2 规则");
+  }, "批量规则");
   const submitBtn = el("button", {
     class: "btn btn-primary", type: "button", onclick: () => doSubmit()
   }, "提交校对");
@@ -302,7 +302,7 @@ export function mount(ctx) {
       }).length,
       l3: allFlat.filter((x) => x.level === "L3" || !!x.conflict_locked).length,
     };
-    [["all", "全部"], ["pending", "未判"], ["agent", "AI待检"], ["l3", "人工L3"]].forEach(([v, lbl]) => {
+    [["all", "全部"], ["pending", "待定"], ["agent", "AI 已核"], ["l3", "需人工复核"]].forEach(([v, lbl]) => {
       stagePills.appendChild(el("button", {
         type: "button",
         class: "pr-pill" + (viewFilter === v ? " active" : ""),
@@ -354,16 +354,16 @@ export function mount(ctx) {
     pendingBadge.className = "badge " + (n > 0 ? "badge-warn" : "badge-neutral");
     const lockedOther = isLockedByOther();
     submitBtn.disabled = n === 0 || lockedOther;
-    submitBtn.title = lockedOther ? "当前裁决表被他人/Agent 锁定，请先等待释放或强制接管" : "";
+    submitBtn.title = lockedOther ? "校对清单当前正由他人或 AI 锁定，请等待对方结束或点击「接管编辑」" : "";
     const ls = (data && data.lease) || {};
     if (ls.active && leaseToken && !lockedOther) {
-      leaseBtn.textContent = "释放锁";
+      leaseBtn.textContent = "解除锁定";
       leaseBtn.className = "btn btn-sm btn-warn";
     } else if (ls.active) {
-      leaseBtn.textContent = "强制接管";
+      leaseBtn.textContent = "接管编辑";
       leaseBtn.className = "btn btn-sm";
     } else {
-      leaseBtn.textContent = "领独占锁";
+      leaseBtn.textContent = "锁定编辑";
       leaseBtn.className = "btn btn-sm";
     }
     // 0 / 0 不能说「全书已校对完」：那是「还没有清单」，两件事不能混。
@@ -521,8 +521,8 @@ export function mount(ctx) {
     const engines = engineCaption();
     wrap.appendChild(el("div", { class: "pr-shot-hint" },
       el("span", { text: mode === "crop"
-        ? "原页图 · 单行切片（上下各留 8px）· 判断只看这里"
-        : "原页图 · 整页（可拖动）· 判断只看这里" }),
+        ? "原页局部截图 · 请以原图字形为准"
+        : "原页整页（可拖动查看）· 请以原图字形为准" }),
       engines ? el("span", { class: "faint", text: " ｜ " + engines }) : null
     ));
     stage.appendChild(wrap);
@@ -559,7 +559,7 @@ export function mount(ctx) {
       ));
       decideHost.appendChild(el("div", { class: "pr-unloc-note" },
         el("span", { text: "⚠" }),
-        el("span", { text: "这一条没有行坐标 y0，回填会被跳过。要采纳它，必须在校对清单里补上真实 y0，本页面不能直接判定。" })
+        el("span", { text: "这一条缺少行位置坐标，写回文本时会被跳过。如需修改，请先在校对清单中补齐位置坐标后再处理。" })
       ));
       decideHost.appendChild(el("div", { class: "pr-foot" },
         el("span", { class: "spacer" }),
@@ -580,10 +580,10 @@ export function mount(ctx) {
             text: "本行第 " + (item.occ.ordinal || 1) + " 处 / 共 " + item.occ.total + " 处" })
         : null,
       item.level === "L3"
-        ? el("span", { class: "badge badge-warn", text: "L3 人工" })
-        : (item.level === "L2" ? el("span", { class: "badge badge-accent", text: "L2 规则" }) : null),
+        ? el("span", { class: "badge badge-warn", text: "人工复核" })
+        : (item.level === "L2" ? el("span", { class: "badge badge-accent", text: "规则批改" }) : null),
       item.conflict_locked
-        ? el("span", { class: "badge badge-err", text: "多次改判锁定" })
+        ? el("span", { class: "badge badge-err", text: "多次改动已锁定" })
         : null,
       el("span", { class: "spacer" }),
       v ? el("span", { class: "badge badge-ok", text: VERDICT_LABEL[v] || v }) : null
@@ -592,21 +592,21 @@ export function mount(ctx) {
     if (item.by || item.at || (Array.isArray(item.history) && item.history.length)) {
       const meta = el("div", { class: "pr-meta-row" });
       if (item.by) {
-        meta.appendChild(el("span", { class: "badge badge-neutral", text: "归属: " + item.by }));
+        meta.appendChild(el("span", { class: "badge badge-neutral", text: "处理人：" + item.by }));
       }
       if (item.at) {
         meta.appendChild(el("span", { class: "faint", text: String(item.at).replace("T", " ") }));
       }
       if (Array.isArray(item.history) && item.history.length) {
         meta.appendChild(el("span", { class: "badge badge-warn",
-          text: "改判历史 " + item.history.length + " 次" }));
+          text: "修改记录 " + item.history.length + " 次" }));
       }
       decideHost.appendChild(meta);
     }
 
     if (Array.isArray(item.history) && item.history.length) {
       const histBox = el("div", { class: "pr-history" },
-        el("div", { class: "faint", text: "历史记录：" })
+        el("div", { class: "faint", text: "历史修改记录：" })
       );
       item.history.forEach((h, hi) => {
         const who = h.by ? (" · " + h.by) : "";
@@ -788,7 +788,7 @@ export function mount(ctx) {
     // 未定位条目没有 y0，后端 decisions.submit 会整份拒绝（不是跳过这一条），
     // 所以键盘也不能判它 —— 否则一次按键就能让整次提交失败。
     if (item.unlocated) {
-      toast("这一条未定位（缺行坐标 y0），不能直接判定；请先在校对清单里补 y0", "warn", 6000);
+      toast("这一条缺少行位置坐标，不能在这里直接确认，请先在清单中补齐位置", "warn", 6000);
       return;
     }
     const prev = local.get(item.key);
@@ -843,13 +843,13 @@ export function mount(ctx) {
 
   function promptActor() {
     const inp = el("input", { class: "input", type: "text", value: actor,
-      placeholder: "如 人:小王" });
+      placeholder: "例如：人:小王" });
     openModal({
-      title: "设置当前校对者身份",
+      title: "设置当前校对人署名",
       width: 420,
       body: [
         el("p", { class: "modal-text",
-          text: "提交判定和领锁时会写入裁决表的 by 字段（如 人:小王），用于审计人机协同和多次改判升级。" }),
+          text: "填写你的名字（例如「人:小王」），提交校对和锁定编辑权时会自动记录在清单中，方便区分人工与 AI 处理结果。" }),
         inp,
       ],
       actions: [
@@ -858,8 +858,8 @@ export function mount(ctx) {
             const v = (inp.value || "").trim() || "人:校对";
             actor = v;
             saveActor(v);
-            actorBtn.textContent = "身份: " + actor;
-            toast("已切换身份为 " + actor, "success");
+            actorBtn.textContent = "校对人：" + actor;
+            toast("已切换校对人为 " + actor, "success");
           } }
       ]
     });
@@ -871,7 +871,7 @@ export function mount(ctx) {
       releaseLease(taskId, leaseToken).then(() => {
         leaseToken = "";
         saveLeaseToken(taskId, "");
-        toast("已释放独占锁", "success");
+        toast("已解除编辑锁定", "success");
         return loadDecisions();
       }).catch((err) => {
         leaseToken = "";
@@ -890,7 +890,7 @@ export function mount(ctx) {
           leaseToken = res.token;
           saveLeaseToken(taskId, leaseToken);
         }
-        toast(force ? "已强制接管独占锁" : "已领取独占锁（60 分钟）", "success");
+        toast(force ? "已接管编辑权" : "已锁定编辑权（有效期 60 分钟）", "success");
         return loadDecisions();
       }).catch((err) => {
         toast(describeError(err), "error", 9000);
@@ -898,11 +898,12 @@ export function mount(ctx) {
       });
     };
     if (ls.active && !forceTakeover) {
+      const expStr = ls.expires ? String(ls.expires).replace("T", " ").slice(0, 16) : "—";
       confirmDialog({
-        title: "接管独占锁",
-        message: "当前锁被「" + (ls.owner || "?") + "」持有到 " + (ls.expires || "?")
-          + "。强制接管会让原持有者下次提交被拒（409）。",
-        confirmText: "强制接管"
+        title: "接管编辑权",
+        message: "当前编辑权由「" + (ls.owner || "—") + "」锁定至 " + expStr
+          + "。接管后，对方未提交的修改将被拦截，无法覆盖你的进度。",
+        confirmText: "接管编辑"
       }).then((ok) => { if (ok && alive()) doAcquire(true); });
       return;
     }
@@ -911,12 +912,12 @@ export function mount(ctx) {
 
   function openRuleModal() {
     const hfg = ((data && data.collab) || {}).high_freq_groups || [];
-    const patInp = el("input", { class: "input", type: "text", placeholder: "正则查找（作用于 A 侧原文），如 已经" });
-    const repInp = el("input", { class: "input", type: "text", placeholder: "替换为，如 己经" });
-    const excInp = el("input", { class: "input", type: "text", placeholder: "排除正则（可选，重要！如 自己）" });
-    const grpInp = el("input", { class: "input", type: "text", placeholder: "限定分组（可选，如 已→己）" });
+    const patInp = el("input", { class: "input", type: "text", placeholder: "查找内容（支持正则，匹配 A 侧原文），例如：已经" });
+    const repInp = el("input", { class: "input", type: "text", placeholder: "替换为，例如：己经" });
+    const excInp = el("input", { class: "input", type: "text", placeholder: "排除情形（遇到时不改，建议填写），例如：自己" });
+    const grpInp = el("input", { class: "input", type: "text", placeholder: "限定分组（可选），例如：已→己" });
     const previewBox = el("div", { class: "pr-preview-table", hidden: true });
-    const summaryEl = el("div", { class: "field-hint", text: "提示：L2 规则默认跳过 need_line_confirm、conflict_locked 和已裁决条目；必须先预览再写入。" });
+    const summaryEl = el("div", { class: "field-hint", text: "说明：批量规则会自动跳过「需整行核对」「已锁定人工复核」和已确认的条目；请先预览结果再写入。" });
     let lastPreview = null;
 
     const chips = el("div", { class: "pr-rule-chips" });
@@ -932,12 +933,12 @@ export function mount(ctx) {
           }
           lastPreview = null;
         }
-      }, g.group + " (" + fmt.num(g.pending) + "待/" + fmt.num(g.total) + ")"));
+      }, g.group + "（待处理 " + fmt.num(g.pending) + " / 共 " + fmt.num(g.total) + "）"));
     });
 
     const body = [];
     if (hfg.length) {
-      body.push(el("div", { class: "field-hint", text: "高频错字对（≥5次，点击填入）：" }));
+      body.push(el("div", { class: "field-hint", text: "高频错字对（出现 5 次及以上，点击自动填入）：" }));
       body.push(chips);
     }
     body.push(el("div", { class: "pr-rule-form" },
@@ -948,7 +949,7 @@ export function mount(ctx) {
     body.push(previewBox);
 
     function runPreview() {
-      if (!patInp.value.trim()) { toast("请填写正则查找 pattern", "warn"); return; }
+      if (!patInp.value.trim()) { toast("请填写要查找的文字或表达式", "warn"); return; }
       previewRule(taskId, {
         pattern: patInp.value, replacement: repInp.value,
         exclude: excInp.value, group: grpInp.value, only: only
@@ -958,9 +959,9 @@ export function mount(ctx) {
         // matched = **真正会写入**的条数；表格只展示前 20 行。两者不一致时必须说出来，
         // 否则"表里只有 20 行"会被当成"这次只改 20 条"，而实际可能写进去一百多条。
         const shown = Math.min((res.items || []).length, 20);
-        summaryEl.textContent = "预览命中 " + fmt.num(res.matched || 0) + " 条，排除 "
-          + fmt.num(res.excluded || 0) + " 条（revision=" + (res.revision ?? baseRevision) + "）"
-          + (res.matched > shown ? "；下表只列前 " + shown + " 条，写入的是全部 " + fmt.num(res.matched) + " 条。" : "。");
+        summaryEl.textContent = "预览命中 " + fmt.num(res.matched || 0) + " 条，已排除 "
+          + fmt.num(res.excluded || 0) + " 条（清单版本 " + (res.revision ?? baseRevision) + "）"
+          + (res.matched > shown ? "；下表只预览前 " + shown + " 条，确认后将写入全部 " + fmt.num(res.matched) + " 条。" : "。");
         clear(previewBox);
         const items = res.items || [];
         if (!items.length) {
@@ -970,8 +971,8 @@ export function mount(ctx) {
         previewBox.hidden = false;
         previewBox.appendChild(el("table", { class: "table" },
           el("thead", null, el("tr", null,
-            el("th", { text: "键" }), el("th", { text: "判定" }),
-            el("th", { text: "原 A" }), el("th", { text: "规则改后" }))),
+            el("th", { text: "位置" }), el("th", { text: "结果" }),
+            el("th", { text: "原 A" }), el("th", { text: "修改后" }))),
           el("tbody", null, items.slice(0, 20).map((it) => el("tr", null,
             el("td", { class: "mono", text: it.key || "" }),
             el("td", null, it.verdict || ""),
@@ -985,14 +986,14 @@ export function mount(ctx) {
     }
 
     openModal({
-      title: "L2 批量归纳规则（仅写入裁决表，不直接改正文）",
+      title: "批量按规则校对（只写入校对清单，不直接改原书）",
       width: 780,
       body: body,
       actions: [
         { label: "取消", kind: "ghost" },
-        { label: "干跑预览", kind: "secondary", onClick: () => { runPreview(); return false; } },
-        { label: "确认批量写入", kind: "primary", onClick: () => {
-            if (!lastPreview) { toast("请先点「干跑预览」确认命中与排除条目", "warn"); return false; }
+        { label: "预览匹配结果", kind: "secondary", onClick: () => { runPreview(); return false; } },
+        { label: "确认写入清单", kind: "primary", onClick: () => {
+            if (!lastPreview) { toast("请先点击「预览匹配结果」确认命中与排除条目", "warn"); return false; }
             if (!lastPreview.matched) { toast("没有可写入的命中条目", "warn"); return false; }
             applyRule(taskId, {
               pattern: patInp.value, replacement: repInp.value,
@@ -1002,7 +1003,7 @@ export function mount(ctx) {
               actor: "rule:l2:" + actor,
             }).then((res) => {
               if (res && res.revision !== undefined) baseRevision = Number(res.revision) || baseRevision;
-              toast("规则已写入 " + fmt.num(res.changed || 0) + " 条裁决", "success");
+              toast("已按规则写入 " + fmt.num(res.changed || 0) + " 条到校对清单", "success");
               return loadDecisions();
             }).catch((err) => {
               toast(describeError(err), "error", 9000);
@@ -1015,7 +1016,7 @@ export function mount(ctx) {
 
   function doSubmit() {
     if (isLockedByOther()) {
-      toast("当前裁决表正被他人或 Agent 锁定，请先等待释放或点「强制接管」", "warn", 7000);
+      toast("校对清单当前正由他人或 AI 锁定，请等待对方结束或点击「接管编辑」", "warn", 7000);
       return;
     }
     const updates = [];
@@ -1026,7 +1027,7 @@ export function mount(ctx) {
         updates.push(u);
       }
     });
-    if (!updates.length) { toast("还没有任何校对结果可以提交", "warn"); return; }
+    if (!updates.length) { toast("还没有可提交的校对内容", "warn"); return; }
 
     // 先把本地校对结果写进 decisions.json，再干跑预览——
     // 顺序不能反：预览读的是盘上的校对清单，先预览只会看到旧状态。
@@ -1038,12 +1039,12 @@ export function mount(ctx) {
       const skipped = (res && res.skipped) || 0;
       const errs = (res && res.errors) || [];
       if (errs.length) {
-        toast("有 " + errs.length + " 条没能写入：" + String(errs[0]), "error", 9000);
+        toast("有 " + errs.length + " 条未能保存：" + String(errs[0]), "error", 9000);
       }
       if (res && res.revision !== undefined) baseRevision = Number(res.revision) || 0;
-      let msg = "已写入 " + changed + " 条（跳过 " + skipped + " 条）";
+      let msg = "已提交 " + changed + " 条（跳过 " + skipped + " 条）";
       if (res && Array.isArray(res.escalated_l3) && res.escalated_l3.length) {
-        msg += " · " + res.escalated_l3.length + " 条多次改判已升 L3 锁定";
+        msg += " · " + res.escalated_l3.length + " 条因多次修改已转交人工复核";
       }
       toast(msg, "success");
       if (res && Array.isArray(res.stop_hints) && res.stop_hints.length) {
@@ -1061,10 +1062,10 @@ export function mount(ctx) {
         if (isLease) {
           leaseToken = "";
           saveLeaseToken(taskId, "");
-          toast("提交被租约拦截：" + msg + "（你的本地判定仍保留，可待释放或强制接管后重试）", "error", 14000);
+          toast("提交失败：" + msg + "（你刚才选好的内容还保留着，等对方释放或点击「接管编辑」后可重试）", "error", 14000);
         } else {
-          toast("裁决表已被别人改过（revision 冲突），这一批没有写盘。你的判定还在页面里，"
-            + "已刷新最新列表基线。", "error", 14000);
+          toast("校对清单刚被其他人或 AI 更新过，这一批尚未提交。你刚才选好的内容还保留在页面上，"
+            + "已刷新为最新清单，核对后可重新提交。", "error", 14000);
         }
         return loadDecisions().then(() => { showBanner(); });
       }
@@ -1109,14 +1110,13 @@ export function mount(ctx) {
     ));
 
     body.push(el("p", { class: "modal-text",
-      text: "确认后会把这些改动回填到 OCR 文本，并重新跑版面、Markdown 与成品三个阶段。"
-          + "回填前会自动备份原文件到 work/.backup/。" }));
+      text: "确认后会将这些修改写回识别文本，并重新生成版面、Markdown 与 EPUB 成品。写入前会自动备份原文件。" }));
 
     if (items.length) {
       const shown = items.slice(0, 20);
       const tbl = el("table", { class: "table" },
         el("thead", null, el("tr", null,
-          el("th", { text: "键" }), el("th", { text: "原" }), el("th", { text: "新" }), el("th", { text: "说明" }))),
+          el("th", { text: "位置" }), el("th", { text: "原内容" }), el("th", { text: "改后内容" }), el("th", { text: "说明" }))),
         el("tbody", null, shown.map((it) => el("tr", null,
           el("td", { class: "mono", text: it.key || "" }),
           el("td", { text: fmt.truncate(it.old || "", 34) }),
@@ -1127,17 +1127,17 @@ export function mount(ctx) {
       body.push(el("div", { class: "pr-preview-table" }, tbl));
       if (items.length > shown.length) {
         body.push(el("p", { class: "field-hint",
-          text: "只显示前 20 条，共 " + fmt.num(items.length) + " 条。" }));
+          text: "仅预览前 20 条，共 " + fmt.num(items.length) + " 条。" }));
       }
     }
 
     openModal({
-      title: "确认回填并重建成品",
+      title: "确认写回并重建成品",
       width: 780,
       body: body,
       actions: [
         { label: "取消", kind: "ghost" },
-        { label: "确认回填并重建成品", kind: "primary", onClick: () => {
+        { label: "确认写回并重建成品", kind: "primary", onClick: () => {
             doApply();
             return false;   // 保持弹窗，进度在页面顶部看
           } }
@@ -1148,7 +1148,7 @@ export function mount(ctx) {
   function doApply() {
     applyRun(taskId, undefined, { leaseToken: leaseToken }).then((res) => {
       const jobId = (res && res.job_id) || "";
-      toast("已开始回填，跳到处理进度看执行日志", "success");
+      toast("已开始写回并重建成品，正在跳转到处理进度查看日志", "success");
       ctx.navigate(taskHash(taskId) + (jobId ? "?job=" + encodeURIComponent(jobId) : ""));
     }).catch((err) => {
       toast(describeError(err), "error", 9000);
@@ -1188,28 +1188,31 @@ export function mount(ctx) {
     const rows = [];
     const ls = (data && data.lease) || {};
     if (ls.active) {
+      const expStr = ls.expires ? String(ls.expires).replace("T", " ").slice(0, 16) : "—";
+      const roleLabel = ls.role === "agent" ? "AI 助手" : (ls.role === "human" ? "人工" : (ls.role || "其他"));
       if (isLockedByOther()) {
         const takeBtn = el("button", { class: "btn btn-sm", type: "button",
-          onclick: () => toggleLease(false) }, "强制接管");
+          onclick: () => toggleLease(false) }, "接管编辑");
         rows.push(el("div", { class: "pr-banner-row pr-banner-warn" },
           el("span", { text: "🔒" }),
-          el("span", null, "当前由 ", el("b", { text: ls.owner || "?" }),
-            "（" + (ls.role || "?") + "）处理中至 " + (ls.expires || "?") + "，提交已暂时锁定。"),
+          el("span", null, "当前正由 ", el("b", { text: ls.owner || "—" }),
+            "（" + roleLabel + "）锁定处理（有效期至 " + expStr + "），暂不能提交。"),
           takeBtn
         ));
       } else {
         const relBtn = el("button", { class: "btn btn-sm", type: "button",
-          onclick: () => toggleLease(false) }, "释放锁");
+          onclick: () => toggleLease(false) }, "解除锁定");
         rows.push(el("div", { class: "pr-banner-row pr-banner-info" },
           el("span", { text: "🔓" }),
-          el("span", null, "你已持有独占锁（" + (ls.owner || actor) + "）至 " + (ls.expires || "?") + "。"),
+          el("span", null, "你已锁定编辑权（" + (ls.owner || actor) + "），有效期至 " + expStr + "。"),
           relBtn
         ));
       }
     } else if (ls.expired) {
+      const expStr = ls.expires ? String(ls.expires).replace("T", " ").slice(0, 16) : "—";
       rows.push(el("div", { class: "pr-banner-row pr-banner-info" },
         el("span", { text: "⏱" }),
-        el("span", null, "上一个持锁者 " + (ls.owner || "?") + " 的租约已于 " + (ls.expires || "?") + " 过期（当前可正常提交）。")
+        el("span", null, "上一位编辑者 " + (ls.owner || "—") + " 的锁定已于 " + expStr + " 过期，现在可以正常提交。")
       ));
     }
     const unloc = (data && data.unlocated) || [];

@@ -89,7 +89,7 @@ function renderHeader() {
   bar.appendChild(el("div", { class: "topbar-right" },
     st.cwd ? el("span", { class: "chip", title: "当前工作目录", text: st.cwd }) : null,
     el("button", {
-      class: "btn btn-ghost btn-sm", type: "button", title: "重新拉取 /api/state",
+      class: "btn btn-ghost btn-sm", type: "button", title: "刷新全部任务状态",
       onclick: () => {
         loadState(true).then(() => { navigate(location.hash, true); })
           .catch((e) => toast(describeError(e), "error"));
@@ -271,7 +271,7 @@ function route() {
     try {
       node = view.mod.mount(ctx);
     } catch (e) {
-      renderError("页面渲染失败：" + describeError(e), () => route());
+      renderError("页面加载失败：" + describeError(e), () => route());
       return;
     }
     if (typeof node === "function") {

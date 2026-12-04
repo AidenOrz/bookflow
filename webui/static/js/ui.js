@@ -300,13 +300,13 @@ export const STAGE_LABELS = {
 
 export const STAGE_HINTS = {
   render: "把 PDF 逐页渲染成图片，后续 OCR 都基于它",
-  textlayer: "抽取 PDF 自带文字层，用于与 OCR 结果对账",
-  ocr: "识别每页文字，产出候选",
-  repair: "按规则修正常见误识，产出修复稿",
+  textlayer: "抽取 PDF 自带文字层，用于与 OCR 结果核对",
+  ocr: "识别每页图像中的文字，生成文本初稿",
+  repair: "对识别较差或漏字的行逐行重新识别",
   layout: "还原标题、段落、插图与脚注的版面结构",
   md: "生成 Markdown 正文与目录",
-  verify: "与文字层逐行对账，列出分歧供人工校对",
-  audit: "生成人工审核清单与质检报告",
+  verify: "与 PDF 自带文字层逐行核对，列出差异供校对",
+  audit: "检查常见误识与排版异常，生成质检报告",
   epub: "打包成 EPUB 交付物"
 };
 

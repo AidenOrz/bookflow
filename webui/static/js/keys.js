@@ -108,13 +108,13 @@ export function resetKeys() {
 // conflict 是占用了这颗键的另一个动作（**不替换**它，让人自己先清空）
 export function setKey(actionId, key) {
   const k = normalizeKey(key);
-  if (!k) return { ok: false, conflict: null, reason: "没有识别到按键" };
-  if (RESERVED[k]) return { ok: false, conflict: null, reason: RESERVED[k] + "，换一颗键" };
+  if (!k) return { ok: false, conflict: null, reason: "未识别到有效按键" };
+  if (RESERVED[k]) return { ok: false, conflict: null, reason: RESERVED[k] + "，请换用其他按键" };
   const map = keys();
   for (let i = 0; i < ACTIONS.length; i++) {
     const a = ACTIONS[i];
     if (a.id !== actionId && map[a.id] === k) {
-      return { ok: false, conflict: a, reason: "这颗键已经给了「" + a.label + "」，先把它改掉" };
+      return { ok: false, conflict: a, reason: "该按键已绑定给「" + a.label + "」，请先修改原绑定" };
     }
   }
   map[actionId] = k;
