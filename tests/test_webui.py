@@ -768,6 +768,40 @@ class TestKeepAliveBodyConsumed(ServerCase):
         self.assertNotIn("Unsupported method", out, out[:600])
         self.assertNotIn("Bad request syntax", out, out[:600])
 
+    def test_body_cache_is_per_request_not_per_connection(self):
+        """两条**带 body** 的请求走同一条连接，第二条不许读到第一条的 body。
+
+        这是 _body() 那份 _cached_body 的作用域边界，真机上抓到过：
+        校对页 POST 领锁（body 带中文 owner）后紧接着 GET 拉清单，服务端把
+        「上一条的 body + 本条的请求行」当成一个新请求，回 400 Bad request syntax，
+        界面弹「操作失败：<h1>Error response</h1>…」。
+
+        两次都用 `GET /decisions`：这个接口没有副作用，读错了也只体现在响应上，
+        不会留下半张裁决表。请求体带中文，顺带覆盖「字节数 ≠ 字符数」那条。
+        """
+        _mk_run(self.tmp, "run-a", lines=2)
+        b1 = json.dumps({"x": "中文注释"}, ensure_ascii=False)
+        b2 = json.dumps({"y": "另一批中文"}, ensure_ascii=False)
+        req = (
+            "GET /api/runs/run-a/decisions HTTP/1.1\r\nHost: h\r\n"
+            "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+            % (len(b1.encode("utf-8")), b1)
+        ) + (
+            "GET /api/runs/run-a/decisions HTTP/1.1\r\nHost: h\r\n"
+            "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+            % (len(b2.encode("utf-8")), b2)
+        )
+        # **第三条不能省**：带旧缓存的第二条不会去读自己那份 body，
+        # 于是 b2 留在连接里，要被下一条请求踩到才暴露。只发两条是测不出来的
+        # （第二条照样回 200，因为它根本不看 body）。
+        third = "GET /api/runs/run-a/decisions HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n"
+        out = self._raw(req + third)
+        self.assertNotIn("Bad request syntax", out,
+                         "后一条请求读到了前一条的 body 缓存：\n%s" % out[:800])
+        self.assertNotIn("Unsupported method", out, out[:800])
+        self.assertEqual(out.count("HTTP/1.1 200"), 3,
+                         "三条都该 200：\n%s" % out[:800])
+
 
 if __name__ == "__main__":
     unittest.main()
