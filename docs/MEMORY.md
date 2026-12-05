@@ -545,3 +545,9 @@ WebUI 校对页原来用 `lease.owner !== actor` 判「锁是不是别人的（`
   `disagree`（双引擎互证，lacan 的 1515 条就是它产的）与 `audit`（形近字，四本都有产物）。
   状态命令现在会在 `usable=false` 时报 `kind=verify_not_applicable`，明说「不是故障」并指出这两条路——
   只说「先跑文字层」会让人反复重跑一个永远跑不出东西的阶段。
+
+## 2026-12-05 补充：测试分级与统一输出约定
+
+- **测试默认归 `fast`，仅外部边界重型类标 `@slow`**：不要反过来要求每个快测试手动加 `@fast`——漏标会导致新单测进不了日常快测。`@slow` 只挂在真实起 `ThreadingHTTPServer`、拉 `subprocess` CLI 或重型 PIL 裁图的类上。
+- **`tests/__init__.py` 不能删**：`tests/run.py` 用 `loader.discover(start_dir=tests, top_level_dir=ROOT)` 统一按 `tests.test_*` 模块名加载，没有 `__init__.py` 会直接抛 `ImportError: Start directory is not importable`。
+- **跑全量默认加缓冲**：标准 `unittest discover -s tests` 需带 `-q -b`，否则故意触发业务告警的测试会吐出近 19 KB 噪音淹没失败现场；日常与脚本优先走 `python -X utf8 tests/run.py`（默认缓冲且支持 `--fast` / `--json`）。

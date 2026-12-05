@@ -2,6 +2,23 @@
 
 更新时间：2026-12-05
 
+## 2026-12-05（续）：测试统一输出与快慢分级（`tests/run.py`）
+
+全仓测试从最初几十条长到 24 个文件 / 565 条后，直接跑 `unittest discover` 会喷出约 19 KB 正常告警噪音，
+且真实 HTTP Server（`test_webui` / `test_lease` / `test_stage_run`）、CLI 子进程与 Pillow 拼图
+（`test_review_sheet` / `test_textlayer_cli` / `test_manifest_stage` / `test_status`）拉长了日常反馈周期。
+
+已落地最小侵入式的分级与统一入口（不破坏 `unittest discover -s tests` 兼容性）：
+
+- **[tests/_tiers.py](../tests/_tiers.py)**：提供 `@slow("http"|"cli"|"pil+cli"|"env")` 与 `tier_of()`；**默认归 `fast`**，新加单测无需登记即进快速回归，仅外部边界重型测试类标 `@slow`。
+- **[tests/run.py](../tests/run.py)**：统一缓冲通过用例的 stdout/stderr（失败/subTest 失败才回放捕获日志与 traceback），支持 `--fast` / `--slow` / `--all`、`--json`（`schema = "bookflow.test_run"`）、`-k`、`--list`、`--raw`、`--top`。
+- **[tests/test_runner.py](../tests/test_runner.py)** + **[tests/__init__.py](../tests/__init__.py)**：7 条自测钉住分级继承、数量守恒、未命中退出码 2 与 `--json` stdout 纯净性；补充 `__init__.py` 解决 `discover(start_dir=tests, top_level_dir=ROOT)` 的可导入性。
+
+**实测快照**：
+- `tests/run.py --fast`：450 passed（`30.29s`，缓冲静音无噪音；注：冷导入 `rapidocr` 与密集临时文件操作在慢盘上会波动）
+- `tests/run.py --slow`：115 passed（`44.03s`）
+- `tests/run.py --all --json`：565 passed（`67.085s`，stdout 仅一份合法 JSON）
+
 ## 2026-12-05：WebUI 校对者列表的返工（两个真机复现的缺陷）
 
 上一个提交（`58568f4` 校对者列表）功能做完了，但审阅时在无头 Edge 里跑出两个逻辑缺陷，

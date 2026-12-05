@@ -75,8 +75,11 @@ $py = "python"
 & $py bookflow.py review --parse --sheet runs/lacan/report/review-0001.json --input reply.txt --out parsed.json
 & $py bookflow.py judge --work runs/lacan --input parsed.json --actor "agent:claude" --json
 
-# 跑测试
-& $py -m unittest discover -s tests -v
+# 跑测试（统一缓冲输出 + 快慢分级；标准 unittest discover 同样可用）
+& $py -X utf8 tests/run.py --fast          # 日常快速回归（纯单测，跳过 HTTP/CLI/图像慢测）
+& $py -X utf8 tests/run.py                 # 全量测试（缓冲噪音，失败才吐日志）
+& $py -X utf8 tests/run.py --json          # 机器可读 JSON 报告（stdout 只有一份 JSON）
+& $py -m unittest discover -s tests -q -b  # 标准 unittest 兼容入口
 ~~~
 
 ## 目录
@@ -100,7 +103,7 @@ $py = "python"
 | `status.py` | **状态汇总与环境自检**：一条命令说清「到哪一步、卡在哪、下一步做什么」（给人与 agent 共用） |
 | `review_sheet.py` | **待裁决项 → 一屏 N 条的对照图 + 索引**（给多模态模型的批量输入） |
 | `lease.py` | 裁决表的**交接锁**：谁现在在改这本书、改到什么时候 |
-| `tests/` | 回归测试（全部来自真实踩坑，运行 `python -m unittest discover -s tests`） |
+| `tests/` | 回归测试与分级入口：`tests/run.py`（统一输出 + `--fast`/`--slow` 分级）、`tests/_tiers.py`，兼容 `unittest discover -s tests` |
 | `input/` `runs/` `dist/` | 输入落档 / 新书工作目录 / 交付物（均不入库） |
 | `pages/` `ocr*/` `out/` | 旧平铺布局的运行产物（已 `.gitignore`，不入库） |
 

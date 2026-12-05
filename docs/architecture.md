@@ -99,6 +99,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | `status.py` | **状态汇总与自检（给人与 agent 共用）** | 一条命令回答「跑到哪、卡在哪、下一步做什么」。数据来源逐项复用 `runs.stage_list()` / `paths` / `decisions` / `bookflow.ocr_dir()`，**不重写任何判据**。除了两支对比 report.json 与 book.md、行号转 PDF 页码之外，还汇总 `decisions` 的人/AI/规则协同分布（`collab`/`levels`/`high_freq_groups`），并支持 `--compare <快照>` 输出回填/重编前后验收差值。**只有必经阶段（`ESSENTIAL`）的 failed 才置 `blocked`**，可选阶段失败报 `optional_stage_failed`/warn；纯扫描书报 `verify_not_applicable` 并指出候选的两条真出路。`--json` 时 stdout 只有一份 JSON；退出码 0/2/3 各有语义 |
 | `review_sheet.py` | **待裁决项 → 一屏 N 条对照图 + P1 解析** | 竖拼 `review-NNNN.png` + 索引 `review-NNNN.json`（`tiles[].no` 与图上编号一致、附带 `group`/`level`/`need_line_confirm`/`occ`/`by`，`skipped[]` 记定位失败及原因）。支持 `--pending`/`--group`/`--by` 协同过滤；裁图**复用 `webui.server.crop_png()`** 并优先 `decisions.source.a` 目录；`parse` 子命令（`bookflow.py review --parse`）把模型 P1 文本/JSON 回复结合索引转成 `judge` 提交 JSON（`need_line_confirm` 命中 A/B 自动降级 `? + L3`） |
 | `lease.py` | **裁决表交接锁** | `decisions.json` 顶层可选 `lease{owner,role,token,since,expires,ttl_minutes,keys,took_over_from}`。语义边界：租约回答「谁在改」，`revision` 回答「内容改过几次」，**两者正交**（acquire 不推高 revision）。过期视为无人持有但如实报 `expired`，`force` 抢占记 `took_over_from` |
+| `tests/run.py` / `tests/_tiers.py` | **统一测试入口与快慢分级** | 封装 `UnifiedResult`（统一缓冲通过用例的 stdout/stderr，仅失败时吐捕获日志与 traceback），支持 `--fast`/`--slow`/`--all`、`--json`（`bookflow.test_run`）、`-k`、`--list`、`--raw` 与 `--top` 最慢模块统计。默认新用例自动归 `fast`，仅真实 HTTP 服务 / CLI 子进程 / 重型图像类标 `@slow`；`tests/__init__.py` 保证 `discover(top_level_dir=ROOT)` 与 `unittest discover -s tests` 双口兼容 |
 
 ## 4. 数据契约
 

@@ -408,11 +408,22 @@ EPUB3 有专门的脚注语义，主流阅读器（Apple Books / Thorium / Kobo�
 ## 测试
 
 ~~~powershell
-python -m unittest discover -s tests -v
+# 统一入口（默认缓冲通过用例的噪音打印，仅失败时输出捕获日志）
+python -X utf8 tests/run.py --fast          # 快速单元测试（跳过 HTTP 服务 / CLI 子进程 / 重型图像用例）
+python -X utf8 tests/run.py --slow          # 仅运行 @slow 集成与外部边界用例
+python -X utf8 tests/run.py                 # 全量回归（默认 --all）
+python -X utf8 tests/run.py --json          # 机器可读输出（schema = bookflow.test_run）
+python -X utf8 tests/run.py --list          # 仅预览匹配到的模块与分层统计
+python -X utf8 tests/run.py tests.test_lease -v --raw   # 单模块排障：逐条打印 + 实时原始日志
+
+# 标准库 unittest 兼容入口（建议加 -b 缓冲正常用例告警输出）
+python -X utf8 -m unittest discover -s tests -q -b
 ~~~
 
+`tests/run.py` 退出码：`0` 全部通过 ｜ `1` 有失败或报错 ｜ `2` 参数错误或未匹配到任何用例。
+默认所有新增测试都自动归入 `fast`；只有启真实 `ThreadingHTTPServer`、拉 CLI 子进程或做图像裁切拼图的类才在 `tests/_tiers.py` 用 `@slow(...)` 标出，不按“文件数量”切分，也不影响标准 `unittest discover`。
+
 用例数**不写死在这里**（每轮都在加，写一个数第二天就过期）——以命令输出为准。
-想看每个模块各有多少条，跑 `python -m unittest discover -s tests -v 2>&1 | Select-String "Ran|ok$"`。
 需要基线时看当轮 `docs/HANDOFF.md` 的记录，那里是**当时**的快照，不是今天的承诺。
 
 用例数少不代表查得少：同一判据的正例/反例/边界合进一个方法用 `subTest` 分跑。
