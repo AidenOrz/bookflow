@@ -1028,11 +1028,6 @@ export function mount(ctx) {
             nameInp.focus();
             return;
           }
-          // 剥掉了前缀就说一声：不提示的话，人以为自己叫「agent:claude」，
-          // 顶栏却显示「claude」，会当成没保存成功。
-          if (name !== raw) {
-            toast("姓名里的身份前缀已去掉，改由下方的「人工 / AI 助手」决定", "warn", 6000);
-          }
           const dup = actorStore.items.some((p) =>
             p.id !== editingId && p.kind === kind && p.name === name
           );
@@ -1041,6 +1036,9 @@ export function mount(ctx) {
             nameInp.focus();
             return;
           }
+          // 剥掉了前缀就说一声：不提示的话，人以为自己叫「agent:claude」，
+          // 顶栏却显示「claude」，会当成没保存成功；并合进保存提示，避免连弹两条。
+          const stripped = name !== raw;
           if (isCreate) {
             const created = { id: genActorId(), name: name, kind: kind };
             syncActiveActor({
@@ -1048,14 +1046,24 @@ export function mount(ctx) {
               items: actorStore.items.concat([created])
             });
             editingId = null;
-            toast("已新建并切换为「" + name + "」（" + actorKindLabel(kind) + "）", "success");
+            toast(
+              "已新建并切换为「" + name + "」（" + actorKindLabel(kind) + "）"
+                + (stripped ? "；姓名中的身份前缀已去掉，身份由右侧下拉框决定" : ""),
+              stripped ? "warn" : "success",
+              stripped ? 6000 : undefined
+            );
           } else {
             const items = actorStore.items.map((p) =>
               p.id === editingId ? { id: p.id, name: name, kind: kind } : p
             );
             syncActiveActor({ activeId: actorStore.activeId, items: items });
             editingId = null;
-            toast("已更新校对者信息", "success");
+            toast(
+              "已更新校对者为「" + name + "」（" + actorKindLabel(kind) + "）"
+                + (stripped ? "；姓名中的身份前缀已去掉，身份由右侧下拉框决定" : ""),
+              stripped ? "warn" : "success",
+              stripped ? 6000 : undefined
+            );
           }
           renderModalBody();
         };
