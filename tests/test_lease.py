@@ -39,6 +39,7 @@ import runs                  # noqa: E402
 
 sys.path.insert(0, os.path.join(ROOT, "webui"))
 import server as ws          # noqa: E402
+from tests._tiers import slow  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -420,6 +421,7 @@ def _fake_start(sink):
     return start
 
 
+@slow("http")
 class _Server(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

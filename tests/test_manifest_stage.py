@@ -26,6 +26,7 @@ sys.path.insert(0, ROOT)
 import manifest as mf          # noqa: E402
 import paths                   # noqa: E402
 import stage_manifest as sm    # noqa: E402
+from tests._tiers import slow  # noqa: E402
 
 
 class TestStageWrap(unittest.TestCase):
@@ -79,6 +80,7 @@ class TestStageWrap(unittest.TestCase):
         self.assertEqual(mf.stage_status(self.d, "layout"), "skipped")
 
 
+@slow("cli")
 class TestCliRecordsManifest(unittest.TestCase):
     """真跑一次 bookflow.py，确认 manifest 是**命令行**产出的，不是测试手写的。"""
 
@@ -132,6 +134,7 @@ class TestCliRecordsManifest(unittest.TestCase):
         self.assertEqual(inp["pdf"], "../x.pdf")     # 相对工作目录根
 
 
+@slow("cli")
 class TestNewRunIsTiered(unittest.TestCase):
     def test_new_dir_gets_three_tiers(self):
         d = tempfile.mkdtemp(prefix=".tmp-tier-")

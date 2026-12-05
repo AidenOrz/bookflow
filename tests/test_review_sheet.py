@@ -77,6 +77,7 @@ import contextlib
 import jsonio                    # noqa: E402
 import paths                     # noqa: E402
 import review_sheet              # noqa: E402
+from tests._tiers import slow  # noqa: E402
 
 try:
     from PIL import Image
@@ -136,6 +137,7 @@ def _mk_run(base, name="run-a", entries=None, pages=2):
     return root
 
 
+@slow("pil+cli")
 class _TmpCase(unittest.TestCase):
     """公共的临时目录与 --work 解析。"""
 

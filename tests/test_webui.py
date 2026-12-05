@@ -35,6 +35,7 @@ import runs                  # noqa: E402
 
 sys.path.insert(0, os.path.join(ROOT, "webui"))
 import server as ws          # noqa: E402
+from tests._tiers import slow  # noqa: E402
 
 
 def _fake_start(sink):
@@ -78,6 +79,7 @@ def _mk_run(base, name, lines=2, verdict="?"):
     return root
 
 
+@slow("http")
 class ServerCase(unittest.TestCase):
     """起一个真实 HTTServer，换掉 ROOT 指向临时目录。"""
 

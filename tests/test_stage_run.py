@@ -43,6 +43,7 @@ import runs                  # noqa: E402
 
 sys.path.insert(0, os.path.join(ROOT, "webui"))
 import server as ws          # noqa: E402
+from tests._tiers import slow  # noqa: E402
 
 # 与 runs/sengguan/work/ocr_text/_textlayer.meta 里的原文同形：判「理由有没有原文」
 # 要靠一个**只可能来自 meta** 的片段，不能只匹配我们自己拼的那半句。
@@ -347,6 +348,7 @@ class TestReadOnly(_TmpCase):
         self.assertIsNone(runs.summary("no-such-book", repo=self.d))
 
 
+@slow("http")
 class TestStateApi(unittest.TestCase):
     """起真实 ThreadingHTTPServer，验 /api/state 的 **JSON 里**带 can_run/why_not。
 
@@ -424,6 +426,7 @@ class TestStateApi(unittest.TestCase):
 
 
 
+@slow("cli")
 class TestPdfIdentityGuard(unittest.TestCase):
     """换书名不同内容的 PDF 后，不许复用旧产物（P1）。
 

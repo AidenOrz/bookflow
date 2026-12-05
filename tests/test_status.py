@@ -33,6 +33,7 @@ import jsonio                  # noqa: E402
 import manifest as mf          # noqa: E402
 import paths                   # noqa: E402
 import status as st            # noqa: E402
+from tests._tiers import slow  # noqa: E402
 
 
 def _mk_run(base, name="book-a", pages=2):
@@ -390,6 +391,7 @@ class TestOcrDirs(_Tmp):
                          "补齐页也要如实计数，不许只报多数派：%s" % prod)
 
 
+@slow("env")
 class TestDoctor(_Tmp):
     """环境自检：不 sys.exit，缺什么一次说清，可选件不冒充"跑不了"。"""
 
@@ -563,6 +565,7 @@ class TestCollect(_Tmp):
         self.assertEqual(got["run"]["id"], "bare")
 
 
+@slow("cli")
 class TestCliStages(_Tmp):
     """bookflow.py 的三个 agent 阶段：参数翻译、退出码、以及「不许被 check_env 拦下」。
 

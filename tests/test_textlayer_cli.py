@@ -35,6 +35,7 @@ sys.path.insert(0, ROOT)
 
 import bookflow                     # noqa: E402
 import jsonio                       # noqa: E402
+from tests._tiers import slow     # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -645,6 +646,7 @@ class TestRenderAndSourceCompleteness(unittest.TestCase):
 # CLI
 # ---------------------------------------------------------------------------
 
+@slow("cli")
 class TestCli(unittest.TestCase):
     def run_bf(self, *argv):
         return subprocess.run([sys.executable, "-X", "utf8",
@@ -691,6 +693,7 @@ class TestCli(unittest.TestCase):
 # 子进程管理（失败可读 + 不留孤儿）
 # ---------------------------------------------------------------------------
 
+@slow("cli")
 class TestSubprocessHandling(unittest.TestCase):
     def test_sh_failure_gives_human_message_not_traceback(self):
         """子进程失败时给人话：哪个脚本、退出码、完整命令。"""
