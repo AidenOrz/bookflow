@@ -66,7 +66,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 |---|---|---|
 | `bookflow.py` | CLI 编排 | 阶段入口（含 `apply` 串联、`ocr2`、`disagree`/`decisions --from fix\|qa\|all`、`all` 后置受保护 `decisions` 收敛、`judge` 快采/整组裁决）、**按阶段**依赖自检、OCR 源新鲜度告警、`guard_disagree_source()` 源守卫（按**正文重合率**而非目录名判「这份 OCR 其实来自文字层」，见 §5 第 172 行；`stage_verify` 是**故意**用文字层当 A 侧的，不受此守卫影响） |
 | `run_ocr.py` | 全量 OCR | 多进程；每进程一份引擎实例；GPU 自动用 DirectML |
-| `run_ocr2.py` | **第二 OCR（独立实现）** | tesseract 5.4 LSTM，与 rapidocr 的 PP-OCRv6 完全不同实现。TSV 词级结果按 block/par/line 聚行（汉字间不插空格、拉丁与混排插空格），产物走 `pagedoc` 契约，`producer` 记 tesseract + `engine{lang,psm,tessdata}`；`tessdata_candidates()` 按显式 → `TESSDATA_PREFIX` → `<sys.prefix>/tessdata` → `<repo>/assets/tessdata` → 工作目录 → Program Files 顺序探测。单页失败不中断整批，但失败比例超 20% 或全失败时非 0 退出——「全失败」不能静默变成「成功但没产物」。**换引擎重跑（small→medium）不算第二 OCR**：共享字形先验，共同犯的错完全隐形 |
+| `run_ocr2.py` | **第二 OCR（独立实现）** | 支持 `--engine auto\|winocr\|tesseract`：Windows 默认优先走原生 WinRT `OcrEngine`（`winocr`，零额外安装、持久 PowerShell 会话），不可用或显式指定时走 `tesseract` 5.4 LSTM，均与 rapidocr 的 PP-OCRv6 完全不同实现。词级结果按汉字及双中文标点去空格、拉丁与混排插空格规则聚行，产物走 `pagedoc` 契约，`producer` 记 `winocr`/`tesseract` + `engine` 参数。单页失败不中断整批，但失败比例超 20% 或全失败时非 0 退出。**换引擎重跑（small→medium）不算第二 OCR**：共享字形先验，共同犯的错完全隐形 |
 | `repair.py` | 补识别 | 按「认出字数 ÷ 应有字数 < 0.62」找可疑行，同时对低置信行（`s < 0.85` 且 `elen >= 2`）加 12px 边距单行重识别（`new_score > old_score + 0.08` 且长度合理才采纳） |
 | `run_layout.py` | 版面分析 | PP-DocLayoutV3，给每行加 `region` 字段，并写 `regions[]`（图/表/脚注区），可选增强；`tag_lines(lines, regions, pad=8)` 采用交并比 IoA ≥ 0.5（最小面积优先）+ 中心点兜底 |
 | `textlayer.py` | 文字层抽取 | `pdftotext -bbox` → 页级 JSON；按 **yMax** 聚行、行内空格判据、重复框去重；**叠字图层按字高拆行再合并**（`split_mixed_height_row` + `collapse_duplicate_rows`）；stdout 末尾的 `SUMMARY` 行是 CLI 契约 |

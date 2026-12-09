@@ -2,6 +2,15 @@
 
 更新时间：2026-12-09
 
+## 2026-12-09（续）：接入 Windows 原生 WinRT 第二 OCR、修复校对空分类切换 Bug 与精简 `MEMORY.md`
+
+- **Windows 原生第二 OCR（`run_ocr2.py` / `pagedoc.py` / `bookflow.py` / `status.py` / `runs.py` / `webui/` / `tests/test_winocr.py`）**：
+  - `run_ocr2.py` 新增 `--engine auto|winocr|tesseract`（`auto` 在 Windows 上若目标语言已安装且未显式给 `--exe`/`--tessdata` 时优先选 `winocr`），通过持久 PowerShell WinRT 会话批量识别，并输出合规 `pagedoc`（`producer="winocr"`）；`_join_words()` 补全双中文标点不插空格；`bookflow.py ocr2` 未指定 `--dst` 时自动落 `ocr_win`（`winocr`）或 `ocr_tess`（`tesseract`），`stage_disagree` / `runs.stage_runnable` / `status.doctor` / WebUI 同步支持。
+- **校对页切换「标点空白」空态 Bug（`webui/server.py` / `webui/static/js/proofread.js`）**：
+  - 修复切到 0 条的 `noise` 分类时 `clear(body)` 不可逆卸载三栏、以及异步慢响应读闭包 `only` 覆写页面导致的条目全部消失问题；新增 `kind_counts`、`showBodyPanes()`/`showBodyEmpty()` 与递增 `loadSeq` 防竞态。
+- **`docs/MEMORY.md` 精简重构**：
+  - 从 560 行 95 条按时间堆砌的流水账精炼为 6 大主题的长期工程铁律库，剥离与 `HANDOFF.md` 重复的过程记录及已被单测锁死的过时小 Bug。
+
 ## 2026-12-09：图表/表格质量修复、CLI 统一闭环、WebUI 薄壳与基线基准
 
 本轮四条线同步收口并合入验证：

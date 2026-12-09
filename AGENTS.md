@@ -100,8 +100,7 @@ python bookflow.py doctor [--json]
 
 退出码 `0` 必需依赖齐全 ｜ `3` 缺必需项。
 
-每项带 `optional`：`pypdf`（书签/元信息，缺了退回目录页识别）与 `tesseract`（第二 OCR 引擎，
-只被 `disagree` 用）是**可选**的，缺了不算「阶段跑不了」。这条刻意分开：
+每项带 `optional`：`pypdf`（书签/元信息，缺了退回目录页识别）、`winocr`（Windows 原生 WinRT 第二 OCR）与 `tesseract`（跨平台第二 OCR，只被 `ocr2`/`disagree` 用）是**可选**的，缺了不算「阶段跑不了」。这条刻意分开：
 第一版把它们算进 `blocked_stages`，于是自检在一台一切正常的机器上说「epub 跑不了」——
 自检说一次假话，人就再也不看它了。
 
@@ -127,7 +126,7 @@ python bookflow.py judge --work runs/lacan --accept-confident --min-ratio 10 --o
 python bookflow.py judge --work runs/lacan --group-verdict B --group "已→己" --base-revision 2 --json
 python bookflow.py decisions --work runs/lacan --from all --merge
 python bookflow.py apply --work runs/lacan [--src ocr_fix] [--apply] [--then layout,md,epub] [--json]
-python bookflow.py ocr2 --work runs/lacan [--dst ocr_tess] [--lang chi_sim] [--psm 3] [--procs 5] [--limit-pages 20] [--force]
+python bookflow.py ocr2 --work runs/lacan [--engine auto|winocr|tesseract] [--dst ocr_win|ocr_tess] [--lang chi_sim] [--psm 3] [--procs 5] [--limit-pages 20] [--force]
 python decisions.py rule --work runs/lacan --pattern "已经" --replacement "己经" --exclude "自己" [--scope decisions|book] [--apply --base-revision 2 --json]
 ```
 
@@ -180,8 +179,8 @@ python bench.py --fixture --json --compare base.json    # 对比基线哈希与�
 - `bookflow.py decisions --work <dir> --from <disagree|audit|queue|fix|qa|all> [--merge] [--out <path>]`：
   `fix` 来自 `report.json` 的 `fix_candidates` + `dash_candidates`；`qa` 来自 `qa.low_score` + `qa.short_lines`；
   `all` 合并可用候选并保留已有人工裁决与 `L3`/`conflict_locked` 锁。`bookflow.py all` 在 `audit` 之后会自动跑受保护的 `--from all --merge`（失败只告警，绝不阻塞 `epub`）。
-- `bookflow.py ocr2 --work <dir> [--dst ocr_tess] [--lang chi_sim] [--psm 3] [--tessdata ...] [--procs 5] [--limit-pages N] [--force]`：
-  包装 `run_ocr2.py` 并记录 `commands.jsonl` 与 `manifest.stages.ocr2`。
+- `bookflow.py ocr2 --work <dir> [--engine auto|winocr|tesseract] [--dst <dir>] [--lang chi_sim] [--psm 3] [--tessdata ...] [--procs 5] [--limit-pages N] [--force]`：
+  包装 `run_ocr2.py` 并记录 `commands.jsonl` 与 `manifest.stages.ocr2`；默认 `auto` 在 Windows 上优先使用零安装 WinRT 原生 OCR（输出 `ocr_win`），不可用时退回 Tesseract（`ocr_tess`）。
 
 ---
 
