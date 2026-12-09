@@ -1,217 +1,32 @@
 // 校对页（#/task/:id/proofread）—— 本工具最核心的界面。
 // 契约见 webui/API.md 第 4 节：groups[] / unlocated[] / diff[] 全部按后端给的渲染，
 // 前端不自己重算差异。设计规范见 docs/UI-DESIGN.md 第 5 节。
-import { el, clear, fmt, toast, errorBar, emptyState, openModal, confirmDialog,
-         progressBar, kbd, skeleton } from "./ui.js";
-import { getDecisions, postDecisions, applyPreview, applyRun, pageUrl, cropUrl,
-         acquireLease, releaseLease, previewRule, applyRule, rerunStage, batchDecisions,
-         describeError } from "./api.js";
-import { matchKey, keyLabel, keys } from "./keys.js";
+import { el, clear, fmt, toast, errorBar, emptyState, confirmDialog,
+         progressBar, skeleton } from "./ui.js";
+import { getDecisions, postDecisions, applyPreview, applyRun,
+         acquireLease, releaseLease, rerunStage, describeError } from "./api.js";
+import { matchKey } from "./keys.js";
+import {
+  stripRolePrefixes, cleanActorName, parseLegacyActor, actorStringOf,
+  holdsLease, formatActorBtnLabel, getActiveProfile, loadActorStore,
+  saveActorStore, loadLeaseToken, saveLeaseToken, onlyLabel, taskHash
+} from "./proofread/actors.js";
+import { renderEvidence as renderEvidenceView } from "./proofread/evidence.js";
+import { renderDecide as renderDecideView } from "./proofread/decide.js";
+import {
+  openActorModal, openFastAcceptModal, openRuleModal, showPreviewModal
+} from "./proofread/modals.js";
 
-const ACTOR_STORE_KEY = "bookflow.actors.v1";
-const LEGACY_ACTOR_KEY = "bookflow.actor";
-const DEFAULT_ACTOR_PROFILE = { id: "default-human", name: "校对", kind: "human" };
-
-function normalizeActorKind(kind) {
-  return kind === "agent" ? "agent" : "human";
-}
-
-// 姓名里**不许藏着身份前缀**。
-//
-// 判「谁是人」是白名单（decisions._is_agent_actor）：署名以「人:」/「human:」开头
-// 才算人，其余一律按 agent。所以姓名本身一旦带前缀，补完前缀后方向会反转：
-// 类别选「人工」、姓名填「agent:claude」→ 署名「人:agent:claude」→ 被判成人，
-// 而一条 conflict_locked 的 L3 条目**只许人和 --force-l3 改**，等于开了个后门。
-// 别指望「用户不会这么填」——旧版把整串署名当姓名存过，升级时就会这么出现。
-const ROLE_PREFIX_RE = /^(?:agent|human|人)\s*[:/：]\s*/i;
-
-// 导出是为了能被 tests/test_webui_js.py 直接断言（前端没有构建，测的就是这几个纯函数）。
-export function stripRolePrefixes(rawName) {
-  let s = String(rawName || "").trim();
-  // 反复剥：单个「agent:」只是最常见的形态，叠成「人:agent:x」也得剥干净。
-  for (let i = 0; i < 8; i++) {
-    const next = s.replace(ROLE_PREFIX_RE, "").trim();
-    if (next === s) break;
-    s = next;
-  }
-  return s;
-}
-
-export function cleanActorName(rawName) {
-  return stripRolePrefixes(rawName);
-}
-
-// 旧版只存了一整串署名（bookflow.actor）。迁移时**前缀就是全部证据**：
-//   「人:」/「human:」→ 人工；其余（含 claude / webui / cli 这类裸名）→ AI 助手。
-// 裸名不能当人：后端的默认 actor 正是 cli / webui，`_is_agent_actor` 把它们判成
-// agent；这里判成人的话，升级后一批原本按 agent 处理的署名会集体升格，方向反了。
-export function parseLegacyActor(raw) {
-  const s = String(raw || "").trim();
-  if (!s) return Object.assign({}, DEFAULT_ACTOR_PROFILE);
-  if (/^(?:人|human)\s*[:/：]/i.test(s)) {
-    return { id: "legacy-human", name: cleanActorName(s) || "校对", kind: "human" };
-  }
-  return { id: "legacy-agent", name: cleanActorName(s) || "AI助手", kind: "agent" };
-}
-
-export function actorStringOf(profile) {
-  const p = profile || DEFAULT_ACTOR_PROFILE;
-  const kind = normalizeActorKind(p.kind);
-  const name = cleanActorName(p.name) || (kind === "agent" ? "AI助手" : "校对");
-  return (kind === "agent" ? "agent:" : "人:") + name;
-}
-
-// 这把锁「是不是我上的」——**只看 token，不看署名**。
-//
-// 署名的意思是「谁在写这条判定」（写进 by 字段），token 的意思是「这批活是我领的」。
-// 拿署名当锁的身份，持锁期间只要改一次名（或新建一位校对者顶替自己）就判成
-// 「被别人锁住」，而其实 token 就在自己手里——实测表现为：锁着的时候改名，
-// 顶栏立刻从「解除锁定」变成「接管编辑」，只能靠 force 抢回自己的锁，
-// 于是 lease.took_over_from 里留下一条自己抢自己的记录。
-export function holdsLease(lease, token, actor) {
-  const ls = lease || {};
-  if (!ls.active || !token) return false;
-  // 老数据可能没有 token 字段（或后端没回），那时按署名兜底，别把人锁在外面。
-  if (!ls.token) return !!(ls.owner && ls.owner === actor);
-  return token === ls.token;
-}
-
-function actorKindLabel(kind) {
-  return kind === "agent" ? "AI 助手" : "人工";
-}
-
-function formatActorBtnLabel(profile) {
-  const p = profile || DEFAULT_ACTOR_PROFILE;
-  const suffix = p.kind === "agent" ? "（AI）" : "";
-  return "校对者：" + p.name + suffix;
-}
-
-function genActorId() {
-  return "p-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
-}
-
-function normalizeActorStore(raw) {
-  const rawItems = raw && Array.isArray(raw.items) ? raw.items : [];
-  const items = [];
-  const seenIds = new Set();
-  rawItems.forEach((it, idx) => {
-    if (!it || typeof it !== "object") return;
-    const kind = normalizeActorKind(it.kind);
-    const name = cleanActorName(it.name);
-    if (!name) return;
-    let id = String(it.id || "").trim() || ("p-" + idx);
-    while (seenIds.has(id)) id += "_" + idx;
-    seenIds.add(id);
-    items.push({ id: id, name: name, kind: kind });
-  });
-  if (!items.length) {
-    let legacy = "";
-    try { legacy = localStorage.getItem(LEGACY_ACTOR_KEY) || ""; } catch (e) { /* 忽略 */ }
-    items.push(parseLegacyActor(legacy));
-  }
-  const activeId = items.some((p) => p.id === (raw && raw.activeId))
-    ? raw.activeId
-    : items[0].id;
-  return { activeId: activeId, items: items };
-}
-
-function getActiveProfile(store) {
-  const s = store && Array.isArray(store.items) && store.items.length
-    ? store
-    : { activeId: DEFAULT_ACTOR_PROFILE.id, items: [DEFAULT_ACTOR_PROFILE] };
-  return s.items.find((p) => p.id === s.activeId) || s.items[0];
-}
-
-function loadActorStore() {
-  try {
-    const raw = localStorage.getItem(ACTOR_STORE_KEY);
-    if (raw) return normalizeActorStore(JSON.parse(raw));
-  } catch (e) { /* 隐私模式或损坏数据忽略 */ }
-  return normalizeActorStore(null);
-}
-
-function saveActorStore(store) {
-  const norm = normalizeActorStore(store);
-  try {
-    localStorage.setItem(ACTOR_STORE_KEY, JSON.stringify(norm));
-    localStorage.setItem(LEGACY_ACTOR_KEY, actorStringOf(getActiveProfile(norm)));
-  } catch (e) { /* 忽略 */ }
-  return norm;
-}
-function loadLeaseToken(runId) {
-  try { return sessionStorage.getItem("bookflow.lease." + runId) || ""; }
-  catch (e) { return ""; }
-}
-function saveLeaseToken(runId, tok) {
-  try {
-    if (tok) sessionStorage.setItem("bookflow.lease." + runId, tok);
-    else sessionStorage.removeItem("bookflow.lease." + runId);
-  } catch (e) { /* 忽略 */ }
-}
-
-// 本地未提交状态：key -> {verdict, replacement}
-// verdict: "" 未判定 / "A" / "B" / "C" / "?"
-const VERDICT_LABEL = { A: "采用 A", B: "采用 B", C: "自行输入", "?": "跳过" };
-
-function opClass(op) {
-  if (op === "replace") return "d-replace";
-  if (op === "insert") return "d-insert";
-  if (op === "delete") return "d-delete";
-  return "d-equal";
-}
-
-// 渲染一侧**完整文本**，并把差异区间高亮。
-// 注意：后端 diff[] 只带差异片段（i1/i2 是它在 A 里的下标，j1/j2 是 B 里的），
-// 不含中间的相同文字。所以不能「只渲染 diff」——那样一行只显示被换掉的那个字
-// （实测就是这么渲染成 A="已" / B="己" 的）。必须用它当**区间标注**，套在全文上。
-function renderDiffSide(diff, side, fullText) {
-  const frag = document.createDocumentFragment();
-  const list = Array.isArray(diff) ? diff : [];
-  const text = String(fullText === null || fullText === undefined ? "" : fullText);
-  if (!list.length) {
-    frag.appendChild(document.createTextNode(text));
-    return frag;
-  }
-  const key1 = side === "a" ? "i1" : "j1";
-  const key2 = side === "a" ? "i2" : "j2";
-  // 该侧没有对应内容的操作：A 侧没有 insert，B 侧没有 delete
-  const skipOp = side === "a" ? "insert" : "delete";
-  let pos = 0;
-  let emitted = false;
-  for (let i = 0; i < list.length; i++) {
-    const d = list[i] || {};
-    const op = d.op || "equal";
-    if (op === skipOp) continue;
-    let a = Number(d[key1]);
-    let b = Number(d[key2]);
-    if (!isFinite(a) || !isFinite(b)) continue;
-    if (a < pos) a = pos;
-    if (b < a) b = a;
-    if (a > pos) frag.appendChild(document.createTextNode(text.slice(pos, a)));
-    if (b > a) frag.appendChild(el("mark", { class: opClass(op), title: op }, text.slice(a, b)));
-    pos = b;
-    emitted = true;
-  }
-  if (pos < text.length) frag.appendChild(document.createTextNode(text.slice(pos)));
-  if (!emitted && !frag.firstChild) frag.appendChild(document.createTextNode(text));
-  return frag;
-}
-
-function plainSide(text) {
-  return document.createTextNode(text === null || text === undefined ? "" : String(text));
-}
-
-// 分类过滤标签：导出供测试和空态提示统一使用
-const ONLY_LABELS = { eyes: "字形差异", noise: "标点空白", all: "全部" };
-export function onlyLabel(only) {
-  return ONLY_LABELS[only] || String(only || "全部");
-}
-
-// 任务 id 可能含斜杠，逐段编码
-export function taskHash(id, view) {
-  const parts = String(id || "").split("/").map(encodeURIComponent).join("/");
-  return "#/task/" + parts + (view ? "/" + view : "");
-}
+// 导出纯函数，供 tests/test_webui_js.py 与 main.js / progress.js / output.js 直接复用
+export {
+  stripRolePrefixes,
+  cleanActorName,
+  parseLegacyActor,
+  actorStringOf,
+  holdsLease,
+  onlyLabel,
+  taskHash
+};
 
 export function mount(ctx) {
   const taskId = ctx.params.id;
@@ -235,7 +50,7 @@ export function mount(ctx) {
   let activeProfile = getActiveProfile(actorStore);
   let actor = actorStringOf(activeProfile);
   let leaseToken = loadLeaseToken(taskId);
-  let alive = () => ctx.alive();
+  const alive = () => ctx.alive();
   let es = null;
   let loadSeq = 0;            // 递增请求序号：防止慢返回覆盖较新的分类切换
 
@@ -261,17 +76,17 @@ export function mount(ctx) {
   const pendingBadge = el("span", { class: "badge badge-neutral", text: "0 条待提交" });
   const actorBtn = el("button", {
     class: "btn btn-sm", type: "button", title: "选择、新建或修改当前校对者",
-    onclick: () => promptActor()
+    onclick: () => openActorModal(subCtx)
   }, formatActorBtnLabel(activeProfile));
   const leaseBtn = el("button", {
     class: "btn btn-sm", type: "button", onclick: () => toggleLease()
   }, "锁定编辑");
   const ruleBtn = el("button", {
-    class: "btn btn-sm", type: "button", onclick: () => openRuleModal()
+    class: "btn btn-sm", type: "button", onclick: () => openRuleModal(subCtx)
   }, "批量规则");
   const fastBtn = el("button", {
     class: "btn btn-sm", type: "button", title: "按词频高置信度批量预填",
-    onclick: () => openFastAcceptModal()
+    onclick: () => openFastAcceptModal(subCtx)
   }, "高置信快采");
   const submitBtn = el("button", {
     class: "btn btn-primary", type: "button", onclick: () => doSubmit()
@@ -375,42 +190,11 @@ export function mount(ctx) {
   evidencePane.appendChild(evidenceBar);
   evidencePane.appendChild(stage);
 
-  function wireSegs() {
-    clear(viewModeSeg);
-    [["single", "单条精校"], ["grid", "网格快扫"]].forEach(([vm, label]) => {
-      viewModeSeg.appendChild(el("button", {
-        type: "button", class: viewMode === vm ? "active" : "",
-        onclick: () => {
-          if (viewMode === vm) return;
-          viewMode = vm;
-          gridPage = 0;
-          renderEvidence();
-        }
-      }, label));
-    });
-    modeSeg.hidden = viewMode === "grid";
-    zoomSeg.hidden = viewMode === "grid";
-    clear(modeSeg);
-    [["crop", "单行切片"], ["page", "整页"]].forEach(([m, label]) => {
-      modeSeg.appendChild(el("button", {
-        type: "button", class: mode === m ? "active" : "",
-        onclick: () => { mode = m; renderEvidence(); }
-      }, label));
-    });
-    clear(zoomSeg);
-    [[1, "100%"], [1.5, "150%"], [2, "200%"], [3, "300%"]].forEach(([z, label]) => {
-      zoomSeg.appendChild(el("button", {
-        type: "button", class: zoom === z ? "active" : "",
-        onclick: () => { zoom = z; renderEvidence(); }
-      }, label));
-    });
-  }
-
   // ---------- 右栏：判定 ----------
   const decideHost = el("div", { class: "pr-decide" });
   decidePane.appendChild(decideHost);
 
-  // ================= 渲染 =================
+  // ================= 状态查询与分组渲染 =================
 
   function current() {
     return flat[index] || null;
@@ -612,442 +396,6 @@ export function mount(ctx) {
     }
   }
 
-  // 两侧引擎的简短说明（来自 decisions.source，由 disagree.py 落盘）。
-  // 拿不到就返回空串——老裁决表没有这个字段，不能因此让整栏显示成「未知」。
-  function engineCaption() {
-    const src = (data && data.source) || {};
-    const a = src.a || "";
-    const b = src.b || "";
-    if (!a && !b) return "";
-    const ea = engineName(src.a_engine);
-    const eb = engineName(src.b_engine);
-    return "A 侧 " + (ea || a || "?") + " ｜ B 侧 " + (eb || b || "?");
-  }
-
-  function engineName(ident) {
-    if (!ident || typeof ident !== "object") return "";
-    // engines 是 {"{name,version,lang,psm}": 次数}：能取到真正的引擎名
-    const engines = ident.engines || {};
-    const ekeys = Object.keys(engines);
-    if (ekeys.length) {
-      ekeys.sort((x, y) => (engines[y] || 0) - (engines[x] || 0));
-      try {
-        const o = JSON.parse(ekeys[0]);
-        if (o && o.name) return String(o.name);
-      } catch (e) { /* 落到 producer 那条路 */ }
-    }
-    const prods = ident.producers || {};
-    const keys = Object.keys(prods);
-    if (!keys.length) return "";
-    keys.sort((x, y) => (prods[y] || 0) - (prods[x] || 0));
-    // producer 的 key 是「名字 版本」，界面只留名字（版本太细，放不下也没用）
-    return String(keys[0]).split(" ")[0];
-  }
-
-  // ---- 中栏证据图 ----
-  function renderGridEvidence() {
-    stage.className = "pr-stage mode-grid";
-    const items = groupItems();
-    if (!items.length) {
-      evMeta.textContent = currentGroup + " · 0 条";
-      stage.appendChild(el("div", { class: "pr-noitem" },
-        el("div", { class: "empty-title", text: "没有可快扫的条目" }),
-        el("div", { class: "empty-desc", text: "左侧切换分组或调整筛选条件。" })
-      ));
-      return;
-    }
-
-    const totalPages = Math.max(1, Math.ceil(items.length / GRID_PAGE_SIZE));
-    if (gridPage >= totalPages) gridPage = totalPages - 1;
-    if (gridPage < 0) gridPage = 0;
-    const start = gridPage * GRID_PAGE_SIZE;
-    const slice = items.slice(start, start + GRID_PAGE_SIZE);
-    evMeta.textContent = currentGroup + " · 第 " + (start + 1) + "-" + (start + slice.length)
-      + " 条 / 共 " + fmt.num(items.length) + " 条";
-
-    const gridWrap = el("div", { class: "pr-grid-wrap" });
-    if (totalPages > 1) {
-      gridWrap.appendChild(el("div", { class: "pr-grid-pager" },
-        el("button", {
-          class: "btn btn-sm", type: "button", disabled: gridPage <= 0,
-          onclick: () => { gridPage--; renderEvidence(); }
-        }, "上一页"),
-        el("span", { class: "mono xs muted", text: "第 " + (gridPage + 1) + " / " + totalPages + " 页" }),
-        el("button", {
-          class: "btn btn-sm", type: "button", disabled: gridPage >= totalPages - 1,
-          onclick: () => { gridPage++; renderEvidence(); }
-        }, "下一页")
-      ));
-    }
-
-    const grid = el("div", { class: "pr-grid" });
-    slice.forEach((it) => {
-      const card = el("article", { class: "pr-grid-card" });
-      const badgeHost = el("span");
-
-      function paintBadge() {
-        clear(badgeHost);
-        const vv = verdictOf(it);
-        if (vv) {
-          badgeHost.appendChild(el("span", {
-            class: "badge " + (vv === "?" ? "badge-neutral" : "badge-ok"),
-            text: VERDICT_LABEL[vv] || vv
-          }));
-        } else {
-          badgeHost.appendChild(el("span", { class: "badge badge-warn", text: "待定" }));
-        }
-        card.className = "pr-grid-card" + (vv ? " is-judged" : "");
-      }
-      paintBadge();
-
-      const locBtn = el("button", {
-        class: "pr-grid-loc mono", type: "button",
-        title: "切换到单条精校查看此条目",
-        onclick: () => {
-          const idx = flat.findIndex((x) => x.key === it.key);
-          if (idx >= 0) index = idx;
-          viewMode = "single";
-          renderAll();
-        }
-      }, (it.page || "?") + (it.y0 !== undefined && it.y0 !== null ? "@" + it.y0 : ""));
-
-      const head = el("div", { class: "pr-grid-head" },
-        locBtn,
-        it.need_line_confirm ? el("span", { class: "badge badge-warn", text: "整行" }) : null,
-        el("span", { class: "spacer" }),
-        badgeHost
-      );
-
-      let imgBox = null;
-      if (!it.unlocated && it.page && it.y0 !== undefined && it.y0 !== null) {
-        imgBox = el("div", { class: "pr-grid-img" },
-          el("img", {
-            src: cropUrl(taskId, it.page, it.y0, null, 1),
-            alt: it.page + " 切片", loading: "lazy"
-          })
-        );
-      }
-
-      const aLine = el("div", { class: "pr-grid-line" },
-        el("span", { class: "pr-grid-side", text: "A" }),
-        el("span", { class: "pr-grid-text" },
-          Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "a", it.A) : plainSide(it.A))
-      );
-      const bLine = el("div", { class: "pr-grid-line" },
-        el("span", { class: "pr-grid-side", text: "B" }),
-        el("span", { class: "pr-grid-text" },
-          Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "b", it.B) : plainSide(it.B))
-      );
-
-      const lockAB = !!it.need_line_confirm || !!it.unlocated;
-      const quickSet = (v) => {
-        if (lockAB) {
-          toast("该条目需在单条精校中整行确认", "warn");
-          return;
-        }
-        local.set(it.key, { verdict: v, replacement: null });
-        paintBadge();
-        refreshProgress();
-      };
-
-      const actRow = el("div", { class: "pr-grid-actions" },
-        el("button", { class: "btn btn-sm", type: "button", disabled: lockAB, onclick: () => quickSet("A") }, "A"),
-        el("button", { class: "btn btn-sm", type: "button", disabled: lockAB, onclick: () => quickSet("B") }, "B"),
-        el("button", { class: "btn btn-sm btn-ghost", type: "button", disabled: !!it.unlocated, onclick: () => quickSet("?") }, "跳过"),
-        el("span", { class: "spacer" }),
-        el("button", {
-          class: "btn btn-sm btn-ghost", type: "button",
-          onclick: () => {
-            const idx = flat.findIndex((x) => x.key === it.key);
-            if (idx >= 0) index = idx;
-            viewMode = "single";
-            renderAll();
-          }
-        }, "精校")
-      );
-
-      card.appendChild(head);
-      if (imgBox) card.appendChild(imgBox);
-      card.appendChild(aLine);
-      card.appendChild(bLine);
-      card.appendChild(actRow);
-      grid.appendChild(card);
-    });
-    gridWrap.appendChild(grid);
-    stage.appendChild(gridWrap);
-  }
-
-  function renderEvidence() {
-    wireSegs();
-    clear(stage);
-    if (viewMode === "grid") {
-      renderGridEvidence();
-      return;
-    }
-    const item = current();
-    stage.className = "pr-stage " + (mode === "page" ? "mode-page" : "mode-crop");
-
-    if (!item) {
-      evMeta.textContent = "—";
-      stage.appendChild(el("div", { class: "pr-noitem" },
-        el("div", { class: "empty-title", text: "没有选中的条目" }),
-        el("div", { class: "empty-desc", text: "左侧选一个分组，或点「全部」从头开始。" })
-      ));
-      return;
-    }
-
-    const page = item.page || "";
-    const y0 = item.y0;
-    evMeta.textContent = page + (y0 !== undefined && y0 !== null ? " · y=" + y0 : "");
-
-    const url = mode === "crop" ? cropUrl(taskId, page, y0) : pageUrl(taskId, page);
-
-    const wrap = el("div", { class: "pr-shot-wrap" });
-    const holder = el("div", { class: "pr-shot-holder" });
-
-    // 缩放：100% 就是「铺满证据区」。切片图本来就窄，再按自然尺寸显示会看不清，
-    // 所以 crop 模式 100% = 容器宽度；page 模式 100% = 原始像素宽度（放大后才滚动）。
-    const img = el("img", {
-      class: "pr-shot",
-      src: url,
-      alt: page + " 证据图",
-      style: mode === "crop"
-        ? { width: Math.round(zoom * 100) + "%" }
-        : { width: Math.round(zoom * 100) + "%" }
-    });
-    img.addEventListener("error", () => {
-      if (!alive()) return;
-      clear(holder);
-      holder.appendChild(el("div", { class: "pr-shot-fail" },
-        el("div", { class: "empty-title", text: "证据图不可用" }),
-        el("div", { class: "empty-desc", text: "这一页的图片可能还没渲染，或该条目缺少页码。" }),
-        el("button", {
-          class: "btn btn-sm", type: "button",
-          onclick: () => { renderEvidence(); }
-        }, "重试")
-      ));
-    });
-    holder.appendChild(img);
-    wrap.appendChild(holder);
-    // 图注必须点明这是**原页图**：裁决的唯一依据是原书页面，不是 A/B 文本。
-    // 同时把两侧引擎名带上——人判之前要知道「这两个候选是谁读出来的」，
-    // 拿「文字层 vs OCR」当独立 OCR 分歧看，正是上一轮栽过的坑。
-    const engines = engineCaption();
-    wrap.appendChild(el("div", { class: "pr-shot-hint" },
-      el("span", { text: mode === "crop"
-        ? "原页局部截图 · 请以原图字形为准"
-        : "原页整页（可拖动查看）· 请以原图字形为准" }),
-      engines ? el("span", { class: "faint", text: " ｜ " + engines }) : null
-    ));
-    stage.appendChild(wrap);
-  }
-
-  // ---- 右栏判定 ----
-  function renderDecide() {
-    clear(decideHost);
-    const item = current();
-
-    if (!item) {
-      decideHost.appendChild(el("div", { class: "pr-noitem" },
-        el("div", { class: "empty-title", text: "没有待校对的条目" }),
-        el("div", { class: "empty-desc", text: "这个分组下已经没有条目了。" })
-      ));
-      return;
-    }
-
-    // 未定位条目：后端不认没有 y0 的 B/C（decisions.submit 会整份拒绝），
-    // 所以这里不给判定按钮，只让人看清它为什么定位失败、该去补什么。
-    if (item.unlocated) {
-      decideHost.appendChild(el("div", { class: "pr-loc" },
-        el("span", { text: item.page || "?" }),
-        el("span", { class: "spacer" }),
-        el("span", { class: "badge badge-warn", text: "未定位" })
-      ));
-      decideHost.appendChild(el("div", { class: "pr-cand" },
-        el("div", { class: "pr-cand-head" }, "机器建议"),
-        el("div", { class: "pr-cand-body", text: item.suggestion || "（无建议）" })
-      ));
-      decideHost.appendChild(el("div", { class: "pr-cand" },
-        el("div", { class: "pr-cand-head" }, "为什么没定位"),
-        el("div", { class: "pr-cand-body", text: item.why || "原页里找不到含该文字的行。" })
-      ));
-      decideHost.appendChild(el("div", { class: "pr-unloc-note" },
-        el("span", { text: "⚠" }),
-        el("span", { text: "这一条缺少行位置坐标，写回文本时会被跳过。如需修改，请先在校对清单中补齐位置坐标后再处理。" })
-      ));
-      decideHost.appendChild(el("div", { class: "pr-foot" },
-        el("span", { class: "spacer" }),
-        el("button", { class: "btn btn-sm", type: "button", onclick: () => move(-1) }, "上一条"),
-        el("button", { class: "btn btn-sm", type: "button", onclick: () => move(1) }, "下一条")
-      ));
-      return;
-    }
-
-    const v = verdictOf(item);
-
-    decideHost.appendChild(el("div", { class: "pr-loc" },
-      el("span", { text: item.page || "?" }),
-      item.y0 !== undefined && item.y0 !== null ? el("span", { text: "@" + item.y0 }) : null,
-      // 同页同词多处：必须说清这一条指第几处，否则 A/B 与页面上那一处对不上号。
-      item.occ && item.occ.total > 1
-        ? el("span", { class: "badge badge-neutral",
-            text: "本行第 " + (item.occ.ordinal || 1) + " 处 / 共 " + item.occ.total + " 处" })
-        : null,
-      item.level === "L3"
-        ? el("span", { class: "badge badge-warn", text: "人工复核" })
-        : (item.level === "L2" ? el("span", { class: "badge badge-accent", text: "规则批改" }) : null),
-      item.conflict_locked
-        ? el("span", { class: "badge badge-err", text: "多次改动已锁定" })
-        : null,
-      el("span", { class: "spacer" }),
-      v ? el("span", { class: "badge badge-ok", text: VERDICT_LABEL[v] || v }) : null
-    ));
-
-    if (item.by || item.at || (Array.isArray(item.history) && item.history.length)) {
-      const meta = el("div", { class: "pr-meta-row" });
-      if (item.by) {
-        meta.appendChild(el("span", { class: "badge badge-neutral", text: "处理人：" + item.by }));
-      }
-      if (item.at) {
-        meta.appendChild(el("span", { class: "faint", text: String(item.at).replace("T", " ") }));
-      }
-      if (Array.isArray(item.history) && item.history.length) {
-        meta.appendChild(el("span", { class: "badge badge-warn",
-          text: "修改记录 " + item.history.length + " 次" }));
-      }
-      decideHost.appendChild(meta);
-    }
-
-    if (Array.isArray(item.history) && item.history.length) {
-      const histBox = el("div", { class: "pr-history" },
-        el("div", { class: "faint", text: "历史修改记录：" })
-      );
-      item.history.forEach((h, hi) => {
-        const who = h.by ? (" · " + h.by) : "";
-        const when = h.at ? (" @ " + String(h.at).replace("T", " ")) : "";
-        const repl = h.verdict === "C" && h.replacement ? (" 「" + fmt.truncate(h.replacement, 24) + "」") : "";
-        histBox.appendChild(el("div", { class: "pr-history-item",
-          text: (hi + 1) + ") " + (h.verdict || "?") + repl + who + when }));
-      });
-      decideHost.appendChild(histBox);
-    }
-
-    // 定位不可靠 = 必须人工整行确认。这里**明确禁用**一键 A/B：
-    // 后端已经把它标成 need_line_confirm，说明「改哪一处」是猜的；
-    // 给个按钮让人一键采纳，等于把猜测包装成机器的确定结论。
-    if (item.need_line_confirm) {
-      decideHost.appendChild(el("div", { class: "pr-unloc-note" },
-        el("span", { text: "⚠" }),
-        el("span", { text: "这一条定位不可靠（同页有多处相同文字，机器认不出是哪一处）。"
-          + "请对照原页图确认整行内容后用「自行输入」提交。" })
-      ));
-    }
-
-    // A 候选
-    const aBody = el("div", { class: "pr-cand-body" });
-    if (Array.isArray(item.diff) && item.diff.length) aBody.appendChild(renderDiffSide(item.diff, "a", item.A));
-    else aBody.appendChild(plainSide(item.A));
-    const aBox = el("div", { class: "pr-cand" + (v === "A" ? " is-chosen" : "") },
-      el("div", { class: "pr-cand-head" }, "A 候选",
-        el("span", { class: "spacer" }),
-        v === "A" ? el("span", { class: "badge badge-accent", text: "已选" }) : null),
-      aBody
-    );
-    decideHost.appendChild(aBox);
-
-    // B 候选
-    const bBody = el("div", { class: "pr-cand-body" });
-    if (Array.isArray(item.diff) && item.diff.length) bBody.appendChild(renderDiffSide(item.diff, "b", item.B));
-    else bBody.appendChild(plainSide(item.B));
-    const bBox = el("div", { class: "pr-cand" + (v === "B" ? " is-chosen" : "") },
-      el("div", { class: "pr-cand-head" }, "B 候选",
-        el("span", { class: "spacer" }),
-        v === "B" ? el("span", { class: "badge badge-accent", text: "已选" }) : null),
-      bBody,
-      item.note ? el("div", { class: "pr-cand-note", text: item.note }) : null
-    );
-    decideHost.appendChild(bBox);
-
-    // 自行输入
-    const customWrap = el("div", { class: "pr-custom", hidden: true });
-    const customInput = el("textarea", {
-      class: "textarea", rows: "3",
-      placeholder: "输入这一行的正确文字，将整行覆盖"
-    });
-    customInput.value = v === "C" && local.has(item.key) ? (local.get(item.key).replacement || "")
-                    : (item.B || item.A || "");
-    customWrap.appendChild(customInput);
-    customWrap.appendChild(el("div", { class: "field-hint", text: "整行覆盖：把这一行的完整内容写对，不只是改那个字。" }));
-
-    // 判定按钮。键帽显示的是**当前生效**的绑定，所以在设置里改过键之后
-    // 这里会跟着变——常量 "A"/"B"/"C"/"S" 会让改完键的界面直接说谎。
-    const actions = el("div", { class: "pr-actions" });
-    const lockAB = !!item.need_line_confirm;
-    const btnA = el("button", { class: "pr-btn pr-btn-a", type: "button",
-      disabled: lockAB,
-      title: lockAB ? "定位不可靠，必须整行确认" : "",
-      onclick: () => judge("A") },
-      el("span", { class: "pr-btn-label", text: "采用 A" }), kbd(keyLabel(keys().useA)));
-    const btnB = el("button", { class: "pr-btn pr-btn-b", type: "button",
-      disabled: lockAB,
-      title: lockAB ? "定位不可靠，必须整行确认" : "",
-      onclick: () => judge("B") },
-      el("span", { class: "pr-btn-label", text: "采用 B" }), kbd(keyLabel(keys().useB)));
-    const btnC = el("button", { class: "pr-btn pr-btn-c", type: "button",
-      onclick: () => { customWrap.hidden = false; customInput.focus(); } },
-      el("span", { class: "pr-btn-label", text: "自行输入" }), kbd(keyLabel(keys().useC)));
-    const btnS = el("button", { class: "pr-btn pr-btn-s", type: "button", onclick: () => judge("?") },
-      el("span", { class: "pr-btn-label", text: "跳过这一条" }), kbd(keyLabel(keys().skip)));
-
-    actions.appendChild(btnA);
-    actions.appendChild(btnB);
-    actions.appendChild(btnC);
-    actions.appendChild(btnS);
-    decideHost.appendChild(actions);
-    decideHost.appendChild(customWrap);
-    decideHost.appendChild(el("div", { class: "field-hint", text: "自行输入后按 Ctrl+Enter 确认" }));
-
-    customInput.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
-        ev.preventDefault();
-        const text = customInput.value;
-        if (!text) { toast("请先输入内容", "warn"); return; }
-        judge("C", text);
-      }
-    });
-
-    // 底部状态行
-    // 「全部」这一组的条数要用全书总数，不是当前加载的子集：
-    // 默认只拉 eyes 的 999 条，标成「本组 999 条」会让人以为全书只有 999 条
-    const groupTotal = currentGroup === "全部"
-      ? Number((data && data.total) || groupItems().length)
-      : groupItems().length;
-    decideHost.appendChild(el("div", { class: "pr-foot" },
-      el("span", null, "本组 ", el("b", { text: fmt.num(groupTotal) }), " 条，已处理 ",
-        el("b", { text: fmt.num(groupDoneCount()) }), " 条"),
-      el("span", { class: "spacer" }),
-      el("button", { class: "btn btn-sm", type: "button", onclick: () => move(-1) }, "上一条"),
-      el("button", { class: "btn btn-sm", type: "button", onclick: () => move(1) }, "下一条")
-    ));
-
-    // 整组采纳：只在分组视图且有 >1 条时出现
-    if (currentGroup !== "全部") {
-      const n = groupItems().length;
-      if (n > 1) {
-        decideHost.appendChild(el("div", { class: "pr-foot pr-group-actions" },
-          el("button", {
-            class: "btn btn-sm", type: "button",
-            onclick: () => adoptWholeGroup("A")
-          }, "整组采用 A（保留原文，" + fmt.num(n) + " 条）"),
-          el("button", {
-            class: "btn btn-sm", type: "button",
-            onclick: () => adoptWholeGroup("B")
-          }, "整组采用 B（" + fmt.num(n) + " 条）")
-        ));
-      }
-    }
-  }
-
   function groupItems() {
     if (currentGroup === "全部") return flat;
     if (currentGroup === "未定位") return (data && data.unlocated) || [];
@@ -1061,6 +409,58 @@ export function mount(ctx) {
       return Math.max(0, total - pend);
     }
     return groupItems().filter((it) => verdictOf(it)).length;
+  }
+
+  // 共享给子模块（evidence.js / decide.js / modals.js）的显式上下文
+  const subCtx = {
+    taskId: taskId,
+    stage: stage,
+    evMeta: evMeta,
+    viewModeSeg: viewModeSeg,
+    modeSeg: modeSeg,
+    zoomSeg: zoomSeg,
+    decideHost: decideHost,
+    local: local,
+    gridPageSize: GRID_PAGE_SIZE,
+    alive: alive,
+    getData: () => data,
+    getFlat: () => flat,
+    setIndex: (v) => { index = v; },
+    getCurrentGroup: () => currentGroup,
+    getOnly: () => only,
+    getViewMode: () => viewMode,
+    setViewMode: (v) => { viewMode = v; },
+    getMode: () => mode,
+    setMode: (v) => { mode = v; },
+    getZoom: () => zoom,
+    setZoom: (v) => { zoom = v; },
+    getGridPage: () => gridPage,
+    setGridPage: (v) => { gridPage = v; },
+    getBaseRevision: () => baseRevision,
+    setBaseRevision: (v) => { baseRevision = v; },
+    getLeaseToken: () => leaseToken,
+    getActor: () => actor,
+    getActorStore: () => actorStore,
+    syncActiveActor: syncActiveActor,
+    current: current,
+    verdictOf: verdictOf,
+    groupItems: groupItems,
+    groupDoneCount: groupDoneCount,
+    refreshProgress: refreshProgress,
+    renderAll: renderAll,
+    move: move,
+    judge: judge,
+    adoptWholeGroup: adoptWholeGroup,
+    loadDecisions: loadDecisions,
+    doApply: doApply,
+  };
+
+  function renderEvidence() {
+    renderEvidenceView(subCtx);
+  }
+
+  function renderDecide() {
+    renderDecideView(subCtx);
   }
 
   function selectFirstInGroup() {
@@ -1162,7 +562,7 @@ export function mount(ctx) {
     });
   }
 
-  // ================= 提交 =================
+  // ================= 身份、租约与提交 =================
 
   function syncActiveActor(nextStore) {
     actorStore = saveActorStore(nextStore);
@@ -1171,188 +571,6 @@ export function mount(ctx) {
     actorBtn.textContent = formatActorBtnLabel(activeProfile);
     showBanner();
     refreshProgress();
-  }
-
-  function promptActor() {
-    const bodyHost = el("div");
-    let editingId = null;   // null | "__new__" | profile.id
-    let draftName = "";
-    let draftKind = "human";
-
-    function renderModalBody() {
-      clear(bodyHost);
-      bodyHost.appendChild(el("p", {
-        class: "modal-text",
-        text: "选择当前校对者，或新建、修改校对者姓名与类别。提交校对与锁定编辑权时会自动记录该身份。"
-      }));
-
-      const toolbar = el("div", { class: "pr-actor-toolbar" },
-        el("span", { class: "faint", text: "共 " + actorStore.items.length + " 位校对者" }),
-        el("button", {
-          class: "btn btn-sm btn-primary", type: "button",
-          onclick: () => {
-            editingId = "__new__";
-            draftName = "";
-            draftKind = "human";
-            renderModalBody();
-          }
-        }, "+ 新建校对者")
-      );
-      bodyHost.appendChild(toolbar);
-
-      let focusInp = null;
-      if (editingId !== null) {
-        const isCreate = editingId === "__new__";
-        // maxlength：姓名会出现在顶栏按钮与清单的 by 字段里，几行字就够。
-        // 不设的话，一个 30 字的姓名能把顶栏按钮撑到 450px（实测 1100px 视口勉强不溢出）。
-        const nameInp = el("input", {
-          class: "input", type: "text", value: draftName, maxlength: "20",
-          placeholder: "输入校对者姓名，例如：小王"
-        });
-        const kindSel = el("select", { class: "input" },
-          el("option", { value: "human" }, "人工"),
-          el("option", { value: "agent" }, "AI 助手")
-        );
-        kindSel.value = normalizeActorKind(draftKind);
-
-        const saveForm = () => {
-          const kind = normalizeActorKind(kindSel.value);
-          const raw = String(nameInp.value || "").trim();
-          const name = cleanActorName(raw);
-          if (!name) {
-            toast(String(raw) ? "姓名不能只有「人:」/「agent:」这类前缀" : "请输入校对者姓名", "warn");
-            nameInp.focus();
-            return;
-          }
-          const dup = actorStore.items.some((p) =>
-            p.id !== editingId && p.kind === kind && p.name === name
-          );
-          if (dup) {
-            toast("列表中已存在同名同类别的校对者", "warn");
-            nameInp.focus();
-            return;
-          }
-          // 剥掉了前缀就说一声：不提示的话，人以为自己叫「agent:claude」，
-          // 顶栏却显示「claude」，会当成没保存成功；并合进保存提示，避免连弹两条。
-          const stripped = name !== raw;
-          if (isCreate) {
-            const created = { id: genActorId(), name: name, kind: kind };
-            syncActiveActor({
-              activeId: created.id,
-              items: actorStore.items.concat([created])
-            });
-            editingId = null;
-            toast(
-              "已新建并切换为「" + name + "」（" + actorKindLabel(kind) + "）"
-                + (stripped ? "；姓名中的身份前缀已去掉，身份由右侧下拉框决定" : ""),
-              stripped ? "warn" : "success",
-              stripped ? 6000 : undefined
-            );
-          } else {
-            const items = actorStore.items.map((p) =>
-              p.id === editingId ? { id: p.id, name: name, kind: kind } : p
-            );
-            syncActiveActor({ activeId: actorStore.activeId, items: items });
-            editingId = null;
-            toast(
-              "已更新校对者为「" + name + "」（" + actorKindLabel(kind) + "）"
-                + (stripped ? "；姓名中的身份前缀已去掉，身份由右侧下拉框决定" : ""),
-              stripped ? "warn" : "success",
-              stripped ? 6000 : undefined
-            );
-          }
-          renderModalBody();
-        };
-
-        nameInp.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter") {
-            ev.preventDefault();
-            saveForm();
-          }
-        });
-
-        bodyHost.appendChild(el("div", { class: "pr-actor-form" },
-          el("div", { class: "field-hint", text: isCreate ? "新建校对者" : "修改校对者" }),
-          el("div", { class: "pr-actor-form-grid" }, nameInp, kindSel),
-          el("div", { class: "pr-actor-form-actions" },
-            el("button", {
-              class: "btn btn-sm btn-ghost", type: "button",
-              onclick: () => { editingId = null; renderModalBody(); }
-            }, "取消"),
-            el("button", {
-              class: "btn btn-sm btn-primary", type: "button",
-              onclick: saveForm
-            }, isCreate ? "添加并选用" : "保存修改")
-          )
-        ));
-        focusInp = nameInp;
-      }
-
-      const listEl = el("div", { class: "pr-actor-list" });
-      actorStore.items.forEach((item) => {
-        const isActive = item.id === actorStore.activeId;
-        const canDelete = actorStore.items.length > 1;
-        const row = el("div", { class: "pr-actor-row" + (isActive ? " is-active" : "") },
-          el("button", {
-            class: "pr-actor-main", type: "button", title: "点击选用此校对者",
-            onclick: () => {
-              if (!isActive) {
-                syncActiveActor({ activeId: item.id, items: actorStore.items });
-                toast("已切换校对者为「" + item.name + "」（" + actorKindLabel(item.kind) + "）", "success");
-                renderModalBody();
-              }
-            }
-          },
-            el("span", { text: isActive ? "●" : "○" }),
-            el("span", { class: "pr-actor-name", text: item.name }),
-            el("span", {
-              class: "pr-actor-kind" + (item.kind === "agent" ? " is-agent" : ""),
-              text: actorKindLabel(item.kind)
-            }),
-            isActive ? el("span", { class: "badge badge-neutral", text: "当前" }) : null
-          ),
-          el("div", { class: "pr-actor-actions" },
-            el("button", {
-              class: "btn btn-sm btn-ghost", type: "button",
-              onclick: () => {
-                editingId = item.id;
-                draftName = item.name;
-                draftKind = item.kind;
-                renderModalBody();
-              }
-            }, "修改"),
-            el("button", {
-              class: "btn btn-sm btn-ghost", type: "button",
-              disabled: !canDelete,
-              title: canDelete ? "删除此校对者" : "至少保留一位校对者",
-              onclick: () => {
-                if (!canDelete) return;
-                const rest = actorStore.items.filter((p) => p.id !== item.id);
-                const nextActiveId = actorStore.activeId === item.id ? rest[0].id : actorStore.activeId;
-                if (editingId === item.id) editingId = null;
-                syncActiveActor({ activeId: nextActiveId, items: rest });
-                toast("已删除校对者「" + item.name + "」", "success");
-                renderModalBody();
-              }
-            }, "删除")
-          )
-        );
-        listEl.appendChild(row);
-      });
-      bodyHost.appendChild(listEl);
-
-      if (focusInp) setTimeout(() => focusInp.focus(), 0);
-    }
-
-    renderModalBody();
-    openModal({
-      title: "选择与管理校对者",
-      width: 520,
-      body: [bodyHost],
-      actions: [
-        { label: "完成", kind: "primary" }
-      ]
-    });
   }
 
   function toggleLease(forceTakeover) {
@@ -1399,221 +617,6 @@ export function mount(ctx) {
       return;
     }
     doAcquire(!!forceTakeover);
-  }
-
-  function openFastAcceptModal() {
-    const ratioInp = el("input", {
-      class: "input input-sm", type: "number", min: "2", max: "1000", step: "1", value: "10",
-      style: { width: "90px" }
-    });
-    const statusBox = el("div", { class: "modal-text", text: "正在试算高置信词频条目…" });
-    const sampleBox = el("div", { class: "pr-preview-table", hidden: true });
-    let lastDry = null;
-
-    function runDry() {
-      const ratio = Math.max(2, Number(ratioInp.value) || 10);
-      statusBox.textContent = "正在试算（词频比值 ≥ " + ratio + "）…";
-      clear(sampleBox);
-      sampleBox.hidden = true;
-      batchDecisions(taskId, {
-        action: "accept_confident",
-        dry_run: true,
-        min_ratio: ratio,
-        only: only
-      }).then((res) => {
-        if (!alive()) return;
-        lastDry = res || {};
-        const matched = Number(lastDry.matched !== undefined ? lastDry.matched : (lastDry.changed || 0));
-        const skipCnt = Number(lastDry.skipped || 0);
-        const items = Array.isArray(lastDry.items) ? lastDry.items : (Array.isArray(lastDry.sample) ? lastDry.sample : []);
-        statusBox.textContent = matched
-          ? ("试算命中 " + fmt.num(matched) + " 条（已跳过 " + fmt.num(skipCnt) + " 条）。"
-            + (matched > items.length ? " 下表仅展示前 " + items.length + " 条。" : ""))
-          : ("当前比值 ≥ " + ratio + " 下没有可高置信快采的待定条目（已跳过 " + fmt.num(skipCnt) + " 条）。");
-        if (items.length) {
-          sampleBox.hidden = false;
-          sampleBox.appendChild(el("table", { class: "table" },
-            el("thead", null, el("tr", null,
-              el("th", { text: "位置" }), el("th", { text: "裁决" }),
-              el("th", { text: "A 侧" }), el("th", { text: "B 侧" }))),
-            el("tbody", null, items.slice(0, 20).map((it) => el("tr", null,
-              el("td", { class: "mono", text: it.key || "" }),
-              el("td", null, el("span", { class: "badge badge-accent", text: it.verdict || "" })),
-              el("td", null, fmt.truncate(it.A || "", 26)),
-              el("td", null, fmt.truncate(it.B || "", 26))
-            )))
-          ));
-        }
-      }).catch((err) => {
-        if (!alive()) return;
-        statusBox.textContent = "试算失败：" + describeError(err);
-      });
-    }
-
-    const body = [
-      el("p", { class: "modal-text",
-        text: "自动筛选词频差异悬殊且未锁定/未要求整行确认的待定条目，预先批量落盘裁决。" }),
-      el("div", { class: "pr-fast-bar" },
-        el("span", { class: "field-label", text: "最小词频比值" }),
-        ratioInp,
-        el("button", { class: "btn btn-sm", type: "button", onclick: () => runDry() }, "重新试算")
-      ),
-      statusBox,
-      sampleBox
-    ];
-
-    runDry();
-    openModal({
-      title: "高置信快采（词频差异预判）",
-      width: 760,
-      body: body,
-      actions: [
-        { label: "取消", kind: "ghost" },
-        { label: "确认写入清单", kind: "primary", onClick: () => {
-            const ratio = Math.max(2, Number(ratioInp.value) || 10);
-            const matched = lastDry ? Number(lastDry.matched !== undefined ? lastDry.matched : (lastDry.changed || 0)) : 0;
-            if (!lastDry || !matched) {
-              toast("当前没有可快采的命中条目", "warn");
-              return false;
-            }
-            batchDecisions(taskId, {
-              action: "accept_confident",
-              dry_run: false,
-              confirm: true,
-              min_ratio: ratio,
-              only: only,
-              base_revision: baseRevision,
-              lease_token: leaseToken || undefined,
-              actor: actor
-            }).then((res) => {
-              if (!alive()) return;
-              if (res && res.revision !== undefined) baseRevision = Number(res.revision) || baseRevision;
-              toast("高置信快采已写入 " + fmt.num((res && res.changed) || matched) + " 条", "success");
-              return loadDecisions();
-            }).catch((err) => {
-              if (!alive()) return;
-              toast(describeError(err), "error", 9000);
-              return loadDecisions();
-            });
-          } }
-      ]
-    });
-  }
-
-  function openRuleModal() {
-    const hfg = ((data && data.collab) || {}).high_freq_groups || [];
-    const scopeSel = el("select", { class: "select" },
-      el("option", { value: "decisions" }, "仅待校对项（写入当前清单中匹配的未判条目）"),
-      el("option", { value: "book" }, "全书 OCR 行并保存规则（扫描整书生成/更新 L2 条目并保存 book_rules.json）")
-    );
-    const patInp = el("input", { class: "input", type: "text", placeholder: "查找内容（支持正则，匹配 A 侧原文），例如：已经" });
-    const repInp = el("input", { class: "input", type: "text", placeholder: "替换为，例如：己经" });
-    const excInp = el("input", { class: "input", type: "text", placeholder: "排除情形（遇到时不改，建议填写），例如：自己" });
-    const grpInp = el("input", { class: "input", type: "text", placeholder: "限定分组（可选），例如：已→己" });
-    const previewBox = el("div", { class: "pr-preview-table", hidden: true });
-    const summaryEl = el("div", { class: "field-hint", text: "说明：批量规则会自动跳过「需整行核对」「已锁定人工复核」和已确认的条目；请先预览结果再写入。" });
-    let lastPreview = null;
-
-    scopeSel.addEventListener("change", () => { lastPreview = null; });
-
-    const chips = el("div", { class: "pr-rule-chips" });
-    hfg.slice(0, 8).forEach((g) => {
-      const parts = String(g.group || "").split("→");
-      chips.appendChild(el("button", {
-        type: "button", class: "pr-pill",
-        onclick: () => {
-          grpInp.value = g.group || "";
-          if (parts.length === 2) {
-            patInp.value = parts[0] === "∅" ? "" : parts[0];
-            repInp.value = parts[1] === "∅" ? "" : parts[1];
-          }
-          lastPreview = null;
-        }
-      }, g.group + "（待处理 " + fmt.num(g.pending) + " / 共 " + fmt.num(g.total) + "）"));
-    });
-
-    const body = [];
-    if (hfg.length) {
-      body.push(el("div", { class: "field-hint", text: "高频错字对（出现 5 次及以上，点击自动填入）：" }));
-      body.push(chips);
-    }
-    body.push(el("label", { class: "field" },
-      el("span", { class: "field-label", text: "作用范围" }),
-      scopeSel
-    ));
-    body.push(el("div", { class: "pr-rule-form" },
-      patInp, repInp,
-      excInp, grpInp
-    ));
-    body.push(summaryEl);
-    body.push(previewBox);
-
-    function runPreview() {
-      if (!patInp.value.trim()) { toast("请填写要查找的文字或表达式", "warn"); return; }
-      previewRule(taskId, {
-        pattern: patInp.value, replacement: repInp.value,
-        exclude: excInp.value, group: grpInp.value, only: only,
-        scope: scopeSel.value
-      }).then((res) => {
-        if (!alive()) return;
-        lastPreview = res;
-        // matched = **真正会写入**的条数；表格只展示前 20 行。两者不一致时必须说出来，
-        // 否则"表里只有 20 行"会被当成"这次只改 20 条"，而实际可能写进去一百多条。
-        const shown = Math.min((res.items || []).length, 20);
-        summaryEl.textContent = "预览命中 " + fmt.num(res.matched || 0) + " 条，已排除 "
-          + fmt.num(res.excluded || 0) + " 条（清单版本 " + (res.revision ?? baseRevision) + "）"
-          + (res.matched > shown ? "；下表只预览前 " + shown + " 条，确认后将写入全部 " + fmt.num(res.matched) + " 条。" : "。");
-        clear(previewBox);
-        const items = res.items || [];
-        if (!items.length) {
-          previewBox.hidden = true;
-          return;
-        }
-        previewBox.hidden = false;
-        previewBox.appendChild(el("table", { class: "table" },
-          el("thead", null, el("tr", null,
-            el("th", { text: "位置" }), el("th", { text: "结果" }),
-            el("th", { text: "原 A" }), el("th", { text: "修改后" }))),
-          el("tbody", null, items.slice(0, 20).map((it) => el("tr", null,
-            el("td", { class: "mono", text: it.key || "" }),
-            el("td", null, it.verdict || ""),
-            el("td", null, fmt.truncate(it.A || "", 28)),
-            el("td", null, fmt.truncate(it.new || "", 28))
-          )))
-        ));
-      }).catch((err) => {
-        toast(describeError(err), "error", 9000);
-      });
-    }
-
-    openModal({
-      title: "批量按规则校对（只写入校对清单，不直接改原书）",
-      width: 780,
-      body: body,
-      actions: [
-        { label: "取消", kind: "ghost" },
-        { label: "预览匹配结果", kind: "secondary", onClick: () => { runPreview(); return false; } },
-        { label: "确认写入清单", kind: "primary", onClick: () => {
-            if (!lastPreview) { toast("请先点击「预览匹配结果」确认命中与排除条目", "warn"); return false; }
-            if (!lastPreview.matched) { toast("没有可写入的命中条目", "warn"); return false; }
-            applyRule(taskId, {
-              pattern: patInp.value, replacement: repInp.value,
-              exclude: excInp.value, group: grpInp.value, only: only,
-              scope: scopeSel.value,
-              base_revision: baseRevision, confirm: true,
-              lease_token: leaseToken || undefined,
-              actor: "rule:l2:" + actor,
-            }).then((res) => {
-              if (res && res.revision !== undefined) baseRevision = Number(res.revision) || baseRevision;
-              toast("已按规则写入 " + fmt.num(res.changed || 0) + " 条到校对清单", "success");
-              return loadDecisions();
-            }).catch((err) => {
-              toast(describeError(err), "error", 9000);
-              return loadDecisions();
-            });
-          } }
-      ]
-    });
   }
 
   function doSubmit() {
@@ -1687,63 +690,7 @@ export function mount(ctx) {
       return applyPreview(taskId);
     }).then((plan) => {
       if (!alive() || !plan) return;
-      showPreviewModal(plan);
-    });
-  }
-
-  function showPreviewModal(plan) {
-    const counts = (plan && plan.counts) || {};
-    const items = (plan && plan.items) || [];
-    const body = [];
-
-    body.push(el("div", { class: "pr-preview-grid" },
-      el("div", { class: "pr-preview-cell is-apply" },
-        el("div", { class: "pr-preview-num", text: fmt.num(counts.apply || 0) }),
-        el("div", { class: "pr-preview-lbl", text: "将改动" })),
-      el("div", { class: "pr-preview-cell is-already" },
-        el("div", { class: "pr-preview-num", text: fmt.num(counts.already || 0) }),
-        el("div", { class: "pr-preview-lbl", text: "已是目标值" })),
-      el("div", { class: "pr-preview-cell is-missing" },
-        el("div", { class: "pr-preview-num", text: fmt.num(counts.missing || 0) }),
-        el("div", { class: "pr-preview-lbl", text: "找不到对应行" })),
-      el("div", { class: "pr-preview-cell" },
-        el("div", { class: "pr-preview-num", text: fmt.num(counts.skip || 0) }),
-        el("div", { class: "pr-preview-lbl", text: "忽略" }))
-    ));
-
-    body.push(el("p", { class: "modal-text",
-      text: "确认后会将这些修改写回识别文本，并重新生成版面、Markdown 与 EPUB 成品。写入前会自动备份原文件。" }));
-
-    if (items.length) {
-      const shown = items.slice(0, 20);
-      const tbl = el("table", { class: "table" },
-        el("thead", null, el("tr", null,
-          el("th", { text: "位置" }), el("th", { text: "原内容" }), el("th", { text: "改后内容" }), el("th", { text: "说明" }))),
-        el("tbody", null, shown.map((it) => el("tr", null,
-          el("td", { class: "mono", text: it.key || "" }),
-          el("td", { text: fmt.truncate(it.old || "", 34) }),
-          el("td", { text: fmt.truncate(it.new || "", 34) }),
-          el("td", { class: "faint", text: it.reason || "" })
-        )))
-      );
-      body.push(el("div", { class: "pr-preview-table" }, tbl));
-      if (items.length > shown.length) {
-        body.push(el("p", { class: "field-hint",
-          text: "仅预览前 20 条，共 " + fmt.num(items.length) + " 条。" }));
-      }
-    }
-
-    openModal({
-      title: "确认写回并重建成品",
-      width: 780,
-      body: body,
-      actions: [
-        { label: "取消", kind: "ghost" },
-        { label: "确认写回并重建成品", kind: "primary", onClick: () => {
-            doApply();
-            return false;   // 保持弹窗，进度在页面顶部看
-          } }
-      ]
+      showPreviewModal(subCtx, plan);
     });
   }
 
