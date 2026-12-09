@@ -19,6 +19,8 @@ python bookflow.py status --all-runs --json      # 同上，机器可读（stdou
 python bookflow.py review --work runs/lacan --pending --n 20 --json   # 领一批未裁决项（切片图 + 索引）
 python bookflow.py review --parse --sheet runs/lacan/report/review-0001.json --input reply.txt --json  # P1 回复转提交 JSON
 python bookflow.py judge --work runs/lacan --input parsed.json --actor agent:claude --json            # 无头提交（带锁+L3守卫）
+python bookflow.py apply --work runs/lacan --apply --then layout,md,epub --json                       # 回填并重跑下游阶段
+python bench.py --fixture --json                                                                      # 端到端脱敏基准测试（不污染 fixture）
 ```
 
 **不要**用 `ls` 翻 `work/` 目录判断进度，也不要自己写脚本解析 `report.json` /
@@ -87,6 +89,8 @@ python bookflow.py status --work <...> --compare <before.json> --json  # 对比�
 并指出候选其实来自另外两条路——`disagree`（双引擎互证）与 `audit`（形近字清单）。
 判据是 `work/ocr_text/_textlayer.meta` 的 `usable=false`（跑过并判定不可用），
 与「还没跑」不是一回事。
+当 `decisions.json` 尚不存在或为空、而 `audit.json` 或 `report.json` 的 `fix_candidates` 已存在时，
+`next.stage` 会提示运行 `decisions` 收敛校对清单。
 
 ### 2.2 `bookflow.py doctor` — 环境自检
 
@@ -119,7 +123,12 @@ python bookflow.py review --work runs/lacan --start 20 --n 20 --from audit --til
 python bookflow.py review --work runs/lacan --only eyes|noise|all     # 按差异类型过滤（默认 eyes）
 python bookflow.py review --parse --sheet runs/lacan/report/review-0001.json --input reply.txt --out parsed.json --json
 python bookflow.py judge --work runs/lacan --input parsed.json --actor "agent:claude" --json
-python decisions.py rule --work runs/lacan --pattern "已经" --replacement "己经" --exclude "自己" [--apply --base-revision 2 --json]
+python bookflow.py judge --work runs/lacan --accept-confident --min-ratio 10 --only eyes --dry-run --json
+python bookflow.py judge --work runs/lacan --group-verdict B --group "已→己" --base-revision 2 --json
+python bookflow.py decisions --work runs/lacan --from all --merge
+python bookflow.py apply --work runs/lacan [--src ocr_fix] [--apply] [--then layout,md,epub] [--json]
+python bookflow.py ocr2 --work runs/lacan [--dst ocr_tess] [--lang chi_sim] [--psm 3] [--procs 5] [--limit-pages 20] [--force]
+python decisions.py rule --work runs/lacan --pattern "已经" --replacement "己经" --exclude "自己" [--scope decisions|book] [--apply --base-revision 2 --json]
 ```
 
 产物成对落在 `report/`：
@@ -149,6 +158,31 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 `context=1` → 2087×732 / 73 KB，`context=0` → 1762×396 / 101 KB。
 逐条拉 1500 条 ≈ 250 MB，所以**批量裁决一律用 `review` 阶段**，不要循环打 `/crop`。
 
+### 2.5 `bench.py` — 端到端成书基线基准
+
+```powershell
+python bench.py --fixture --json                        # 跑内置 7 页脱敏测试集（输出纯 JSON）
+python bench.py --work runs/lacan --json                # 跑指定工作目录（产物落临时目录，不污染原目录）
+python bench.py --fixture --json --compare base.json    # 对比基线哈希与各项指标差值
+```
+
+运行 `layout.build` + `fix.apply` + `qa.run` + `epub3.build` + `epub3.validate`，输出 `schema = "bookflow.bench"`：
+含 `elapsed_ms` / `stage_ms`、`pages`、`cjk_chars`、`toc_entries`、`matched`、
+`notes{total,linked,orphan}`、`regions{figures,tables,garbled_tables,plates,images_made,images_failed}`、
+`qa_counts`、`epub{chapters,notes,nav,files,validate_errors}`、`book_md_sha256`、`page_map_sha256`，
+以及可选 `compare{baseline,hashes_match,delta}`。
+
+### 2.6 `bookflow.py apply` / `decisions` / `ocr2` — 统一闭环命令
+
+- `bookflow.py apply --work <dir> [--src <dir>] [--decisions <path>] [--apply] [--then layout,md,epub] [--json]`：
+  默认 dry-run；带 `--apply` 时调用 `apply_decisions.py --apply`，若给 `--then`（逗号分隔阶段），
+  自动从 manifest 恢复参数/输入并按序通过 `stage_manifest` 执行（缺 `rapid_layout` 或 `--no-layout` 时告警跳过 `layout` 并继续 `md`/`epub`）；`--json` 输出纯 JSON（`schema = "bookflow.apply"`）。
+- `bookflow.py decisions --work <dir> --from <disagree|audit|queue|fix|qa|all> [--merge] [--out <path>]`：
+  `fix` 来自 `report.json` 的 `fix_candidates` + `dash_candidates`；`qa` 来自 `qa.low_score` + `qa.short_lines`；
+  `all` 合并可用候选并保留已有人工裁决与 `L3`/`conflict_locked` 锁。`bookflow.py all` 在 `audit` 之后会自动跑受保护的 `--from all --merge`（失败只告警，绝不阻塞 `epub`）。
+- `bookflow.py ocr2 --work <dir> [--dst ocr_tess] [--lang chi_sim] [--psm 3] [--tessdata ...] [--procs 5] [--limit-pages N] [--force]`：
+  包装 `run_ocr2.py` 并记录 `commands.jsonl` 与 `manifest.stages.ocr2`。
+
 ---
 
 ## 3. WebUI 接口（需要"人也在场"时用）
@@ -158,12 +192,16 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 
 | 用途 | 请求 |
 |---|---|
-| 拿一本书的状态 | `GET /api/state`（等价于 `status --json`，但只在本机服务活着时可用） |
+| 环境自检 | `GET /api/doctor`（等价于 `status.doctor()`） |
+| 探测本地 PDF | `POST /api/probe-local`（传 `pdf_path`，返回 `{path, pages, meta}`，免大文件上传） |
+| 拿全仓或单书状态 | `GET /api/state` 或 `GET /api/runs/{id}/status`（等价于 `status.book_status()`） |
 | 领待裁决清单与协同分布 | `GET /api/runs/{id}/decisions?only=eyes` 或 `GET /api/runs/{id}/collab` |
 | 提交裁决 | `POST /api/runs/{id}/decisions`，**必须带 `base_revision`**（可选 `lease_token` / `actor` / `force_l3`）；不一致 409 且一个字节不写 |
-| L2 规则预览 / 应用 | `POST /api/runs/{id}/rule/preview`、`POST /api/runs/{id}/rule/apply`（需 `base_revision` + `confirm: true`） |
+| 批量快采 / 整组裁决 | `POST /api/runs/{id}/decisions/batch`（`action="accept_confident"` 或 `"group_verdict"`，转发至 `decisions.accept_confident` / `apply_group_verdict`） |
+| L2 规则预览 / 应用 | `POST /api/runs/{id}/rule/preview`、`POST /api/runs/{id}/rule/apply`（需 `base_revision` + `confirm: true`，支持 `scope="decisions"\|"book"`） |
 | 干跑回填 | `POST /api/runs/{id}/apply/preview` |
-| 真正回填 | `POST /api/runs/{id}/apply`，**必须 `confirm: true`**，之后自动跑 layout/md/epub |
+| 真正回填 | `POST /api/runs/{id}/apply`，**必须 `confirm: true`**，转调 `bookflow.py apply --apply --then layout,md,epub` |
+| 图示与表格清单 | `GET /api/runs/{id}/figures`（取 `report.json` 的 `layout.regions.items`，缺省扫 `images/`） |
 
 409 不是"重试就好"：它意味着**另一个人或 agent 在你读完之后改过这张表**。
 正确动作是**重新拉清单、重新判断**，不是拿新 revision 把旧判定再提交一遍。

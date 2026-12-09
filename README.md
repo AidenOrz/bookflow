@@ -49,31 +49,34 @@ PDF→EPUB 其实是**两个异质任务**：像素→文字（OCR，占 80% 工
 # 先验证：& $py bookflow.py doctor   → 退出码 0 才说明必需依赖齐全
 $py = "python"
 
-# 图形界面（本地工作台：方案、处理进度、校对、成品）
+# 图形界面（本地工作台：方案、处理进度、校对、成品；Windows 也可用 start-ui.bat / .\bookflow.ps1）
 & $py bookflow.py ui
 
-# 全流程：PDF → pages → ocr → repair → layout → md → audit → epub（含弹窗脚注）
+# 全流程：PDF → pages → ocr → repair → layout → md → audit → decisions → epub（含弹窗脚注）
 & $py bookflow.py all --work ./run1 --pdf "D:/books/某书.pdf" `
     --title "书名" --author "作者" --publisher "出版社"
 
 # 只重排版（改了 layout.py 之后，秒级）
 & $py bookflow.py md --work ./run1 --title "书名"
 
-# 这本书现在到哪一步了（人读）
+# 这本书现在到哪一步了（人读 / 给 agent 读纯 JSON）
 & $py bookflow.py status --work runs/lacan
-
-# 给 agent 读：stdout 只有一份 JSON
 & $py bookflow.py status --all-runs --json
 
 # 环境自检：缺什么会让哪个阶段跑不了
 & $py bookflow.py doctor
 
-# 把待裁决项切成「一屏 20 条」的对照图 + 索引，交给多模态模型（支持 --pending/--group/--by）
+# 第二 OCR（Tesseract）与候选收敛、批量裁决、回填串联下游
+& $py bookflow.py ocr2 --work runs/lacan [--dst ocr_tess]
+& $py bookflow.py decisions --work runs/lacan --from all --merge
 & $py bookflow.py review --work runs/lacan --pending --n 20 --json
-
-# 解析模型 P1 回复文本/JSON 并无头提交到 decisions.json（带并发锁与 L3 升级保护）
 & $py bookflow.py review --parse --sheet runs/lacan/report/review-0001.json --input reply.txt --out parsed.json
 & $py bookflow.py judge --work runs/lacan --input parsed.json --actor "agent:claude" --json
+& $py bookflow.py judge --work runs/lacan --accept-confident --min-ratio 10 --dry-run --json
+& $py bookflow.py apply --work runs/lacan --apply --then layout,md,epub --json
+
+# 端到端成书基线基准（7 页合成脱敏集，不污染目录）
+& $py -X utf8 bench.py --fixture --json
 
 # 跑测试（统一缓冲输出 + 快慢分级；标准 unittest discover 同样可用）
 & $py -X utf8 tests/run.py --fast          # 日常快速回归（纯单测，跳过 HTTP/CLI/图像慢测）
@@ -103,7 +106,9 @@ $py = "python"
 | `status.py` | **状态汇总与环境自检**：一条命令说清「到哪一步、卡在哪、下一步做什么」（给人与 agent 共用） |
 | `review_sheet.py` | **待裁决项 → 一屏 N 条的对照图 + 索引**（给多模态模型的批量输入） |
 | `lease.py` | 裁决表的**交接锁**：谁现在在改这本书、改到什么时候 |
-| `tests/` | 回归测试与分级入口：`tests/run.py`（统一输出 + `--fast`/`--slow` 分级）、`tests/_tiers.py`，兼容 `unittest discover -s tests` |
+| `bench.py` | **端到端成书基线基准**：跑通 `layout` + `fix` + `qa` + `epub3`（支持 `--fixture` / `--work` / `--compare`） |
+| `start-ui.bat` / `bookflow.ps1` | Windows 一键启动器（自动探测 Python 环境并转发至 `bookflow.py`） |
+| `tests/` | 回归测试与分级入口：`tests/run.py`（统一输出 + `--fast`/`--slow` 分级）、`tests/_tiers.py`、`tests/fixtures/sample_book/`（7 页合成脱敏集），兼容 `unittest discover -s tests` |
 | `input/` `runs/` `dist/` | 输入落档 / 新书工作目录 / 交付物（均不入库） |
 | `pages/` `ocr*/` `out/` | 旧平铺布局的运行产物（已 `.gitignore`，不入库） |
 

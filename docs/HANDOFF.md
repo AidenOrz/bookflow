@@ -1,6 +1,32 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-05
+更新时间：2026-12-09
+
+## 2026-12-09：图表/表格质量修复、CLI 统一闭环、WebUI 薄壳与基线基准
+
+本轮四条线同步收口并合入验证：
+
+1. **图表、图注、表格与 EPUB3 渲染修复（`layout.py` / `run_layout.py` / `epub3.py` / `assets/style.css` / `tests/test_diagrams_tables.py`）**：
+   - `layout.py`：`_region_boxes()` 将 `>0.80 * page_area` 丢弃限制到封面页（`p["idx"] < 2`）；新增 `_merge_figure_boxes()` 合并同带（间隔 `<= 2.6 * bh` 且无正文/标题阻断）的多框图元，并吸收内部或紧邻（`<= 1.5 * bh`）的 `vision_footnote` 子标签（同时从 `extract_notes()` / `extract_star_notes()` 排除，避免生成假孤立脚注）；图题/表题去重绑定并全部写入 `gone` 防止泄入正文；复杂表格以 REG+OCR 并集框线裁成 `tbl-p%03d-%d.png`（与插图 `fig-p%03d-%d.png` 命名隔离），并输出 `report.layout.regions.items`（`kind/page/name/caption/bbox`）。
+   - `run_layout.py`：`tag_lines(lines, regions, pad=8)` 升级为交并比 IoA `>= 0.5` 优先（最小面积、最高 IoA 决胜），中心点兜底。
+   - `epub3.py` & `assets/style.css`：`MD_IMG` 捕获 alt/caption，非空时渲染 `<figure class="book-figure"><img .../><figcaption>...</figcaption></figure>`；全角空格分列且列数一致的 `>=2x2` 表格渲染为 `<div class="table-wrap"><table class="book-table">...</table></div>`，其余保持 `<pre class="table-block">`。
+2. **CLI 统一与低层预过滤/对齐（`bookflow.py` / `decisions.py` / `repair.py` / `audit.py` / `disagree.py` / `run_ocr2.py` / `status.py` / `runs.py` / `tests/test_cli_unify_and_fastfix.py`）**：
+   - `bookflow.py` 新增 `apply`（默认 dry-run，`--apply --then layout,md,epub` 从 manifest 恢复参数串联后续阶段，`--json` 输出 `schema="bookflow.apply"`）与 `ocr2` 子命令；`decisions --from` 扩展支持 `fix` / `qa` / `all`（保留人工判定与 `L3` 锁），并在 `all` 流程 `audit` 后自动执行受保护的 `stage_decisions_guarded`；`judge` 新增 `--accept-confident` 与 `--group-verdict`。
+   - `decisions.py` 新增 `from_fix_candidates()`、`from_qa()`、`homoglyph_candidates()`、`accept_confident()`、`apply_group_verdict()`，并扩展 `preview_rule()` / `apply_rule()` 支持 `scope="decisions"|"book"`（全书扫描规则持久化至 `book_rules.json`）。
+   - `repair.py` 对低置信行（`s < 0.85` 且 `elen >= 2`）补做 12px 边距单行重识别；`audit.py` 对 `CONFUSE` 去重并补充高频形近字对；`disagree.py` 增加 `_align_lines_by_y()` 几何行对齐；`run_ocr2.py` 调整 `tessdata_candidates()` 探测优先级；`status.py` / `runs.py` 在无裁决表但有 `audit.json` 或 `fix_candidates` 时引导 `next=decisions`。
+3. **WebUI 薄转发壳、前端增强与一键启动器（`webui/server.py` / `webui/static/` / `start-ui.bat` / `bookflow.ps1` / `tests/test_webui_shell.py`）**：
+   - `POST /api/runs/{id}/apply` 改为调用 `bookflow.py apply --apply --then ...`，`Job.stage_hint()` 与 `Hub._run()` 支持多阶段 SSE 动态推进；`build_argv()` 透传 `--limit-pages <N>`；`RUNNABLE` 纳入 `ocr2`、`disagree`、`decisions`。
+   - 新增 `GET /api/doctor`、`POST /api/probe-local`、`GET /api/runs/{id}/status`、`GET /api/runs/{id}/figures`、`POST /api/runs/{id}/decisions/batch`，`/rule/preview` 与 `/rule/apply` 支持 `scope="book"`。
+   - 前端新增顶栏环境状态胶囊、新建页本机路径探测、进度页 `status` 建议卡与质检工具按钮、校对页空态引导/整组采用 A/高置信快采/全书 L2 规则/网格快扫、成品页图示表格画廊与 Markdown 排版预览切换；新增 `start-ui.bat` 与 `bookflow.ps1`。
+4. **脱敏合成测试集与端到端基准工具（`bench.py` / `tests/fixtures/sample_book/` / `tests/test_bench.py`）**：
+   - 新增 7 页合成脱敏 `ocr_layout` + PNG 测试集（覆盖封面、目录、带圈脚注正文、含重复 `figure_title` 与内部 `vision_footnote` 的多框示意图、可读表格、复杂框线表格，总计约 33 KB < 150 KB）。
+   - 新增 `bench.py`（支持 `--fixture` / `--work` / `--json` / `--compare`），在临时目录跑通 `layout.build` + `fix.apply` + `qa.run` + `epub3.build` + `epub3.validate`。
+
+**实测快照（本轮实跑）**：
+- `python -X utf8 bench.py --fixture --json`：`pages=7`，`cjk_chars=459`，`toc_entries=3`，`matched=3`，`notes={total:3, linked:3, orphan:0}`，`regions={figures:2, tables:1, garbled_tables:1, images_made:2, images_failed:0}`，`epub.validate_errors=0`，两次运行 `book_md_sha256` 与 `page_map_sha256` 完全一致，fixture 目录无残留。
+- `python -X utf8 tests/run.py tests.test_bench`：`5 passed, 0 failed`。
+- `node --check webui/static/js/*.js`：全部通过（exit 0）。
+- `python -X utf8 tests/run.py --fast`（沙箱内默认 Python）：`477 passed, 0 failed, 1 errors`（唯一 error 为 `tests.test_textlayer.TestRealPdf` 访盘受沙箱权限拒绝 `E:\Downloads\...pdf`）；全仓测试统计 `fast=480 | slow=122`（共 602 条）。
 
 ## 2026-12-05（续）：测试统一输出与快慢分级（`tests/run.py`）
 
@@ -284,8 +310,7 @@ audit 老用法**逐字节不变**（有 golden 用例）。
 
 1. **1515 条真人过一轮**——这是第一份来源干净、口径明确的队列，值得验校对页的实际节奏
    （一屏能看多少条、5 行上下文够不够）。这条只能靠人。
-2. `bench.py` + 10 页 fixture 仍未做（IMPROVEMENT-PLAN §5.2 排最高优先级）。
-   在没有它之前，动 layout.py 的验收只能靠重跑真书，而四本的 OCR 中间产物不入库。
+2. ~~`bench.py` + 10 页 fixture 仍未做（IMPROVEMENT-PLAN §5.2 排最高优先级）。~~ **已落地**（2026-12-09）：见 `bench.py` 与 `tests/fixtures/sample_book/`（7 页合成脱敏集）。
 3. 脚注 a′/c2（预期 +102 条弹窗）仍未做。
 
 ### 本轮留下的四个待定（都不影响现有功能，需要拍板）

@@ -9,6 +9,8 @@
 ```powershell
 python bookflow.py ui            # 起服务并打开浏览器
 python bookflow.py ui --port 8800 --no-open
+start-ui.bat                     # Windows 一键启动（自动探测 E:\ocr-venv / .venv / venv）
+.\bookflow.ps1 ui                # PowerShell 入口（同样自动探测解释器，可透传任意子命令）
 ```
 
 前端是**纯静态文件**（`webui/static/`），由后端在 `/` 直接托管：
@@ -69,6 +71,17 @@ python bookflow.py ui --port 8800 --no-open
   前端必须给每一行都画操作入口，并把 `why_not` **写在行内**（只放 tooltip 等于没写）。
 - `pending_decisions`：`decisions.json` 里 `verdict == "?"` 的条数；没有裁决表时为 0。
 
+### GET /api/doctor
+返回环境自检结果（直接转发 `status.doctor()`）：`{ok, missing, missing_required, items, blocked_stages, python, python_version}`。
+
+### POST /api/probe-local
+校验本机 PDF 路径（不上传文件体到内存）。请求体 `{"pdf_path": "D:/books/a.pdf"}`，返回：
+`{"path": "D:\\books\\a.pdf", "pages": 310, "meta": {"title": "...", "author": "...", "publisher": "..."}}`。
+缺少 `pdf_path` 或扩展名非 `.pdf` 返回 400；文件不存在返回 404。
+
+### GET /api/runs/{id}/status
+返回单本书的状态汇总（直接转发 `status.book_status(root, repo=ROOT)`，结构与 `bookflow.py status --json` 一致）。
+
 ### POST /api/upload
 `multipart/form-data`，字段名 `file`（PDF）。落盘到 `input/<book-id>/source.pdf`。
 
@@ -101,14 +114,14 @@ python bookflow.py ui --port 8800 --no-open
   前端必须在「审批」步骤把这整份原样展示给人看。
 
 ### POST /api/runs/{id}/stages/{stage}
-只跑某个阶段（重跑用）。请求体 `{"params": {...}, "pdf": "...", "title": "..."}`，**可空**。
+只跑某个阶段（`stage ∈ render|textlayer|ocr|ocr2|repair|layout|md|verify|audit|disagree|decisions|epub`）。请求体 `{"params": {...}, "pdf": "...", "title": "..."}`（顶层或 `params` 均可带 `from_`/`from`、`merge`、`ocr_alt`、`ocr_src`、`only`、`out`、`pages`、`dst`、`lang`、`psm`、`tessdata`、`limit_pages`、`force`），**可空**。
 
 ```json
 {"job_id": "job-7", "resolved": {"text_layer": "off", "dpi": 300},
  "argv": ["bookflow.py", "md", "--work", "...", "--text-layer", "off", "--dpi", "300"]}
 ```
 
-- **参数一律从 manifest 恢复，请求体只是覆盖**。重跑界面上没有参数表单，前端发的就是
+- **参数一律从 manifest 恢复，请求体只是覆盖**。`build_argv()` 会在 `limit_pages > 0` 时透传 `--limit-pages <N>`（使 `sample` 预设真正在流水线生效）。重跑界面上没有参数表单，前端发的就是
   空对象；如果后端直接用请求参数，命令会退回命令行默认值，同一本书的重排结果和上一次
   不一样（实测：任务用 `text_layer=off` 跑的书，重跑 `md` 变成默认 `verify`，OCR 源从
   OCR 结果悄悄换成文字层）。恢复的字段见 `server.RERUN_PARAM_KEYS`。
@@ -144,6 +157,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 ```
 
 `done` 之后连接关闭。前端 `EventSource` 断开即视为终态（除非主动 abort）。
+多阶段作业（`all` 与 `apply --then ...`）会通过 `Job.stage_hint()` 随日志行单调推进 `cur` 与 `stage` SSE 事件。
 
 ### GET /api/jobs/{job_id}
 非流式状态：`{"job_id":"job-1","status":"running|done|failed|killed","rc":0,"lines":120}`。
@@ -340,11 +354,21 @@ data: {"job_id":"job-1","status":"done","rc":0}
             "high_freq_groups": [{"group": "已→己", "total": 23, "pending": 19, "samples": […]}]}}
 ```
 
+### POST /api/runs/{id}/decisions/batch
+批量校对快捷动作（薄转发到 `decisions.accept_confident()` / `decisions.apply_group_verdict()`）：
+- `{"action": "accept_confident", "min_ratio": 10.0, "only": "eyes", "dry_run": true|false, "confirm": true, "base_revision": 2, "lease_token": "...", "actor": "rule:confident"}`：
+  `dry_run=false` 时必须带 `confirm: true` 与 `base_revision`。
+- `{"action": "group_verdict", "group": "已→己", "verdict": "A|B", "only": "eyes", "confirm": true, "base_revision": 2, "lease_token": "...", "actor": "人:小王"}`：
+  必须带 `confirm: true` 与 `base_revision`，跳过 `conflict_locked` / `need_line_confirm` / `L3` 条目。并发/锁冲突均返回 409。
+
 ### POST /api/runs/{id}/rule/preview
-**干跑** L2 正则规则（作用于 `A` 侧原行，自动跳过 `need_line_confirm`、`conflict_locked` 与已裁决条目；命中 `exclude` 单独统计）。请求体 `{"pattern":"已经","replacement":"己经","exclude":"自己","group":"已→己","only":"eyes"}`，返回 `matched/excluded/excluded_sample/skipped_reasons/items/revision`。
+**干跑** L2 正则规则（自动跳过 `need_line_confirm`、`conflict_locked` 与已裁决条目；命中 `exclude` 单独统计）。请求体 `{"pattern":"已经","replacement":"己经","exclude":"自己","group":"已→己","only":"eyes","scope":"decisions|book"}`：
+- `scope="decisions"`（默认）：作用于裁决表 `A` 侧原行；
+- `scope="book"`：通过 `bookflow.ocr_dir()` 扫描全书 OCR 行并按 `exclude` 过滤。
+返回 `matched/excluded/excluded_sample/skipped_reasons/items/revision`。
 
 ### POST /api/runs/{id}/rule/apply
-批量将预览后的 L2 规则写入 `decisions.json`（不直接改 `book.md` 或页级 JSON）。请求体需带 `base_revision` 与 `confirm: true`（可选 `lease_token` / `actor`），并发/锁语义与 `POST /decisions` 一致。
+批量将预览后的 L2 规则写入 `decisions.json`（不直接改 `book.md` 或页级 JSON）。请求体需带 `base_revision` 与 `confirm: true`（可选 `lease_token` / `actor` / `scope="decisions"|"book"`），并发/锁语义与 `POST /decisions` 一致。当 `scope="book"` 且有改动时追加记录到 `<review_dir>/book_rules.json`。
 
 `base_revision` 是**硬约束**（`decisions.apply_rule()` 内部也拒绝 `None`）：一批规则动辄几十上百条，拿过期视图应用会把期间别人的裁决整片覆盖。`preview` 的 `items` 只回前 50 条便于弹窗展示，**`matched` 才是真正会写入的条数**——两者不一致时以 `matched` 为准。
 
@@ -375,7 +399,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 可选 `lease_token`：有活跃租约时不带（或带错）-> **409**。回填是**破坏性**动作
 （原地覆写页级 JSON），不能与另一边并发；这里没有 doc 在手，后端按需读一次裁决表。
 
-返回 `{"job_id": "job-9"}`，用 SSE 看进度。
+返回 `{"job_id": "job-9"}`，用 SSE 看进度。后端实际启动 `bookflow.py apply --work <root> --src <src> --apply --then <stages>`（经 `stage_manifest` 恢复参数与输入；若因 `--no-layout` 或缺 `rapid_layout` 跳过 `layout`，仍继续执行 `md,epub`）。
 默认 `then` 就是 `["layout","md","epub"]`——**缺了 layout 那一环裁决成果会被静默丢弃**。
 
 ## 5. 检视与成书
@@ -437,6 +461,19 @@ data: {"job_id":"job-1","status":"done","rc":0}
   真值 619 条），而**不重算 `book.md` 就拿不到真值**。`lower_bound` 非空时 `total` 一定小报
   ——两个字段必须一起看，想看真值走 `status.py` 或 `qa.txt`。宁可给一个标了「下界」的数，
   也不给一个看起来精确、实际少一个量级的数：后者正是这条接口最初的那个 bug（0 条）。
+
+### GET /api/runs/{id}/figures
+返回该书成书里的插图与表格画廊清单：优先读取 `report.json` 的 `layout.regions.items`，缺失时回退扫描 `images/` 目录。
+```json
+{
+  "items": [
+    {"kind": "fig", "page": 199, "name": "fig-p199-1.png", "caption": "图8.11",
+     "url": "/api/runs/runs/lacan/images?name=fig-p199-1.png",
+     "page_url": "/api/runs/runs/lacan/page?page=p-199.png"}
+  ]
+}
+```
+`kind ∈ fig | tbl_img | tbl_text`（`tbl_text` 的 `name` 与 `url` 为空串）。
 
 ### GET /api/runs/{id}/markdown?path=book.md
 返回纯文本（`text/plain; charset=utf-8`），用于「阅读预览」。

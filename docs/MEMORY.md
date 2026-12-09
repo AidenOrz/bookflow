@@ -551,3 +551,10 @@ WebUI 校对页原来用 `lease.owner !== actor` 判「锁是不是别人的（`
 - **测试默认归 `fast`，仅外部边界重型类标 `@slow`**：不要反过来要求每个快测试手动加 `@fast`——漏标会导致新单测进不了日常快测。`@slow` 只挂在真实起 `ThreadingHTTPServer`、拉 `subprocess` CLI 或重型 PIL 裁图的类上。
 - **`tests/__init__.py` 不能删**：`tests/run.py` 用 `loader.discover(start_dir=tests, top_level_dir=ROOT)` 统一按 `tests.test_*` 模块名加载，没有 `__init__.py` 会直接抛 `ImportError: Start directory is not importable`。
 - **跑全量默认加缓冲**：标准 `unittest discover -s tests` 需带 `-q -b`，否则故意触发业务告警的测试会吐出近 19 KB 噪音淹没失败现场；日常与脚本优先走 `python -X utf8 tests/run.py`（默认缓冲且支持 `--fast` / `--json`）。
+
+## 2026-12-09 补充：图表/表格修复与 CLI/WebUI 统一闭环
+
+- **多框示意图碎裂 + 内部子标签变假脚注**：实测 `runs/lacan` `p-199.png`（图8.11）被拆成 7 个碎片，内部子标签「莫比斯带」落进 `vision_footnote` 成为孤立脚注、`简易带 莫比乌斯带...` 漏进正文。修法：`_merge_figure_boxes()` 合并同带图元（间隔 `<= 2.6 * bh` 且无正文/标题阻断）并吸收内部或紧邻（`<= 1.5 * bh`）`vision_footnote`，同时把已吸收的 `vision_footnote` 从 `extract_notes()` / `extract_star_notes()` 剔除。
+- **双文字层重复图题/表题粘进正文**：`表1.1` / `表 1.1` 在 `figure_title` 内重复两行并粘连到后续段落（`图2.1第一个2类...`）。修法：`_extract_caption_groups()` 按区域或垂直重叠 >=50% 去重并择优（无多余空格、标点规范如 `表1.2` 优于 `表1,2`），将所有命中行加入 `gone`。
+- **复杂表格裁图切掉边框且与插图撞名**：旧 `plan_regions()` 按 OCR 行框裁图（`p-031` 丢掉外框线）且统一命名 `fig-p%03d-%d.png`，与同页插图撞名覆盖；另外 `_region_boxes()` 在全书所有页都丢弃 `>0.80 * page_area` 区域，误杀正文整页大图。修法：表格框取 REG 与 OCR 并集、独立命名 `tbl-p%03d-%d.png`，整页丢弃仅限 `p["idx"] < 2`（封面/扉页）。
+- **WebUI `POST /apply` 绕过 `bookflow.py` 与打样参数丢失**：此前 `POST /apply` 仅调裸 `apply_decisions.py` 而不串联 `layout,md,epub`，且 `build_argv()` 未转发 `limit_pages` 导致 `sample` 预设跑全书。修法：后端改为薄转发至 `bookflow.py apply --apply --then ...` 与 `--limit-pages <N>`，并补齐 `/api/doctor`、`/api/probe-local`、`/api/runs/{id}/status`、`/api/runs/{id}/figures`、`/api/runs/{id}/decisions/batch`。

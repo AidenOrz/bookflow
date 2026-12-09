@@ -64,41 +64,43 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 
 | 文件 | 职责 | 关键点 |
 |---|---|---|
-| `bookflow.py` | CLI 编排 | 阶段入口（含 `disagree`/`decisions`）、**按阶段**依赖自检、OCR 源新鲜度告警、`guard_disagree_source()` 源守卫（按**正文重合率**而非目录名判「这份 OCR 其实来自文字层」，见 §5 第 172 行；`stage_verify` 是**故意**用文字层当 A 侧的，不受此守卫影响） |
+| `bookflow.py` | CLI 编排 | 阶段入口（含 `apply` 串联、`ocr2`、`disagree`/`decisions --from fix\|qa\|all`、`all` 后置受保护 `decisions` 收敛、`judge` 快采/整组裁决）、**按阶段**依赖自检、OCR 源新鲜度告警、`guard_disagree_source()` 源守卫（按**正文重合率**而非目录名判「这份 OCR 其实来自文字层」，见 §5 第 172 行；`stage_verify` 是**故意**用文字层当 A 侧的，不受此守卫影响） |
 | `run_ocr.py` | 全量 OCR | 多进程；每进程一份引擎实例；GPU 自动用 DirectML |
-| `run_ocr2.py` | **第二 OCR（独立实现）** | tesseract 5.4 LSTM，与 rapidocr 的 PP-OCRv6 完全不同实现。TSV 词级结果按 block/par/line 聚行（汉字间不插空格、拉丁与混排插空格），产物走 `pagedoc` 契约，`producer` 记 tesseract + `engine{lang,psm,tessdata}`。单页失败不中断整批，但失败比例超 20% 或全失败时非 0 退出——「全失败」不能静默变成「成功但没产物」。**换引擎重跑（small→medium）不算第二 OCR**：共享字形先验，共同犯的错完全隐形 |
-| `repair.py` | 补识别 | 按「认出字数 ÷ 应有字数 < 0.62」找可疑行，单行重识别 |
-| `run_layout.py` | 版面分析 | PP-DocLayoutV3，给每行加 `region` 字段，并写 `regions[]`（图/表/脚注区），可选增强 |
+| `run_ocr2.py` | **第二 OCR（独立实现）** | tesseract 5.4 LSTM，与 rapidocr 的 PP-OCRv6 完全不同实现。TSV 词级结果按 block/par/line 聚行（汉字间不插空格、拉丁与混排插空格），产物走 `pagedoc` 契约，`producer` 记 tesseract + `engine{lang,psm,tessdata}`；`tessdata_candidates()` 按显式 → `TESSDATA_PREFIX` → `<sys.prefix>/tessdata` → `<repo>/assets/tessdata` → 工作目录 → Program Files 顺序探测。单页失败不中断整批，但失败比例超 20% 或全失败时非 0 退出——「全失败」不能静默变成「成功但没产物」。**换引擎重跑（small→medium）不算第二 OCR**：共享字形先验，共同犯的错完全隐形 |
+| `repair.py` | 补识别 | 按「认出字数 ÷ 应有字数 < 0.62」找可疑行，同时对低置信行（`s < 0.85` 且 `elen >= 2`）加 12px 边距单行重识别（`new_score > old_score + 0.08` 且长度合理才采纳） |
+| `run_layout.py` | 版面分析 | PP-DocLayoutV3，给每行加 `region` 字段，并写 `regions[]`（图/表/脚注区），可选增强；`tag_lines(lines, regions, pad=8)` 采用交并比 IoA ≥ 0.5（最小面积优先）+ 中心点兜底 |
 | `textlayer.py` | 文字层抽取 | `pdftotext -bbox` → 页级 JSON；按 **yMax** 聚行、行内空格判据、重复框去重；**叠字图层按字高拆行再合并**（`split_mixed_height_row` + `collapse_duplicate_rows`）；stdout 末尾的 `SUMMARY` 行是 CLI 契约 |
 | `outline.py` | **PDF 书签当目录** | `pypdf` 读 `/Outlines` → `{title, pdf_page, level}`。数字文本（标题不会错、页码精确、层级就是嵌套深度），本地 111 个 PDF 实测 59 个带书签。**只在书签比目录页更详细时才用**——大量书的书签只是「封面/正文」跳板（僧官制度史书签 3 条 vs 目录页 103 条）。不走自写解析器：书签常在 ObjStm 里，读不到时不会报错、只会安静返回空目录 |
-| `layout.py` | 版面与结构 | 去页眉/页码/书脊、同行合并、目录解析（**书签优先、目录页兜底**）、顺序匹配/书签锚行、合段、图/表裁图、表格可读性判定 |
+| `layout.py` | 版面与结构 | 去页眉/页码/书脊、同行合并、目录解析（**书签优先、目录页兜底**）、顺序匹配/书签锚行、合段；多框图元合并（`_merge_figure_boxes` 吸收内部/紧邻 `vision_footnote` 子标签并从脚注提取排除）、图题/表题去重绑定与 `gone` 消费、表格与插图命名隔离（`tbl-p%03d-%d.png` vs `fig-p%03d-%d.png`）与 REG+OCR 并集裁框、表格可读性判定，并在 `report.layout.regions.items` 输出画廊索引 |
 | `fix.py` | 形近字修正 | `AUTO_RULES`（整词级，错写法本身不是词）+ `CAND_RULES`（单字级，带排除表，非 `conservative` 时会落笔）；统计净改动；`--conservative-fix` 可让单字级只出候选。另有 `dash_candidates()`：破折号被认成「一一」的候选，**单独一组、任何模式都不落笔**（「一一」本身是合法词，误改风险高） |
 | `qa.py` | 质检闸门 | 空缺页、短行、低置信、段落异常、跨页断裂；`check_dashes()` 做破折号比例体检（「一一」反超「——」一个量级时标 `DASH_SUSPECT`，只告警不改正文）。合法搭配按**位置**扣除、每个「一一」至多扣一次（按词逐个 `count` 会让「一一数出」被扣两次，把真破折号一起吞掉） |
-| `audit.py` | 替换型错字候选 | 词表归属 + 形近字置换 + 边界判据 + 全书高频否决 |
+| `audit.py` | 替换型错字候选 | 词表归属 + 形近字置换（`CONFUSE` 已去重并扩充高频形近字对）+ 边界判据 + 全书高频否决 |
 | `make_review.py` | 候选图 | 把可疑行从原图裁出拼成对照图，供人工/VLM 裁决 |
-| `disagree.py` | **双引擎**分歧 | 两版 OCR 交叉比对，词频强弱比判胜负。跑完**内置分桶**（复用 `split_disagree.classify`）：`.han` 进人工队列、`.symbol`/`.align` 只作诊断。输出 `{"source":..., "candidates":[...]}`，source 记两侧目录/引擎身份/命令行，`load_any` 会带进裁决表；两侧同引擎时 `warn_if_not_two_engines()` 告警 |
+| `disagree.py` | **双引擎**分歧 | 两版 OCR 交叉比对（`_align_lines_by_y` 先做几何行对齐再走序列匹配降噪），词频强弱比判胜负。跑完**内置分桶**（复用 `split_disagree.classify`）：`.han` 进人工队列、`.symbol`/`.align` 只作诊断。输出 `{"source":..., "candidates":[...]}`，source 记两侧目录/引擎身份/命令行，`load_any` 会带进裁决表；两侧同引擎时 `warn_if_not_two_engines()` 告警 |
 | `apply_decisions.py` | 裁决回填 | 读 `decisions.json`，`key=page@y0` 稳定主键；**默认 dry-run**；整行覆盖支持多差异段；时间戳备份目录；三态判定（apply/already/missing）保证幂等 |
-| `decisions.py` | 裁决表适配与协同内核 | `from_disagree`/`from_audit`/`from_queue`/`merge`，把候选统一成 `decisions.json`；`find_cross_line()` 与 `_pick_instance()` 定位具体行与实例；`locked()` 跨进程锁文件 + 线程互斥；`submit()` 执行 revision/lease 并发检查、`history` 记录与两次改判自动升 `L3`/`conflict_locked`、停止条件遥测（`confirm_rate`/`stop_hints`）；`preview_rule()`/`apply_rule()`/`collab_stats()` 负责 L2 规则预览应用与协同统计 |
+| `decisions.py` | 裁决表适配与协同内核 | `from_disagree`/`from_audit`/`from_fix_candidates`/`from_qa`/`from_queue`/`homoglyph_candidates`/`merge`，把候选统一成 `decisions.json`；`find_cross_line()` 与 `_pick_instance()` 定位具体行与实例；`locked()` 跨进程锁文件 + 线程互斥；`submit()`、`accept_confident()`、`apply_group_verdict()` 执行 revision/lease 并发检查、`history` 记录与两次改判自动升 `L3`/`conflict_locked`、停止条件遥测；`preview_rule()`/`apply_rule()`（支持 `scope="decisions"\|"book"` 并持久化至 `book_rules.json`）与 `collab_stats()` |
 | `make_table.py` | 裁决表 ⇄ 人填表格 | `decisions.json` → Markdown 表格（按词对分组、组头一次定一组），回读只认「行 y0／判定／替换整行」三列；`--import` 校验失败整份不写 |
 | `paths.py` | **布局解析** | 三种布局判定 + 角色到路径的映射。`is_tiered()` **不看 manifest**（见 §2.1）；`backup_dir()` 把备份从被备份目录内部搬到 `work/.backup/` |
 | `manifest.py` | **本次运行的事实源** | `manifest.json` 读写：`input.sha256` 是唯一输入身份、`stages[*].status` 取 ok/degraded/failed/skipped、`params` 供 WebUI 重跑时恢复。缺失/损坏一律返回空骨架，**绝不抛** |
 | `stage_manifest.py` | 阶段记录层 | 把阶段包一层：跑前记 running、跑完按结果记 ok/failed。记录失败只告警，不挡路。换书检测已移到 `bookflow.guard_pdf_identity()`（会 `sys.exit`，不适合放在这一层） |
-| `runs.py` | run 发现与进度 | run id 白名单校验（拒绝绝对路径与路径穿越）、9 阶段状态（manifest 权威 / 旧书推断且标 `inferred`）、进度计算（**failed 不算做完**）、`stage_runnable()` 算「这一阶段现在点运行会不会当场失败」（纯文件系统检查、绝不抛，结果进 `stages[*].can_run/why_not`） |
-| `webui/server.py` | **本地 Web 后端** | 纯标准库 `http.server` + 手写路由 + SSE。作业调度、`kill_tree` 中断、行级切片图、`decisions.submit()` 与 `/collab`、`/rule/preview`、`/rule/apply` 接口；`restore_params()`/`restore_input()`、`record_command()`。契约见 `webui/API.md` |
-| `webui/static/` | **本地 Web 前端** | 原生 ES module，零构建零依赖，浅色主题。五页：任务列表 / 新建任务 / 处理进度 / 校对（租约锁定接管、`by`/`at`/`history`/`L3` 展示、阶段筛选、L2 规则批量弹窗）/ 成品（含 `qa.lower_bound` 标注）。样式分 `css/base.css` + `css/view-*.css`；`js/keys.js` + `js/settings.js` 管理改键；规范见 [UI-DESIGN.md](UI-DESIGN.md) |
+| `runs.py` | run 发现与进度 | run id 白名单校验（拒绝绝对路径与路径穿越）、9 阶段状态（manifest 权威 / 旧书推断且标 `inferred`）、进度计算（**failed 不算做完**）、`stage_runnable()`（含 `ocr2`/`disagree`/`decisions`）算「这一阶段现在点运行会不会当场失败」（纯文件系统检查、绝不抛，结果进 `stages[*].can_run/why_not`） |
+| `webui/server.py` | **本地 Web 薄转发壳** | 纯标准库 `http.server` + 手写路由 + SSE。`/api/doctor`、`/api/probe-local`、`/api/runs/{id}/status`、`/api/runs/{id}/figures`、`/api/runs/{id}/decisions/batch`、`POST /apply` 转调 `bookflow.py apply --then ...`、`build_argv` 转发 `--limit-pages`；作业调度与 `kill_tree` 中断；`restore_params()`/`restore_input()`、`record_command()`。契约见 `webui/API.md` |
+| `webui/static/` | **本地 Web 前端** | 原生 ES module，零构建零依赖，浅色主题。五页：任务列表（含顶栏环境自检胶囊）/ 新建任务（支持上传与本机路径探测）/ 处理进度（顶部 `status` 建议卡 + `ocr2`/`disagree`/`decisions` 工具）/ 校对（租约锁定接管、`by`/`at`/`history`/`L3`、整组采用 A/B、高置信快采、全书 L2 规则、网格快扫）/ 成品（图示与表格画廊原页比对、QA 页码跳转、Markdown 排版预览/源码切换）。规范见 [UI-DESIGN.md](UI-DESIGN.md) |
+| `start-ui.bat` / `bookflow.ps1` | **Windows 一键启动器** | 自动探测 `E:\ocr-venv` / `.venv` / `venv` / `python`，启动 WebUI 或透传 `bookflow.py` CLI 参数 |
 | `tools/migrate_layout.py` | 布局迁移 | 平铺 → 分层，默认预演；`--apply` 写 `.migration-<ts>.json`，`--rollback` 按记录搬回 |
 | `tools/split_disagree.py` | **裁决候选三分类** | 把候选拆成 `han`（汉字差异，进人工队列）/`symbol`（符号、拉丁、数字，词表结构上判不出）/`align`（两版断行错位，不存在「哪个字对」）。判据复用 `make_table.segs`，阈值与 `disagree.judge()` 同口径（>3 跳过）；默认预演，`--prune` 只摘 `status=pending` 且 `verdict='?'` 的条目并先备份 |
 | `cover.py` | 封面 | 从首页裁封面，按墨迹密度去水印带；不合适的页返回 None；`alt` 属性走 `epub3.esc_attr` |
 | `make_md.py` | md 阶段入口 | 调 layout → fix → qa，三个产物原子写 |
-| `epub3.py` | EPUB3 构建 | 章节切分、nav/ncx、封面、**弹窗脚注渲染**、自校验 |
+| `epub3.py` | EPUB3 构建 | 章节切分、nav/ncx、封面、**弹窗脚注渲染**、带图注 `<figure class="book-figure"><figcaption>`、对齐表格转 `<table class="book-table">`（非对齐保留 `<pre class="table-block">`）、自校验 |
 | `make_epub.py` | epub 阶段入口 | `epub3.py` 的 CLI |
 | `qa.py` / `check_epub.py` | 校验 | 成书前闸门（含脚注完整性）/ EPUB 包结构自校验 |
 | `stdio.py` | 输出编码 | `utf8_stdio()`：把 stdout/stderr 强制成 UTF-8 且 `errors="replace"`。**所有会打印用户文本的脚本入口都要调**（有测试扫源码）。Windows 子进程默认 GBK，一个非 GBK 字符就能让脚本崩在半路 |
 | `jsonio.py` | IO 工具 | with 包住句柄；写临时文件再 rename。**所有**产物写入都该走它（含 `audit` / `disagree` / `cmp_ocr`），页级 JSON 走 `pagedoc.write` |
 | `pagedoc.py` | **数据契约** | 页级 JSON 与 report.json 的 `schema`/`schema_version`/`producer`；老文件兼容、新版本拒绝；`stamp`/`read`/`check`/`describe` |
-| `status.py` | **状态汇总与自检（给人与 agent 共用）** | 一条命令回答「跑到哪、卡在哪、下一步做什么」。数据来源逐项复用 `runs.stage_list()` / `paths` / `decisions` / `bookflow.ocr_dir()`，**不重写任何判据**。除了两支对比 report.json 与 book.md、行号转 PDF 页码之外，还汇总 `decisions` 的人/AI/规则协同分布（`collab`/`levels`/`high_freq_groups`），并支持 `--compare <快照>` 输出回填/重编前后验收差值。**只有必经阶段（`ESSENTIAL`）的 failed 才置 `blocked`**，可选阶段失败报 `optional_stage_failed`/warn；纯扫描书报 `verify_not_applicable` 并指出候选的两条真出路。`--json` 时 stdout 只有一份 JSON；退出码 0/2/3 各有语义 |
+| `status.py` | **状态汇总与自检（给人与 agent 共用）** | 一条命令回答「跑到哪、卡在哪、下一步做什么」。提供 `book_status()` 与 `doctor()` 供 CLI 与 WebUI 共用。数据来源逐项复用 `runs.stage_list()` / `paths` / `decisions` / `bookflow.ocr_dir()`，**不重写任何判据**。除了两支对比 report.json 与 book.md、行号转 PDF 页码之外，还汇总 `decisions` 的人/AI/规则协同分布（`collab`/`levels`/`high_freq_groups`），并支持 `--compare <快照>` 输出回填/重编前后验收差值。**只有必经阶段（`ESSENTIAL`）的 failed 才置 `blocked`**，可选阶段失败报 `optional_stage_failed`/warn；纯扫描书报 `verify_not_applicable` 并指出候选的两条真出路；无裁决表但有 `audit`/`fix_candidates` 时 `next` 指向 `decisions`。`--json` 时 stdout 只有一份 JSON；退出码 0/2/3 各有语义 |
 | `review_sheet.py` | **待裁决项 → 一屏 N 条对照图 + P1 解析** | 竖拼 `review-NNNN.png` + 索引 `review-NNNN.json`（`tiles[].no` 与图上编号一致、附带 `group`/`level`/`need_line_confirm`/`occ`/`by`，`skipped[]` 记定位失败及原因）。支持 `--pending`/`--group`/`--by` 协同过滤；裁图**复用 `webui.server.crop_png()`** 并优先 `decisions.source.a` 目录；`parse` 子命令（`bookflow.py review --parse`）把模型 P1 文本/JSON 回复结合索引转成 `judge` 提交 JSON（`need_line_confirm` 命中 A/B 自动降级 `? + L3`） |
 | `lease.py` | **裁决表交接锁** | `decisions.json` 顶层可选 `lease{owner,role,token,since,expires,ttl_minutes,keys,took_over_from}`。语义边界：租约回答「谁在改」，`revision` 回答「内容改过几次」，**两者正交**（acquire 不推高 revision）。过期视为无人持有但如实报 `expired`，`force` 抢占记 `took_over_from` |
+| `bench.py` | **端到端成书基线基准** | 在临时目录运行 `layout.build` + `fix.apply` + `qa.run` + `epub3.build` + `epub3.validate`，支持 `--fixture`（内置 `tests/fixtures/sample_book` 7 页合成脱敏集）、`--work`、`--json`、`--compare`，输出耗时、规模、脚注、图表、全量 QA 计数及 `book_md_sha256` / `page_map_sha256` |
 | `tests/run.py` / `tests/_tiers.py` | **统一测试入口与快慢分级** | 封装 `UnifiedResult`（统一缓冲通过用例的 stdout/stderr，仅失败时吐捕获日志与 traceback），支持 `--fast`/`--slow`/`--all`、`--json`（`bookflow.test_run`）、`-k`、`--list`、`--raw` 与 `--top` 最慢模块统计。默认新用例自动归 `fast`，仅真实 HTTP 服务 / CLI 子进程 / 重型图像类标 `@slow`；`tests/__init__.py` 保证 `discover(top_level_dir=ROOT)` 与 `unittest discover -s tests` 双口兼容 |
 
 ## 4. 数据契约
@@ -127,7 +129,8 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 `pagedoc.stamp(doc, pagedoc.producer(name, version))` 再写盘。`producer.name` 取值：
 `rapidocr` / `rapidocr-repair` / `pp_doc_layoutv3` / `pdftotext`。
 
-`out/report.json` 用 `pagedoc.stamp_report()`，schema 为 `bookflow.report`。
+`out/report.json` 用 `pagedoc.stamp_report()`，schema 为 `bookflow.report`。其中 `layout.regions.items` 记录全书图/表清单，结构为：
+`[{"kind": "fig"|"tbl_img"|"tbl_text", "page": <1基页号>, "name": "<裁图文件名或''>", "caption": "<去重图注/表注>", "bbox": [x0, y0, x1, y1]}]`，供 WebUI 画廊与回归核对使用。
 
 **两条硬约束**：
 
@@ -251,7 +254,8 @@ pandoc 3.8 本机可用，实测同一份 `book.md`（556 KB EPUB，0.68 s）它
 
 ## 7. 已知限制
 
-- 双栏、表格、公式不做结构化重建，按行流式输出。插图裁得出、表格聚成块，但不还原列结构。
+- 双栏与复杂数学公式不做语义级重建（公式与不规则表格按区域裁图保留原貌）。列数一致（≥2×2 全角空格分列）的可读表格在 EPUB3 中渲染为 HTML `<table class="book-table">`；列数乱跳或带复杂框线的表格按 REG+OCR 并集框线裁成 `tbl-*.png`，确保边框完整且不与同页插图撞名。
+- 同带多框合成示意图由 `_merge_figure_boxes()` 合并，内部或紧邻 `vision_footnote` 子标签一并吸收并从脚注通道剔除，图题/表题去重绑定并消费至 `gone`，不再漏成孤立脚注或粘进正文。
 - **插图裁切依赖 `pages/`**：`prune` 阶段删掉页图后重跑 `md`，图会降级成 table 块（文字不丢，图没了）。
 - ~~页顶/页底窄短行规则会丢真正文~~ **已修**（2026-11-16）：删掉位置判据、只拦「非文字碎片」；
   判据与实测见第 5 节。修前僧官丢 61 行/453 汉字，修后回归正文。
