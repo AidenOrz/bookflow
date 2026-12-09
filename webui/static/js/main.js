@@ -2,8 +2,8 @@
 // 路由与术语见 docs/UI-DESIGN.md §1：
 //   #/tasks  任务列表 | #/new  新建任务 | #/task/:id  处理进度
 //   #/task/:id/proofread  校对 | #/task/:id/output  成品
-import { el, clear, toast, errorBar, skeleton } from "./ui.js";
-import { getState, describeError } from "./api.js";
+import { el, clear, toast, errorBar, skeleton, openModal } from "./ui.js";
+import { getState, getDoctor, describeError } from "./api.js";
 import * as tasksView from "./tasks.js";
 import * as newView from "./new.js";
 import * as progressView from "./progress.js";
@@ -14,10 +14,105 @@ import { openSettings } from "./settings.js";
 // ---- 全局 store ----
 export const store = {
   state: null,
+  doctor: null,
   loading: false,
   error: null,
   lastLoadedAt: 0
 };
+
+let doctorPromise = null;
+
+export function loadDoctor(force) {
+  if (doctorPromise && !force) return doctorPromise;
+  if (!force && store.doctor) return Promise.resolve(store.doctor);
+  doctorPromise = getDoctor().then((doc) => {
+    store.doctor = doc || {};
+    doctorPromise = null;
+    renderHeader();
+    return store.doctor;
+  }).catch(() => {
+    doctorPromise = null;
+    return null;
+  });
+  return doctorPromise;
+}
+
+function openDoctorModal() {
+  const host = el("div", { class: "doc-modal" });
+
+  function paint(doc) {
+    clear(host);
+    if (!doc) {
+      host.appendChild(el("p", { class: "modal-text", text: "正在检测本地环境…" }));
+      return;
+    }
+    const items = Array.isArray(doc.items) ? doc.items : [];
+    const reqMiss = Array.isArray(doc.missing_required) ? doc.missing_required : [];
+    const blocked = doc.blocked_stages || {};
+    const blockedKeys = Object.keys(blocked);
+
+    host.appendChild(el("div", { class: "doc-summary " + (doc.ok ? "is-ok" : "is-bad") },
+      el("span", { class: "badge " + (doc.ok ? "badge-ok" : "badge-danger"),
+        text: doc.ok ? "必需依赖齐全" : ("缺少 " + reqMiss.length + " 项必需依赖") }),
+      el("span", { class: "mono xs faint",
+        text: "Python " + (doc.python_version || "") + (doc.python ? " · " + doc.python : "") })
+    ));
+
+    if (blockedKeys.length) {
+      host.appendChild(el("p", { class: "modal-text",
+        text: "受阻阶段：" + blockedKeys.map((s) => s + "（缺 " + (blocked[s] || []).join("、") + "）").join("；") }));
+    }
+
+    const tbody = el("tbody");
+    items.forEach((it) => {
+      const stBadge = it.ok
+        ? el("span", { class: "badge badge-ok", text: "已就绪" })
+        : el("span", { class: "badge " + (it.optional ? "badge-warn" : "badge-danger"),
+            text: it.optional ? "可选缺失" : "必需缺失" });
+      const fixNode = it.ok
+        ? el("span", { class: "mono xs faint", text: it.path || "—" })
+        : el("code", { class: "doc-fix mono xs", text: it.fix || "请检查安装" });
+      tbody.appendChild(el("tr", null,
+        el("td", { class: "mono", text: it.name || "" }),
+        el("td", null, stBadge),
+        el("td", { class: "muted", text: it.why || "" }),
+        el("td", { class: "mono xs faint", text: Array.isArray(it.stages) ? it.stages.join(", ") : "" }),
+        el("td", null, fixNode)
+      ));
+    });
+    host.appendChild(el("div", { class: "doc-table-wrap" },
+      el("table", { class: "table doc-table" },
+        el("thead", null, el("tr", null,
+          el("th", { text: "依赖" }),
+          el("th", { style: { width: "90px" }, text: "状态" }),
+          el("th", { text: "用途" }),
+          el("th", { text: "影响阶段" }),
+          el("th", { text: "安装 / 路径" })
+        )),
+        tbody
+      )
+    ));
+  }
+
+  paint(store.doctor);
+  if (!store.doctor) {
+    loadDoctor(true).then((doc) => paint(doc || {}));
+  }
+
+  openModal({
+    title: "本地环境自检（doctor）",
+    width: 780,
+    body: [host],
+    actions: [
+      { label: "重新检测", kind: "ghost", onClick: () => {
+          paint(null);
+          loadDoctor(true).then((doc) => paint(doc || {}));
+          return false;
+        } },
+      { label: "关闭", kind: "primary" }
+    ]
+  });
+}
 
 let loadPromise = null;
 
@@ -86,11 +181,37 @@ function renderHeader() {
   });
   bar.appendChild(nav);
 
+  const doc = store.doctor;
+  let envClass = "env-pill";
+  let envText = "环境自检";
+  let envTitle = "查看 Python 与外部依赖状态";
+  if (doc) {
+    if (doc.ok) {
+      const optMiss = Array.isArray(doc.missing) ? doc.missing.length : 0;
+      envClass += " is-ok";
+      envText = optMiss ? "环境就绪（可选缺 " + optMiss + "）" : "环境就绪";
+      envTitle = optMiss ? "必需依赖齐全；可选依赖缺失：" + doc.missing.join(", ") : "所有必需与可选依赖已就绪";
+    } else {
+      const reqN = Array.isArray(doc.missing_required) ? doc.missing_required.length : 0;
+      envClass += " is-bad";
+      envText = "缺依赖 " + reqN + " 项";
+      envTitle = "缺少必需依赖：" + (doc.missing_required || []).join(", ") + "（点击查看安装命令）";
+    }
+  }
+
   bar.appendChild(el("div", { class: "topbar-right" },
     st.cwd ? el("span", { class: "chip", title: "当前工作目录", text: st.cwd }) : null,
     el("button", {
+      class: envClass, type: "button", title: envTitle,
+      onclick: () => openDoctorModal()
+    },
+      el("span", { class: "env-pill-dot" }),
+      el("span", { text: envText })
+    ),
+    el("button", {
       class: "btn btn-ghost btn-sm", type: "button", title: "刷新全部任务状态",
       onclick: () => {
+        loadDoctor(true);
         loadState(true).then(() => { navigate(location.hash, true); })
           .catch((e) => toast(describeError(e), "error"));
       }
@@ -295,6 +416,7 @@ function boot() {
   }
   renderHeader();
   loadState(true).catch(() => { /* 首屏失败交给页面自己显示 */ });
+  loadDoctor(false);
   window.addEventListener("hashchange", route);
   window.addEventListener("error", (ev) => {
     if (ev && ev.message) toast("脚本错误：" + ev.message, "error", 7000);

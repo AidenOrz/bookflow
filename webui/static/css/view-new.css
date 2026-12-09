@@ -57,7 +57,20 @@
 .nw-inline-error:empty { display: none; }
 .nw-inline-error .errorbar { margin: 0; }
 
-/* ---------- 步骤 1：上传 ---------- */
+/* ---------- 步骤 1：上传 / 本机路径 ---------- */
+.nw-source-tabs { align-self: flex-start; }
+.nw-local {
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+.nw-local .field { margin-bottom: 0; }
+.nw-local-row {
+  display: flex; align-items: center; gap: var(--sp-2);
+}
+.nw-local-row .input { flex: 1 1 auto; min-width: 0; }
+
 .nw-drop {
   display: flex; flex-direction: column; align-items: center; gap: var(--sp-2);
   padding: var(--sp-6) var(--sp-5);

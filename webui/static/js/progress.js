@@ -4,7 +4,18 @@
 import { el, clear, fmt, toast, confirmDialog, emptyState, progressBar,
          STAGES, STAGE_LABELS, STAGE_HINTS, STATUS_LABELS, statusClass,
          stageOf } from "./ui.js";
-import { openJobStream, abortRun, rerunStage, jobStatus, describeError } from "./api.js";
+import { openJobStream, abortRun, rerunStage, jobStatus, getRunStatus, describeError } from "./api.js";
+
+const EXTRA_STAGE_LABELS = {
+  apply: "写回裁决",
+  ocr2: "第二引擎 OCR",
+  disagree: "双引擎交叉比对",
+  decisions: "校对清单"
+};
+
+function stageLabel(s) {
+  return STAGE_LABELS[s] || EXTRA_STAGE_LABELS[s] || s;
+}
 
 const MAX_LOG_LINES = 3000;
 
@@ -66,6 +77,7 @@ export function mount(ctx) {
   let tickTimer = null;
   let liveFrom = 0;                // 当前阶段在本页开始计时的时刻
   const liveStages = {};           // stage -> {status, percent, page, total}
+  let statusData = null;           // 来自 GET /api/runs/{id}/status 的汇总建议
 
   // ---------- 顶部 ----------
   const titleNode = el("h1", { class: "page-title", text: task.title || taskId });
@@ -90,6 +102,82 @@ export function mount(ctx) {
     )
   ));
 
+  // ---------- 下一步建议卡（由 GET /api/runs/{id}/status 驱动） ----------
+  const nextCard = el("section", { class: "card pg-next", hidden: true });
+
+  function renderNextCard() {
+    clear(nextCard);
+    if (!statusData || !statusData.next) {
+      nextCard.hidden = true;
+      return;
+    }
+    const nxt = statusData.next || {};
+    const decInfo = statusData.decisions || {};
+    const probs = Array.isArray(statusData.problems) ? statusData.problems : [];
+    const alerts = probs.filter((p) => p && (p.level === "error" || p.level === "warn"));
+    const blocked = !!statusData.blocked;
+
+    nextCard.hidden = false;
+    nextCard.className = "card pg-next" + (blocked ? " is-blocked" : (nxt.stage === "" ? " is-done" : ""));
+
+    let actionNode = null;
+    if (nxt.stage === "decisions") {
+      if (decInfo.present === false) {
+        actionNode = el("button", {
+          class: "btn btn-primary", type: "button",
+          onclick: (ev) => runToolStage("decisions", "生成校对清单", { from_: "all", merge: true }, ev.currentTarget)
+        }, "一键生成校对清单");
+      } else {
+        actionNode = el("a", { class: "btn btn-primary", href: taskHash(taskId, "proofread") }, "前往校对");
+      }
+    } else if (nxt.stage && nxt.can_run) {
+      const rec = stageOf(task, nxt.stage);
+      const isMiss = (rec.status || "missing") === "missing";
+      actionNode = el("button", {
+        class: "btn btn-primary", type: "button",
+        onclick: (ev) => doRerun(nxt.stage, ev.currentTarget, isMiss ? "run" : "rerun")
+      }, "一键运行「" + stageLabel(nxt.stage) + "」");
+    } else if (nxt.stage && !nxt.can_run) {
+      actionNode = el("button", {
+        class: "btn", type: "button", disabled: true,
+        title: nxt.why_not || "当前阶段前置条件未满足"
+      }, "暂不可运行");
+    } else if (!nxt.stage && task.has_epub) {
+      actionNode = el("a", { class: "btn btn-primary", href: taskHash(taskId, "output") }, "查看成品");
+    }
+
+    const headRow = el("div", { class: "pg-next-row" },
+      el("div", { class: "pg-next-main" },
+        el("div", { class: "pg-next-title" },
+          el("span", { class: "badge " + (blocked ? "badge-danger" : (nxt.stage ? "badge-accent" : "badge-ok")),
+            text: "下一步建议" }),
+          nxt.stage ? el("span", { class: "mono xs faint", text: stageLabel(nxt.stage) }) : null
+        ),
+        el("div", { class: "pg-next-say", text: nxt.say || "请查看各阶段状态。" })
+      ),
+      actionNode ? el("div", { class: "pg-next-action" }, actionNode) : null
+    );
+    nextCard.appendChild(headRow);
+
+    if (alerts.length) {
+      const list = el("ul", { class: "pg-next-problems" });
+      alerts.slice(0, 3).forEach((p) => {
+        list.appendChild(el("li", { class: "is-" + p.level, text: (p.level === "error" ? "[阻断] " : "[提示] ") + p.say }));
+      });
+      nextCard.appendChild(list);
+    }
+  }
+
+  function loadStatusCard() {
+    return getRunStatus(taskId).then((st) => {
+      if (!ctx.alive()) return;
+      statusData = st || null;
+      renderNextCard();
+    }).catch(() => {
+      /* 状态接口失败时不打断时间线 */
+    });
+  }
+
   // ---------- 待校对提示卡 ----------
   const notice = el("section", { class: "pg-notice", hidden: true });
   const noticeText = el("div", { class: "pg-notice-text" });
@@ -110,7 +198,7 @@ export function mount(ctx) {
     }
   }
 
-  // ---------- 左栏：阶段时间线 ----------
+  // ---------- 左栏：阶段时间线 + 校对与质检工具 ----------
   const timeline = el("div", { class: "pg-timeline" });
   const timelineCard = el("section", { class: "card pg-timeline-card" },
     el("div", { class: "card-head" },
@@ -118,6 +206,70 @@ export function mount(ctx) {
       el("span", { class: "card-sub", text: "共 9 个阶段" })
     ),
     timeline
+  );
+
+  function pickOcrAltDir() {
+    const dirs = (statusData && statusData.ocr && Array.isArray(statusData.ocr.dirs))
+      ? statusData.ocr.dirs.map((d) => d && d.name).filter(Boolean)
+      : [];
+    if (dirs.indexOf("ocr_tess") >= 0) return "ocr_tess";
+    if (dirs.indexOf("ocr_alt") >= 0) return "ocr_alt";
+    return "ocr_tess";
+  }
+
+  async function runToolStage(stage, title, params, btn) {
+    const msgs = {
+      ocr2: "将使用 Tesseract 对全书页面执行第二引擎 OCR（输出到 ocr_tess/），用于双引擎交叉比对。确定开始吗？",
+      disagree: "将对比主 OCR 与第二引擎 OCR（" + (params.ocr_alt || "ocr_tess") + "）的结果，找出分歧候选。确定开始吗？",
+      decisions: "将汇总现有分歧、形近字审核（audit）、自动修复候选（fix）与质检异常，生成或合并校对清单（保留已有人工裁决与 L3 锁定）。确定继续吗？"
+    };
+    const ok = await confirmDialog({
+      title: title,
+      message: msgs[stage] || ("确定运行「" + title + "」吗？"),
+      confirmText: "开始运行",
+      cancelText: "取消"
+    });
+    if (!ok || !ctx.alive()) return;
+    const origText = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
+    try {
+      const res = await rerunStage(taskId, stage, { params: params || {} });
+      const jid = res && res.job_id ? String(res.job_id) : "";
+      if (!jid) {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+        toast("未获取到任务执行编号，暂时无法跟踪实时日志", "error", 8000);
+        return;
+      }
+      toast("已启动「" + title + "」，正在进入日志面板", "success");
+      ctx.navigate(taskHash(taskId) + "?job=" + encodeURIComponent(jid));
+    } catch (err) {
+      if (btn && ctx.alive()) { btn.disabled = false; btn.textContent = origText; }
+      if (ctx.alive()) toast("启动失败：" + describeError(err), "error", 9000);
+    }
+  }
+
+  const toolsCard = el("section", { class: "card pg-tools-card" },
+    el("div", { class: "card-head" },
+      el("h2", { class: "card-title", text: "校对与质检工具" }),
+      el("span", { class: "card-sub", text: "独立辅助流程" })
+    ),
+    el("div", { class: "card-body pg-tools-list" },
+      el("button", {
+        class: "btn btn-sm pg-tool-btn", type: "button",
+        title: "运行 Tesseract 第二引擎 OCR（产出 ocr_tess/）",
+        onclick: (ev) => runToolStage("ocr2", "运行第二引擎 OCR", {}, ev.currentTarget)
+      }, "运行第二引擎 OCR (ocr2)"),
+      el("button", {
+        class: "btn btn-sm pg-tool-btn", type: "button",
+        title: "主 OCR 与第二引擎 OCR 交叉比对",
+        onclick: (ev) => runToolStage("disagree", "双引擎交叉比对", { ocr_alt: pickOcrAltDir() }, ev.currentTarget)
+      }, "双引擎交叉比对 (disagree)"),
+      el("button", {
+        class: "btn btn-sm btn-primary pg-tool-btn", type: "button",
+        title: "汇总 audit / fix / qa / disagree 生成或合并校对清单",
+        onclick: (ev) => runToolStage("decisions", "生成/合并校对清单", { from_: "all", merge: true }, ev.currentTarget)
+      }, "生成/合并校对清单 (decisions --from all)")
+    )
   );
 
   function stageHint(name, rec) {
@@ -357,12 +509,12 @@ export function mount(ctx) {
 
   function appendLog(data) {
     if (!data) return;
-    const stageName = data.stage ? (STAGE_LABELS[data.stage] || data.stage) : "";
+    const lbl = data.stage ? stageLabel(data.stage) : "";
     appendRow(el("div", { class: "pg-log-line" },
       el("span", { class: "pg-log-t", text: data.t ? fmt.time(data.t) : "" }),
       el("span", {
         class: "pg-log-tag" + (data.stage ? "" : " is-empty"),
-        text: stageName || "—"
+        text: lbl || "—"
       }),
       el("span", { class: "pg-log-text", text: data.line === undefined || data.line === null ? "" : String(data.line) })
     ));
@@ -410,6 +562,7 @@ export function mount(ctx) {
       const found = ctx.findRun(taskId);
       if (found) task = found;
       renderAll();
+      loadStatusCard();
       toast("状态已更新", "success");
     } catch (err) {
       if (ctx.alive()) toast("刷新状态失败：" + describeError(err), "error", 8000);
@@ -424,6 +577,7 @@ export function mount(ctx) {
       const found = ctx.findRun(taskId);
       if (found) task = found;
       renderAll();
+      loadStatusCard();
     }).catch((err) => {
       if (ctx.alive()) toast("刷新状态失败：" + describeError(err), "error", 8000);
     });
@@ -539,14 +693,14 @@ export function mount(ctx) {
         };
         if (prev.status !== "running" && data.status === "running") {
           liveFrom = Date.now();
-          appendSys("开始「" + (STAGE_LABELS[data.stage] || data.stage) + "」", "");
+          appendSys("开始「" + stageLabel(data.stage) + "」", "");
         }
         renderHead();
         renderTimeline();
       },
       done: (data) => {
         const status = data && data.status ? data.status : "";
-        const label = data && data.stage ? (STAGE_LABELS[data.stage] || data.stage) : "阶段";
+        const label = data && data.stage ? stageLabel(data.stage) : "阶段";
         if (data && data.stage) liveStages[data.stage] = { status: status || "ok" };
         appendSys(label + " 结束：" + (STATUS_LABELS[status] || status || "未知") +
           (data && data.elapsed !== undefined && data.elapsed !== null ? "，用时 " + fmt.dur(data.elapsed) : "") +
@@ -607,17 +761,21 @@ export function mount(ctx) {
   }
 
   // ---------- 组装 ----------
-  const layout = el("div", { class: "pg-layout" }, timelineCard, logCard);
+  const leftCol = el("div", { class: "pg-left" }, timelineCard, toolsCard);
+  const layout = el("div", { class: "pg-layout" }, leftCol, logCard);
 
   function renderAll() {
     renderHead();
     renderTimeline();
     renderNotice();
+    renderNextCard();
   }
 
+  root.appendChild(nextCard);
   root.appendChild(notice);
   root.appendChild(layout);
   renderAll();
+  loadStatusCard();
 
   if (jobId) {
     connect(jobId);

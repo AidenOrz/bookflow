@@ -2,7 +2,7 @@
 // 契约见 webui/API.md（POST /api/upload、POST /api/runs）；设计见 docs/UI-DESIGN.md §4.2。
 // 第三步是确认闸门：把方案与高级参数合并后的**最终生效参数**逐项摊开给人核对。
 import { el, clear, fmt, toast, errorBar } from "./ui.js";
-import { uploadPdf, createRun, describeError } from "./api.js";
+import { uploadPdf, probeLocalPdf, createRun, describeError } from "./api.js";
 import { PARAM_ORDER, paramLabel, formatParamValue } from "./params.js";
 
 const STEP_TITLES = ["来源", "书目与方案", "确认"];
@@ -153,7 +153,10 @@ export function mount(ctx) {
   const panel2 = el("section", { class: "card nw-panel", tabindex: "-1", dataset: { step: "2" }, hidden: true });
   const panel3 = el("section", { class: "card nw-panel", tabindex: "-1", dataset: { step: "3" }, hidden: true });
 
-  // --- 1.1 上传区 ---
+  // --- 1.1 上传区与本机路径切换 ---
+  let sourceTab = "upload";   // "upload" | "local"
+  const sourceSeg = el("div", { class: "segmented nw-source-tabs" });
+
   const fileInput = el("input", {
     type: "file", accept: ".pdf,application/pdf", class: "nw-file-input", hidden: true,
     onchange: (ev) => {
@@ -207,7 +210,47 @@ export function mount(ctx) {
     doUpload(f);
   });
 
-  // --- 1.2 已上传结果 ---
+  // --- 1.1b 本机路径探测区 ---
+  const localPathInput = el("input", {
+    class: "input mono", type: "text",
+    placeholder: "例如：E:\\books\\sample.pdf 或 input/lacan/source.pdf",
+    onkeydown: (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); doProbeLocal(); }
+    }
+  });
+  const probeBtn = el("button", {
+    class: "btn btn-primary", type: "button",
+    onclick: () => doProbeLocal()
+  }, "读取文件信息");
+  const localBox = el("div", { class: "nw-local", hidden: true },
+    el("label", { class: "field" },
+      el("span", { class: "field-label", text: "本机 PDF 路径（不上传复制，直接读取页数与元信息）" }),
+      el("div", { class: "nw-local-row" }, localPathInput, probeBtn),
+      el("span", { class: "field-hint", text: "支持完整本机路径（如 E:\\books\\xxx.pdf）或相对仓库根目录的路径。适合几百 MB 的大扫描 PDF。" })
+    )
+  );
+
+  function syncSourceTabs() {
+    clear(sourceSeg);
+    [["upload", "上传 PDF"], ["local", "选择本机路径"]].forEach(([id, lbl]) => {
+      sourceSeg.appendChild(el("button", {
+        type: "button",
+        class: sourceTab === id ? "active" : "",
+        onclick: () => {
+          if (sourceTab === id) return;
+          sourceTab = id;
+          step1Error.hidden = true;
+          syncSourceTabs();
+          if (id === "local") setTimeout(() => localPathInput.focus(), 0);
+        }
+      }, lbl));
+    });
+    dropZone.hidden = sourceTab !== "upload";
+    localBox.hidden = sourceTab !== "local";
+  }
+  syncSourceTabs();
+
+  // --- 1.2 已上传/已选择结果 ---
   const sourceCard = el("div", { class: "nw-source", hidden: true });
 
   const step1Error = el("div", { class: "nw-inline-error", hidden: true });
@@ -216,13 +259,66 @@ export function mount(ctx) {
 
   panel1.appendChild(el("div", { class: "card-head" },
     el("h2", { class: "card-title", text: "1 · 来源" }),
-    el("span", { class: "card-sub", text: "上传本次要处理的 PDF" })
+    el("span", { class: "card-sub", text: "上传 PDF 或直接指定本机路径" })
   ));
-  panel1.appendChild(el("div", { class: "card-body" }, dropZone, sourceCard, step1Error));
+  panel1.appendChild(el("div", { class: "card-body" }, sourceSeg, dropZone, localBox, sourceCard, step1Error));
   panel1.appendChild(el("div", { class: "nw-foot" },
     el("span", { class: "spacer" }),
     next1
   ));
+
+  async function doProbeLocal() {
+    const p = String(localPathInput.value || "").trim();
+    if (!p) {
+      toast("请先输入本机 PDF 文件路径", "warn");
+      localPathInput.focus();
+      return;
+    }
+    if (draft.uploading) return;
+    draft.uploading = true;
+    step1Error.hidden = true;
+    probeBtn.disabled = true;
+    probeBtn.textContent = "读取中…";
+    try {
+      const res = await probeLocalPdf(p);
+      if (!ctx.alive()) return;
+      const resolvedPath = res.path || p;
+      const baseName = String(resolvedPath).split(/[\\/]/).pop() || "source.pdf";
+      draft.source = {
+        upload_id: "",
+        path: resolvedPath,
+        pages: res.pages === undefined ? null : res.pages,
+        meta: res.meta || {},
+        file_name: baseName,
+        is_local: true,
+        replaced: false
+      };
+      const meta = draft.source.meta || {};
+      if (meta.title && !draft.title.trim()) {
+        draft.title = String(meta.title);
+        titleInput.value = draft.title;
+        refreshBookIdHint();
+      }
+      if (meta.author && !draft.author.trim()) {
+        draft.author = String(meta.author);
+        authorInput.value = draft.author;
+      }
+      toast("已读取本机 PDF：" + baseName, "success");
+      renderSource();
+      renderStep2Gates();
+    } catch (err) {
+      if (!ctx.alive()) return;
+      const msg = describeError(err);
+      toast(msg, "error", 8000);
+      clear(step1Error).appendChild(errorBar(msg));
+      step1Error.hidden = false;
+    } finally {
+      draft.uploading = false;
+      probeBtn.disabled = false;
+      probeBtn.textContent = "读取文件信息";
+      if (ctx.alive()) { renderSource(); renderStep2Gates(); }
+    }
+  }
 
   const pctText = progressBox.querySelector(".nw-progress-text");
   const pctFill = progressBox.querySelector(".progress-fill");
@@ -290,21 +386,34 @@ export function mount(ctx) {
     clear(sourceCard);
     const meta = s.meta || {};
     sourceCard.appendChild(el("div", { class: "nw-source-head" },
-      el("span", { class: "badge badge-ok", text: "已上传" }),
+      el("span", { class: "badge " + (s.is_local ? "badge-accent" : "badge-ok"),
+        text: s.is_local ? "本机路径" : "已上传" }),
       el("span", { class: "nw-source-name", text: s.file_name || "source.pdf", title: s.file_name || "" }),
       el("span", { class: "spacer" }),
       el("button", {
         class: "btn btn-sm btn-ghost", type: "button",
-        onclick: () => { draft.source = null; renderSource(); renderStep2Gates(); fileInput.click(); }
+        onclick: () => {
+          const wasLocal = !!s.is_local;
+          draft.source = null;
+          renderSource();
+          renderStep2Gates();
+          if (wasLocal) {
+            sourceTab = "local";
+            syncSourceTabs();
+            setTimeout(() => localPathInput.focus(), 0);
+          } else {
+            fileInput.click();
+          }
+        }
       }, "换一个文件")
     ));
     const rows = [
-      ["保存位置", s.path || "（空）"],
-      ["页数", s.pages === null || s.pages === undefined ? "无法读取（pdfinfo 未返回页数）" : fmt.num(s.pages) + " 页"],
-      ["书籍编号", s.upload_id || "（空）"],
-      ["PDF 内书名", meta.title || "（空）"],
-      ["PDF 内作者", meta.author || "（空）"]
+      [s.is_local ? "本机路径" : "保存位置", s.path || "（空）"],
+      ["页数", s.pages === null || s.pages === undefined ? "无法读取（pdfinfo 未返回页数）" : fmt.num(s.pages) + " 页"]
     ];
+    if (!s.is_local) rows.push(["书籍编号", s.upload_id || "（空）"]);
+    rows.push(["PDF 内书名", meta.title || "（空）"]);
+    rows.push(["PDF 内作者", meta.author || "（空）"]);
     if (s.replaced) rows.push(["覆盖提示", "该书籍编号曾用于另一份文件，开始处理前会清理旧文件"]);
     const dl = el("dl", { class: "nw-kv" });
     rows.forEach((row) => {

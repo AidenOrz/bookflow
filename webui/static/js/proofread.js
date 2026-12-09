@@ -4,7 +4,7 @@
 import { el, clear, fmt, toast, errorBar, emptyState, openModal, confirmDialog,
          progressBar, kbd, skeleton } from "./ui.js";
 import { getDecisions, postDecisions, applyPreview, applyRun, pageUrl, cropUrl,
-         acquireLease, releaseLease, previewRule, applyRule,
+         acquireLease, releaseLease, previewRule, applyRule, rerunStage, batchDecisions,
          describeError } from "./api.js";
 import { matchKey, keyLabel, keys } from "./keys.js";
 
@@ -221,6 +221,9 @@ export function mount(ctx) {
   let viewFilter = "all";     // all | pending | agent | l3
   let zoom = 1;               // 1 / 1.5 / 2 / 3
   let mode = "crop";          // crop | page
+  let viewMode = "single";    // single | grid
+  let gridPage = 0;
+  const GRID_PAGE_SIZE = 36;
   let filterText = "";
   let actorStore = loadActorStore();
   let activeProfile = getActiveProfile(actorStore);
@@ -259,6 +262,10 @@ export function mount(ctx) {
   const ruleBtn = el("button", {
     class: "btn btn-sm", type: "button", onclick: () => openRuleModal()
   }, "批量规则");
+  const fastBtn = el("button", {
+    class: "btn btn-sm", type: "button", title: "按词频高置信度批量预填",
+    onclick: () => openFastAcceptModal()
+  }, "高置信快采");
   const submitBtn = el("button", {
     class: "btn btn-primary", type: "button", onclick: () => doSubmit()
   }, "提交校对");
@@ -294,6 +301,7 @@ export function mount(ctx) {
     el("div", { class: "pr-bar-actions" },
       actorBtn,
       leaseBtn,
+      fastBtn,
       ruleBtn,
       pendingBadge,
       submitBtn,
@@ -326,11 +334,13 @@ export function mount(ctx) {
 
   // ---------- 中栏：证据 ----------
   const evMeta = el("span", { class: "pr-evidence-meta", text: "—" });
+  const viewModeSeg = el("div", { class: "segmented" });
   const modeSeg = el("div", { class: "segmented" });
   const zoomSeg = el("div", { class: "segmented" });
   const evidenceBar = el("div", { class: "pr-evidence-bar" },
     evMeta,
     el("span", { class: "spacer" }),
+    viewModeSeg,
     modeSeg,
     zoomSeg
   );
@@ -339,6 +349,20 @@ export function mount(ctx) {
   evidencePane.appendChild(stage);
 
   function wireSegs() {
+    clear(viewModeSeg);
+    [["single", "单条精校"], ["grid", "网格快扫"]].forEach(([vm, label]) => {
+      viewModeSeg.appendChild(el("button", {
+        type: "button", class: viewMode === vm ? "active" : "",
+        onclick: () => {
+          if (viewMode === vm) return;
+          viewMode = vm;
+          gridPage = 0;
+          renderEvidence();
+        }
+      }, label));
+    });
+    modeSeg.hidden = viewMode === "grid";
+    zoomSeg.hidden = viewMode === "grid";
     clear(modeSeg);
     [["crop", "单行切片"], ["page", "整页"]].forEach(([m, label]) => {
       modeSeg.appendChild(el("button", {
@@ -539,7 +563,7 @@ export function mount(ctx) {
       const btn = el("button", {
         type: "button",
         class: "pr-group" + (isActive ? " active" : "") + (unlocated ? " is-unlocated" : ""),
-        onclick: () => { currentGroup = name; index = 0; renderGroups(); selectFirstInGroup(); }
+        onclick: () => { currentGroup = name; index = 0; gridPage = 0; renderGroups(); selectFirstInGroup(); }
       },
         el("span", { class: "pr-group-label", text: name, title: name }),
         el("span", { class: "pr-group-count", text: fmt.num(count) })
@@ -594,10 +618,146 @@ export function mount(ctx) {
   }
 
   // ---- 中栏证据图 ----
+  function renderGridEvidence() {
+    stage.className = "pr-stage mode-grid";
+    const items = groupItems();
+    if (!items.length) {
+      evMeta.textContent = currentGroup + " · 0 条";
+      stage.appendChild(el("div", { class: "pr-noitem" },
+        el("div", { class: "empty-title", text: "没有可快扫的条目" }),
+        el("div", { class: "empty-desc", text: "左侧切换分组或调整筛选条件。" })
+      ));
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(items.length / GRID_PAGE_SIZE));
+    if (gridPage >= totalPages) gridPage = totalPages - 1;
+    if (gridPage < 0) gridPage = 0;
+    const start = gridPage * GRID_PAGE_SIZE;
+    const slice = items.slice(start, start + GRID_PAGE_SIZE);
+    evMeta.textContent = currentGroup + " · 第 " + (start + 1) + "-" + (start + slice.length)
+      + " 条 / 共 " + fmt.num(items.length) + " 条";
+
+    const gridWrap = el("div", { class: "pr-grid-wrap" });
+    if (totalPages > 1) {
+      gridWrap.appendChild(el("div", { class: "pr-grid-pager" },
+        el("button", {
+          class: "btn btn-sm", type: "button", disabled: gridPage <= 0,
+          onclick: () => { gridPage--; renderEvidence(); }
+        }, "上一页"),
+        el("span", { class: "mono xs muted", text: "第 " + (gridPage + 1) + " / " + totalPages + " 页" }),
+        el("button", {
+          class: "btn btn-sm", type: "button", disabled: gridPage >= totalPages - 1,
+          onclick: () => { gridPage++; renderEvidence(); }
+        }, "下一页")
+      ));
+    }
+
+    const grid = el("div", { class: "pr-grid" });
+    slice.forEach((it) => {
+      const card = el("article", { class: "pr-grid-card" });
+      const badgeHost = el("span");
+
+      function paintBadge() {
+        clear(badgeHost);
+        const vv = verdictOf(it);
+        if (vv) {
+          badgeHost.appendChild(el("span", {
+            class: "badge " + (vv === "?" ? "badge-neutral" : "badge-ok"),
+            text: VERDICT_LABEL[vv] || vv
+          }));
+        } else {
+          badgeHost.appendChild(el("span", { class: "badge badge-warn", text: "待定" }));
+        }
+        card.className = "pr-grid-card" + (vv ? " is-judged" : "");
+      }
+      paintBadge();
+
+      const locBtn = el("button", {
+        class: "pr-grid-loc mono", type: "button",
+        title: "切换到单条精校查看此条目",
+        onclick: () => {
+          const idx = flat.findIndex((x) => x.key === it.key);
+          if (idx >= 0) index = idx;
+          viewMode = "single";
+          renderAll();
+        }
+      }, (it.page || "?") + (it.y0 !== undefined && it.y0 !== null ? "@" + it.y0 : ""));
+
+      const head = el("div", { class: "pr-grid-head" },
+        locBtn,
+        it.need_line_confirm ? el("span", { class: "badge badge-warn", text: "整行" }) : null,
+        el("span", { class: "spacer" }),
+        badgeHost
+      );
+
+      let imgBox = null;
+      if (!it.unlocated && it.page && it.y0 !== undefined && it.y0 !== null) {
+        imgBox = el("div", { class: "pr-grid-img" },
+          el("img", {
+            src: cropUrl(taskId, it.page, it.y0, null, 1),
+            alt: it.page + " 切片", loading: "lazy"
+          })
+        );
+      }
+
+      const aLine = el("div", { class: "pr-grid-line" },
+        el("span", { class: "pr-grid-side", text: "A" }),
+        el("span", { class: "pr-grid-text" },
+          Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "a", it.A) : plainSide(it.A))
+      );
+      const bLine = el("div", { class: "pr-grid-line" },
+        el("span", { class: "pr-grid-side", text: "B" }),
+        el("span", { class: "pr-grid-text" },
+          Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "b", it.B) : plainSide(it.B))
+      );
+
+      const lockAB = !!it.need_line_confirm || !!it.unlocated;
+      const quickSet = (v) => {
+        if (lockAB) {
+          toast("该条目需在单条精校中整行确认", "warn");
+          return;
+        }
+        local.set(it.key, { verdict: v, replacement: null });
+        paintBadge();
+        refreshProgress();
+      };
+
+      const actRow = el("div", { class: "pr-grid-actions" },
+        el("button", { class: "btn btn-sm", type: "button", disabled: lockAB, onclick: () => quickSet("A") }, "A"),
+        el("button", { class: "btn btn-sm", type: "button", disabled: lockAB, onclick: () => quickSet("B") }, "B"),
+        el("button", { class: "btn btn-sm btn-ghost", type: "button", disabled: !!it.unlocated, onclick: () => quickSet("?") }, "跳过"),
+        el("span", { class: "spacer" }),
+        el("button", {
+          class: "btn btn-sm btn-ghost", type: "button",
+          onclick: () => {
+            const idx = flat.findIndex((x) => x.key === it.key);
+            if (idx >= 0) index = idx;
+            viewMode = "single";
+            renderAll();
+          }
+        }, "精校")
+      );
+
+      card.appendChild(head);
+      if (imgBox) card.appendChild(imgBox);
+      card.appendChild(aLine);
+      card.appendChild(bLine);
+      card.appendChild(actRow);
+      grid.appendChild(card);
+    });
+    gridWrap.appendChild(grid);
+    stage.appendChild(gridWrap);
+  }
+
   function renderEvidence() {
     wireSegs();
-    const item = current();
     clear(stage);
+    if (viewMode === "grid") {
+      renderGridEvidence();
+      return;
+    }
+    const item = current();
     stage.className = "pr-stage " + (mode === "page" ? "mode-page" : "mode-crop");
 
     if (!item) {
@@ -847,10 +1007,14 @@ export function mount(ctx) {
     if (currentGroup !== "全部") {
       const n = groupItems().length;
       if (n > 1) {
-        decideHost.appendChild(el("div", { class: "pr-foot" },
+        decideHost.appendChild(el("div", { class: "pr-foot pr-group-actions" },
           el("button", {
             class: "btn btn-sm", type: "button",
-            onclick: () => adoptWholeGroup()
+            onclick: () => adoptWholeGroup("A")
+          }, "整组采用 A（保留原文，" + fmt.num(n) + " 条）"),
+          el("button", {
+            class: "btn btn-sm", type: "button",
+            onclick: () => adoptWholeGroup("B")
           }, "整组采用 B（" + fmt.num(n) + " 条）")
         ));
       }
@@ -943,25 +1107,30 @@ export function mount(ctx) {
     }
   }
 
-  function adoptWholeGroup() {
-    const items = groupItems();
-    if (!items.length) return;
+  function adoptWholeGroup(verdict) {
+    const v = verdict === "A" ? "A" : "B";
+    const items = groupItems().filter((it) => !it.need_line_confirm && !it.unlocated && !it.conflict_locked);
+    if (!items.length) {
+      toast("本组没有可批量标记的条目（需整行确认、未定位或已锁定条目已跳过）", "warn");
+      return;
+    }
+    const label = v === "A" ? "采用 A（保留原文）" : "采用 B";
     confirmDialog({
-      title: "整组采用 B",
-      message: "把「" + currentGroup + "」这 " + fmt.num(items.length)
-        + " 条全部标为采用 B 候选。这是批量操作，之后仍可在提交前逐条改判。",
-      confirmText: "整组采用"
+      title: "整组" + label,
+      message: "把「" + currentGroup + "」中可批量处理的 " + fmt.num(items.length)
+        + " 条标为" + label + "。这是批量操作，之后仍可在提交前逐条改判。",
+      confirmText: "整组" + (v === "A" ? "采用 A" : "采用 B")
     }).then((ok) => {
       if (!ok || !alive()) return;
       let n = 0;
       items.forEach((it) => {
         if (!local.has(it.key) || !local.get(it.key).verdict) {
-          local.set(it.key, { verdict: "B", replacement: null });
+          local.set(it.key, { verdict: v, replacement: null });
           n++;
         }
       });
       groupDone.add(currentGroup);
-      toast("已标记 " + n + " 条为采用 B", "success");
+      toast("已标记 " + n + " 条为" + label, "success");
       renderAll();
     });
   }
@@ -1205,8 +1374,111 @@ export function mount(ctx) {
     doAcquire(!!forceTakeover);
   }
 
+  function openFastAcceptModal() {
+    const ratioInp = el("input", {
+      class: "input input-sm", type: "number", min: "2", max: "1000", step: "1", value: "10",
+      style: { width: "90px" }
+    });
+    const statusBox = el("div", { class: "modal-text", text: "正在试算高置信词频条目…" });
+    const sampleBox = el("div", { class: "pr-preview-table", hidden: true });
+    let lastDry = null;
+
+    function runDry() {
+      const ratio = Math.max(2, Number(ratioInp.value) || 10);
+      statusBox.textContent = "正在试算（词频比值 ≥ " + ratio + "）…";
+      clear(sampleBox);
+      sampleBox.hidden = true;
+      batchDecisions(taskId, {
+        action: "accept_confident",
+        dry_run: true,
+        min_ratio: ratio,
+        only: only
+      }).then((res) => {
+        if (!alive()) return;
+        lastDry = res || {};
+        const matched = Number(lastDry.matched !== undefined ? lastDry.matched : (lastDry.changed || 0));
+        const skipCnt = Number(lastDry.skipped || 0);
+        const items = Array.isArray(lastDry.items) ? lastDry.items : (Array.isArray(lastDry.sample) ? lastDry.sample : []);
+        statusBox.textContent = matched
+          ? ("试算命中 " + fmt.num(matched) + " 条（已跳过 " + fmt.num(skipCnt) + " 条）。"
+            + (matched > items.length ? " 下表仅展示前 " + items.length + " 条。" : ""))
+          : ("当前比值 ≥ " + ratio + " 下没有可高置信快采的待定条目（已跳过 " + fmt.num(skipCnt) + " 条）。");
+        if (items.length) {
+          sampleBox.hidden = false;
+          sampleBox.appendChild(el("table", { class: "table" },
+            el("thead", null, el("tr", null,
+              el("th", { text: "位置" }), el("th", { text: "裁决" }),
+              el("th", { text: "A 侧" }), el("th", { text: "B 侧" }))),
+            el("tbody", null, items.slice(0, 20).map((it) => el("tr", null,
+              el("td", { class: "mono", text: it.key || "" }),
+              el("td", null, el("span", { class: "badge badge-accent", text: it.verdict || "" })),
+              el("td", null, fmt.truncate(it.A || "", 26)),
+              el("td", null, fmt.truncate(it.B || "", 26))
+            )))
+          ));
+        }
+      }).catch((err) => {
+        if (!alive()) return;
+        statusBox.textContent = "试算失败：" + describeError(err);
+      });
+    }
+
+    const body = [
+      el("p", { class: "modal-text",
+        text: "自动筛选词频差异悬殊且未锁定/未要求整行确认的待定条目，预先批量落盘裁决。" }),
+      el("div", { class: "pr-fast-bar" },
+        el("span", { class: "field-label", text: "最小词频比值" }),
+        ratioInp,
+        el("button", { class: "btn btn-sm", type: "button", onclick: () => runDry() }, "重新试算")
+      ),
+      statusBox,
+      sampleBox
+    ];
+
+    runDry();
+    openModal({
+      title: "高置信快采（词频差异预判）",
+      width: 760,
+      body: body,
+      actions: [
+        { label: "取消", kind: "ghost" },
+        { label: "确认写入清单", kind: "primary", onClick: () => {
+            const ratio = Math.max(2, Number(ratioInp.value) || 10);
+            const matched = lastDry ? Number(lastDry.matched !== undefined ? lastDry.matched : (lastDry.changed || 0)) : 0;
+            if (!lastDry || !matched) {
+              toast("当前没有可快采的命中条目", "warn");
+              return false;
+            }
+            batchDecisions(taskId, {
+              action: "accept_confident",
+              dry_run: false,
+              confirm: true,
+              min_ratio: ratio,
+              only: only,
+              base_revision: baseRevision,
+              lease_token: leaseToken || undefined,
+              actor: actor
+            }).then((res) => {
+              if (!alive()) return;
+              if (res && res.revision !== undefined) baseRevision = Number(res.revision) || baseRevision;
+              toast("高置信快采已写入 " + fmt.num((res && res.changed) || matched) + " 条", "success");
+              return loadDecisions();
+            }).catch((err) => {
+              if (!alive()) return;
+              toast(describeError(err), "error", 9000);
+              return loadDecisions();
+            });
+          } }
+      ]
+    });
+  }
+
   function openRuleModal() {
     const hfg = ((data && data.collab) || {}).high_freq_groups || [];
+    const scopeSel = el("select", { class: "select" },
+      el("option", { value: "decisions" }, "仅待校对项（写入当前清单中匹配的未判条目）"),
+      el("option", { value: "book" }, "全书 OCR 行并保存规则（扫描整书生成/更新 L2 条目并保存 book_rules.json）")
+    );
     const patInp = el("input", { class: "input", type: "text", placeholder: "查找内容（支持正则，匹配 A 侧原文），例如：已经" });
     const repInp = el("input", { class: "input", type: "text", placeholder: "替换为，例如：己经" });
     const excInp = el("input", { class: "input", type: "text", placeholder: "排除情形（遇到时不改，建议填写），例如：自己" });
@@ -1214,6 +1486,8 @@ export function mount(ctx) {
     const previewBox = el("div", { class: "pr-preview-table", hidden: true });
     const summaryEl = el("div", { class: "field-hint", text: "说明：批量规则会自动跳过「需整行核对」「已锁定人工复核」和已确认的条目；请先预览结果再写入。" });
     let lastPreview = null;
+
+    scopeSel.addEventListener("change", () => { lastPreview = null; });
 
     const chips = el("div", { class: "pr-rule-chips" });
     hfg.slice(0, 8).forEach((g) => {
@@ -1236,6 +1510,10 @@ export function mount(ctx) {
       body.push(el("div", { class: "field-hint", text: "高频错字对（出现 5 次及以上，点击自动填入）：" }));
       body.push(chips);
     }
+    body.push(el("label", { class: "field" },
+      el("span", { class: "field-label", text: "作用范围" }),
+      scopeSel
+    ));
     body.push(el("div", { class: "pr-rule-form" },
       patInp, repInp,
       excInp, grpInp
@@ -1247,7 +1525,8 @@ export function mount(ctx) {
       if (!patInp.value.trim()) { toast("请填写要查找的文字或表达式", "warn"); return; }
       previewRule(taskId, {
         pattern: patInp.value, replacement: repInp.value,
-        exclude: excInp.value, group: grpInp.value, only: only
+        exclude: excInp.value, group: grpInp.value, only: only,
+        scope: scopeSel.value
       }).then((res) => {
         if (!alive()) return;
         lastPreview = res;
@@ -1293,6 +1572,7 @@ export function mount(ctx) {
             applyRule(taskId, {
               pattern: patInp.value, replacement: repInp.value,
               exclude: excInp.value, group: grpInp.value, only: only,
+              scope: scopeSel.value,
               base_revision: baseRevision, confirm: true,
               lease_token: leaseToken || undefined,
               actor: "rule:l2:" + actor,
@@ -1542,10 +1822,42 @@ export function mount(ctx) {
         // 空态要**跨满三栏**：.pr-body 是 grid，直接 append 一个 div 会落在第一列
         // （实测被挤进 200px 的分组栏，正文竖排成一行三个字）。
         clear(body);
+        const isMissing = !!(data && (data.missing || !data.total));
+        const genBtn = el("button", {
+          class: "btn btn-primary", type: "button",
+          onclick: async (ev) => {
+            const b = ev.currentTarget;
+            b.disabled = true;
+            b.textContent = "生成中…";
+            try {
+              const res = await rerunStage(taskId, "decisions", { params: { from_: "all", merge: true } });
+              const jid = res && res.job_id ? String(res.job_id) : "";
+              toast("已开始生成校对清单，正在跳转到进度日志", "success");
+              ctx.navigate(taskHash(taskId) + (jid ? "?job=" + encodeURIComponent(jid) : ""));
+            } catch (err) {
+              b.disabled = false;
+              b.textContent = "生成校对清单 (audit/fix)";
+              toast("生成失败：" + describeError(err), "error", 9000);
+            }
+          }
+        }, "生成校对清单 (audit/fix)");
         body.appendChild(el("div", { class: "pr-emptywrap" },
-          emptyState("这本书还没有校对条目",
-            "没有找到待校对的差异。先跑完「核对」阶段生成分歧清单，或这本书本身就没有文字层可对账。",
-            el("a", { class: "btn btn-primary", href: taskHash(taskId) }, "回到处理进度"))
+          emptyState(
+            isMissing ? "这本书还没有校对清单" : "当前筛选下没有待校对条目",
+            isMissing
+              ? "纯扫描书没有 PDF 文字层，无需跑「核对」；点击下方按钮即可汇总形近字审核（audit）、修复候选（fix）与质检异常生成校对清单。"
+              : "当前「" + (only === "eyes" ? "字形差异" : only) + "」分类下没有条目，可切换到「全部」查看或重新汇总校对清单。",
+            el("div", { class: "pr-empty-actions" },
+              genBtn,
+              !isMissing && only !== "all"
+                ? el("button", {
+                    class: "btn", type: "button",
+                    onclick: () => { only = "all"; wireOnlySeg(); loadDecisions(); }
+                  }, "查看全部分类")
+                : null,
+              el("a", { class: "btn btn-ghost", href: taskHash(taskId) }, "回到处理进度")
+            )
+          )
         ));
       }
     });

@@ -1,9 +1,9 @@
 // 成品（#/task/:id/output）。
 // 契约见 webui/API.md §5：report / markdown / manifest / epub。
 // 设计见 docs/UI-DESIGN.md §4.5。术语：成品、任务、校对、执行。
-import { el, clear, fmt, errorBar, emptyState, skeleton,
+import { el, clear, fmt, errorBar, emptyState, skeleton, openModal,
          STAGES, STAGE_LABELS, STATUS_LABELS, statusClass } from "./ui.js";
-import { getReport, getMarkdown, getManifest, epubUrl, describeError } from "./api.js";
+import { getReport, getMarkdown, getManifest, getRunFigures, epubUrl, pageUrl, describeError } from "./api.js";
 import { paramLabel, formatParamValue } from "./params.js";
 
 // 任务 id 可能含斜杠，逐段编码
@@ -43,6 +43,199 @@ function statCard(label, value, sub) {
     el("div", { class: "op-stat-label", text: label }),
     sub ? el("div", { class: "op-stat-sub", text: sub }) : null
   );
+}
+
+const FIG_KIND_LABELS = {
+  fig: "插图",
+  tbl_img: "表格图片",
+  tbl_text: "文本表格"
+};
+
+function padPageName(page) {
+  const n = Number(page);
+  if (!n || isNaN(n)) return "";
+  const s = String(Math.floor(n));
+  return "p-" + (s.length >= 3 ? s : ("000" + s).slice(-3)) + ".png";
+}
+
+function appendInlineMd(parent, text) {
+  const s = String(text || "");
+  const rx = /(\[\^[^\]]+\]|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
+  let last = 0;
+  let m;
+  while ((m = rx.exec(s)) !== null) {
+    if (m.index > last) parent.appendChild(document.createTextNode(s.slice(last, m.index)));
+    const tok = m[0];
+    if (tok.slice(0, 2) === "[^") {
+      parent.appendChild(el("sup", { class: "op-md-fnref", text: "[" + tok.slice(2, -1) + "]" }));
+    } else if (tok.charAt(0) === "`") {
+      parent.appendChild(el("code", { class: "op-md-inline-code", text: tok.slice(1, -1) }));
+    } else if (tok.slice(0, 2) === "**") {
+      parent.appendChild(el("strong", { text: tok.slice(2, -2) }));
+    } else if (tok.charAt(0) === "*") {
+      parent.appendChild(el("em", { text: tok.slice(1, -1) }));
+    }
+    last = rx.lastIndex;
+  }
+  if (last < s.length) parent.appendChild(document.createTextNode(s.slice(last)));
+}
+
+function renderSafeMarkdown(mdText, taskId) {
+  const frag = document.createDocumentFragment();
+  const lines = String(mdText || "").split("\n");
+  let i = 0;
+
+  function isTableRow(ln) {
+    const t = ln.trim();
+    return t.length >= 3 && t.charAt(0) === "|" && t.indexOf("|", 1) > 0;
+  }
+  function isSepRow(ln) {
+    return /^\|(?:\s*:?-+:?\s*\|)+\s*$/.test(ln.trim());
+  }
+  function splitCells(ln) {
+    let t = ln.trim();
+    if (t.charAt(0) === "|") t = t.slice(1);
+    if (t.charAt(t.length - 1) === "|") t = t.slice(0, -1);
+    return t.split("|").map((c) => c.trim());
+  }
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) { i++; continue; }
+
+    // 代码块
+    if (trimmed.slice(0, 3) === "```") {
+      const codeLines = [];
+      i++;
+      while (i < lines.length && lines[i].trim().slice(0, 3) !== "```") {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      frag.appendChild(el("pre", { class: "op-md-code", text: codeLines.join("\n") }));
+      continue;
+    }
+
+    // 标题
+    const hm = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+    if (hm) {
+      const h = el("h" + hm[1].length, { class: "op-md-h" });
+      appendInlineMd(h, hm[2]);
+      frag.appendChild(h);
+      i++;
+      continue;
+    }
+
+    // 分割线
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      frag.appendChild(el("hr", { class: "op-md-hr" }));
+      i++;
+      continue;
+    }
+
+    // 图片 ![caption](images/name.png)
+    const im = /^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/.exec(trimmed);
+    if (im) {
+      const cap = im[1] || "";
+      const ref = im[2] || "";
+      const name = ref.split("/").pop() || ref;
+      const src = "/api/runs/" + encodeURIComponent(taskId) + "/images?name=" + encodeURIComponent(name);
+      const fig = el("figure", { class: "op-md-fig" },
+        el("img", { src: src, alt: cap || name, loading: "lazy" }),
+        cap ? el("figcaption", { text: cap }) : null
+      );
+      frag.appendChild(fig);
+      i++;
+      continue;
+    }
+
+    // 脚注定义 [^id]: ...
+    const fnm = /^\[\^([^\]]+)\]:\s*(.*)$/.exec(trimmed);
+    if (fnm) {
+      const parts = [fnm[2]];
+      i++;
+      while (i < lines.length && (/^(?:\s{2,}|\t)/.test(lines[i]) || (!lines[i].trim() && i + 1 < lines.length && /^(?:\s{2,}|\t)/.test(lines[i + 1])))) {
+        if (lines[i].trim()) parts.push(lines[i].trim());
+        i++;
+      }
+      const aside = el("aside", { class: "op-md-fndef" },
+        el("span", { class: "badge badge-neutral mono", text: "注 " + fnm[1] }),
+        " "
+      );
+      appendInlineMd(aside, parts.join(" "));
+      frag.appendChild(aside);
+      continue;
+    }
+
+    // Markdown 表格
+    if (isTableRow(raw)) {
+      const rows = [];
+      while (i < lines.length && isTableRow(lines[i])) {
+        rows.push(lines[i]);
+        i++;
+      }
+      const tbl = el("table", { class: "table op-md-table" });
+      let bodyStart = 0;
+      if (rows.length >= 2 && isSepRow(rows[1])) {
+        const thead = el("thead");
+        const tr = el("tr");
+        splitCells(rows[0]).forEach((c) => {
+          const th = el("th");
+          appendInlineMd(th, c);
+          tr.appendChild(th);
+        });
+        thead.appendChild(tr);
+        tbl.appendChild(thead);
+        bodyStart = 2;
+      }
+      const tbody = el("tbody");
+      for (let r = bodyStart; r < rows.length; r++) {
+        if (isSepRow(rows[r])) continue;
+        const tr = el("tr");
+        splitCells(rows[r]).forEach((c) => {
+          const td = el("td");
+          appendInlineMd(td, c);
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      }
+      tbl.appendChild(tbody);
+      frag.appendChild(el("div", { class: "op-md-table-wrap" }, tbl));
+      continue;
+    }
+
+    // 引用
+    if (trimmed.charAt(0) === ">") {
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().charAt(0) === ">") {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      const bq = el("blockquote", { class: "op-md-quote" });
+      appendInlineMd(bq, qLines.join(" "));
+      frag.appendChild(bq);
+      continue;
+    }
+
+    // 普通段落
+    const pLines = [];
+    while (i < lines.length) {
+      const t = lines[i].trim();
+      if (!t || t.slice(0, 3) === "```" || /^#{1,6}\s+/.test(t) || /^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/.test(t)
+          || /^\[\^([^\]]+)\]:/.test(t) || isTableRow(lines[i]) || t.charAt(0) === ">"
+          || /^(?:-{3,}|\*{3,}|_{3,})$/.test(t)) {
+        break;
+      }
+      pLines.push(t);
+      i++;
+    }
+    const p = el("p", { class: "op-md-p" });
+    appendInlineMd(p, pLines.join(""));
+    frag.appendChild(p);
+  }
+
+  return frag;
 }
 
 export function mount(ctx) {
@@ -120,6 +313,10 @@ export function mount(ctx) {
   // ---------- 目录树 ----------
   const tocHost = el("section", { class: "card op-card" });
   body.appendChild(tocHost);
+
+  // ---------- 图示与表格画廊 ----------
+  const figuresHost = el("section", { class: "card op-card" });
+  body.appendChild(figuresHost);
 
   // ---------- 质检问题 ----------
   const qaHost = el("section", { class: "card op-card" });
@@ -217,6 +414,142 @@ export function mount(ctx) {
         text: "匹配度低于 1 的条目会高亮提示，表示目录标题与正文位置不完全一致。" })));
   }
 
+  // ============ 弹窗：对照原页图 ============
+  function openPageCompareModal(opts) {
+    const o = opts || {};
+    const pUrl = o.pageUrl || (o.page ? pageUrl(taskId, padPageName(o.page)) : "");
+    const modalBody = [];
+    if (o.info) {
+      modalBody.push(el("div", { class: "op-compare-info", text: o.info }));
+    }
+    if (o.imgUrl && pUrl) {
+      modalBody.push(el("div", { class: "op-compare-grid" },
+        el("div", { class: "op-compare-col" },
+          el("div", { class: "op-compare-head", text: "提取区域" + (o.caption ? " · " + o.caption : "") }),
+          el("div", { class: "op-compare-imgbox" },
+            el("img", { src: o.imgUrl, alt: o.caption || "提取图像" })
+          )
+        ),
+        el("div", { class: "op-compare-col" },
+          el("div", { class: "op-compare-head" },
+            el("span", { text: o.page ? ("第 " + o.page + " 页原图") : "原页" }),
+            el("span", { class: "spacer" }),
+            el("a", { class: "xs", href: pUrl, target: "_blank", rel: "noopener" }, "新窗口打开")
+          ),
+          el("div", { class: "op-compare-imgbox" },
+            el("img", { src: pUrl, alt: "原页图" })
+          )
+        )
+      ));
+    } else if (pUrl) {
+      modalBody.push(el("div", { class: "op-compare-col" },
+        el("div", { class: "op-compare-head" },
+          el("span", { text: o.page ? ("第 " + o.page + " 页原图") : "原页" }),
+          el("span", { class: "spacer" }),
+          el("a", { class: "xs", href: pUrl, target: "_blank", rel: "noopener" }, "新窗口打开")
+        ),
+        el("div", { class: "op-compare-imgbox" },
+          el("img", { src: pUrl, alt: "原页图" })
+        )
+      ));
+    } else {
+      modalBody.push(el("p", { class: "modal-text", text: "该条目没有对应的原页图像。" }));
+    }
+
+    openModal({
+      title: o.title || (o.page ? ("第 " + o.page + " 页对照") : "原页查看"),
+      width: o.imgUrl ? 1040 : 760,
+      body: modalBody,
+      actions: [{ label: "关闭", kind: "primary" }]
+    });
+  }
+
+  // ============ 渲染：图示与表格画廊 ============
+  function renderFigures(res) {
+    clear(figuresHost);
+    const items = Array.isArray(res && res.items) ? res.items : [];
+    const counts = { fig: 0, tbl_img: 0, tbl_text: 0 };
+    items.forEach((it) => {
+      const k = (it && it.kind) || "fig";
+      counts[k] = (counts[k] || 0) + 1;
+    });
+
+    const head = el("div", { class: "card-head" },
+      el("h2", { class: "card-title", text: "图示与表格画廊" }),
+      el("span", { class: "card-sub",
+        text: items.length
+          ? "共 " + fmt.num(items.length) + " 项（插图 " + fmt.num(counts.fig)
+            + " · 表格图片 " + fmt.num(counts.tbl_img) + " · 文本表格 " + fmt.num(counts.tbl_text) + "）"
+          : "暂无插图或表格" })
+    );
+    figuresHost.appendChild(head);
+
+    if (!items.length) {
+      figuresHost.appendChild(el("div", { class: "card-body" },
+        emptyState("本书暂无插图或表格", "版面阶段未识别出插图或表格区域，或尚未生成 images/ 裁图。")));
+      return;
+    }
+
+    let kindFilter = "all";
+    const filterSeg = el("div", { class: "segmented" });
+    const grid = el("div", { class: "op-fig-grid" });
+
+    function paintGrid() {
+      clear(filterSeg);
+      [["all", "全部"], ["fig", "插图"], ["tbl_img", "表格图"], ["tbl_text", "文本表"]].forEach(([k, lbl]) => {
+        if (k !== "all" && !counts[k]) return;
+        filterSeg.appendChild(el("button", {
+          type: "button", class: kindFilter === k ? "active" : "",
+          onclick: () => { kindFilter = k; paintGrid(); }
+        }, lbl + (k === "all" ? "" : " " + counts[k])));
+      });
+
+      clear(grid);
+      const shown = kindFilter === "all" ? items : items.filter((it) => (it && (it.kind || "fig")) === kindFilter);
+      shown.forEach((it) => {
+        const k = (it && it.kind) || "fig";
+        const kindLabel = FIG_KIND_LABELS[k] || k;
+        const pageLbl = it && it.page ? ("第 " + it.page + " 页") : "页码未知";
+        const cap = (it && it.caption) || (it && it.name) || "（无图注）";
+        const open = () => openPageCompareModal({
+          title: kindLabel + " · " + pageLbl,
+          page: it && it.page,
+          imgUrl: (it && it.url) || "",
+          pageUrl: (it && it.page_url) || "",
+          caption: (it && it.caption) || (it && it.name) || "",
+          info: it && it.caption ? ("图注：" + it.caption) : ""
+        });
+        const thumb = (it && it.url)
+          ? el("div", { class: "op-fig-thumb" },
+              el("img", { src: it.url, alt: cap, loading: "lazy" }))
+          : el("div", { class: "op-fig-thumb is-text" },
+              el("span", { class: "badge badge-accent", text: "文本表格" }),
+              el("span", { class: "xs faint", text: "已在正文渲染为结构化表格" }));
+        const card = el("article", {
+          class: "op-fig-card", tabindex: "0", role: "button",
+          title: "点击对照原页图",
+          onclick: open,
+          onkeydown: (ev) => {
+            if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); }
+          }
+        },
+          thumb,
+          el("div", { class: "op-fig-meta" },
+            el("span", { class: "badge " + (k === "fig" ? "badge-neutral" : "badge-accent"), text: kindLabel }),
+            el("span", { class: "mono xs faint", text: pageLbl })
+          ),
+          el("div", { class: "op-fig-cap", text: cap, title: cap })
+        );
+        grid.appendChild(card);
+      });
+    }
+
+    head.appendChild(el("span", { class: "spacer" }));
+    head.appendChild(filterSeg);
+    paintGrid();
+    figuresHost.appendChild(grid);
+  }
+
   // ============ 渲染：质检问题 ============
   //
   // 两个数字必须都在场：`issues` 是**后端投影出来的样本清单**（其中段落异常来自
@@ -288,12 +621,31 @@ export function mount(ctx) {
         el("th", { style: { width: "150px" }, text: "类型" }),
         el("th", { text: "说明" })
       )),
-      el("tbody", null, issues.map((it) => el("tr", null,
-        el("td", null, qaBadge(it && it.level)),
-        el("td", { class: "mono faint", text: it && it.page !== undefined && it.page !== null ? String(it.page) : "—" }),
-        el("td", { class: "muted", text: (it && QA_KIND_LABELS[it.kind]) || (it && it.kind) || "—" }),
-        el("td", { text: it && it.text ? String(it.text) : "" })
-      )))
+      el("tbody", null, issues.map((it) => {
+        const hasPage = it && it.page !== undefined && it.page !== null;
+        const openQaPage = hasPage ? () => openPageCompareModal({
+          title: "质检明细 · 第 " + it.page + " 页",
+          page: it.page,
+          pageUrl: pageUrl(taskId, padPageName(it.page)),
+          info: ((QA_KIND_LABELS[it.kind]) || it.kind || "") + (it.text ? (" — " + it.text) : "")
+        }) : null;
+        return el("tr", {
+          class: hasPage ? "op-qa-row is-clickable" : "op-qa-row",
+          title: hasPage ? ("点击查看第 " + it.page + " 页原图") : "",
+          onclick: openQaPage || undefined
+        },
+          el("td", null, qaBadge(it && it.level)),
+          el("td", { class: "mono faint" },
+            hasPage
+              ? el("button", {
+                  class: "op-qa-page-btn mono", type: "button",
+                  onclick: (ev) => { ev.stopPropagation(); openQaPage(); }
+                }, "第 " + it.page + " 页")
+              : "—"),
+          el("td", { class: "muted", text: (it && QA_KIND_LABELS[it.kind]) || (it && it.kind) || "—" }),
+          el("td", { text: it && it.text ? String(it.text) : "" })
+        );
+      }))
     );
     qaHost.appendChild(el("div", { class: "op-table-wrap" }, table));
     if (truncated || hasLower) {
@@ -378,29 +730,57 @@ export function mount(ctx) {
   function renderMarkdown() {
     clear(mdHost);
     let showAll = false;
+    let viewMode = "preview";   // "preview" | "source"
     let text = "";
     const pre = el("pre", { class: "op-md" });
+    const rendered = el("article", { class: "op-md-rendered" });
     const info = el("span", { class: "card-sub", text: "" });
+    const modeSeg = el("div", { class: "segmented" });
     const toggle = el("button", { class: "btn btn-sm", type: "button", hidden: true }, "全部");
+
+    function wireModeSeg() {
+      clear(modeSeg);
+      [["preview", "排版预览"], ["source", "源码"]].forEach(([m, lbl]) => {
+        modeSeg.appendChild(el("button", {
+          type: "button", class: viewMode === m ? "active" : "",
+          onclick: () => {
+            if (viewMode === m) return;
+            viewMode = m;
+            wireModeSeg();
+            if (text) paint();
+          }
+        }, lbl));
+      });
+    }
+    wireModeSeg();
 
     mdHost.appendChild(el("div", { class: "card-head" },
       el("h2", { class: "card-title", text: "Markdown 预览" }),
       info,
       el("span", { class: "spacer" }),
+      modeSeg,
       toggle
     ));
     const scroll = el("div", { class: "op-md-scroll" });
-    scroll.appendChild(pre);
     mdHost.appendChild(scroll);
 
     function paint() {
       const lines = text.split("\n");
       const shown = showAll ? lines : lines.slice(0, MD_HEAD_LINES);
-      pre.textContent = shown.join("\n");
+      const snippet = shown.join("\n");
       info.textContent = "book.md · 共 " + fmt.num(lines.length) + " 行，当前显示前 "
         + fmt.num(shown.length) + " 行";
       toggle.hidden = lines.length <= MD_HEAD_LINES;
       toggle.textContent = showAll ? "只看前 200 行" : "全部（可能很慢）";
+      clear(scroll);
+      if (viewMode === "source") {
+        pre.textContent = snippet;
+        scroll.appendChild(pre);
+      } else {
+        clear(rendered);
+        rendered.appendChild(renderSafeMarkdown(snippet, taskId));
+        scroll.appendChild(rendered);
+      }
     }
 
     toggle.addEventListener("click", () => { showAll = !showAll; paint(); });
@@ -410,8 +790,6 @@ export function mount(ctx) {
     getMarkdown(taskId, "book.md").then((t) => {
       if (!alive()) return;
       text = t === null || t === undefined ? "" : String(t);
-      clear(scroll);
-      scroll.appendChild(pre);
       if (!text) {
         clear(scroll).appendChild(el("div", { class: "card-body" },
           emptyState("没有 Markdown 正文", "book.md 是空的，或者还没有生成。")));
@@ -430,7 +808,16 @@ export function mount(ctx) {
 
   // ============ 拉数据 ============
   clear(statsHost).appendChild(el("div", { class: "op-loading" }, skeleton(3)));
+  clear(figuresHost).appendChild(el("div", { class: "card-body" }, skeleton(3)));
   renderMarkdown();
+
+  getRunFigures(taskId).then((res) => {
+    if (!alive()) return;
+    renderFigures(res || {});
+  }).catch(() => {
+    if (!alive()) return;
+    renderFigures({ items: [] });
+  });
 
   getReport(taskId).then((rep) => {
     if (!alive()) return;

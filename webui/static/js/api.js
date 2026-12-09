@@ -67,6 +67,22 @@ export function getState() {
   return request("/api/state");
 }
 
+export function getDoctor() {
+  return request("/api/doctor");
+}
+
+export function probeLocalPdf(pdfPath) {
+  return request("/api/probe-local", { method: "POST", body: { pdf_path: pdfPath } });
+}
+
+export function getRunStatus(runId) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/status");
+}
+
+export function getRunFigures(runId) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/figures");
+}
+
 // 上传 PDF：用 XHR 才能拿到进度，仍是原生 API
 export function uploadPdf(file, onProgress) {
   return new Promise((resolve, reject) => {
@@ -191,6 +207,11 @@ export function previewRule(runId, body) {
 
 export function applyRule(runId, body) {
   return request("/api/runs/" + encodeURIComponent(runId) + "/rule/apply",
+    { method: "POST", body: body || {} });
+}
+
+export function batchDecisions(runId, body) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/decisions/batch",
     { method: "POST", body: body || {} });
 }
 

@@ -1,0 +1,386 @@
+"""webui/server.py 薄外壳增强的回归测试（fast 内存路由 + slow HTTP 端到端）。
+
+覆盖：
+1. build_argv --limit-pages（sample 预设打样）与多阶段参数转发（ocr2 / disagree / decisions）；
+2. POST /api/runs/{id}/apply 统一走 bookflow.py apply --then ...，以及 Hub._run 动态推进多阶段 SSE；
+3. /api/doctor、/api/probe-local、/api/runs/{id}/status、/api/runs/{id}/figures（regions.items 与 images/ 兜底）；
+4. /api/runs/{id}/decisions/batch（accept_confident 干跑/应用、group_verdict、confirm/revision 闸门）；
+5. /api/runs/{id}/rule/preview 与 /rule/apply 的 scope="book" 与 ocr_dir 解析。
+"""
+import email.parser
+import http.client
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+import unittest.mock as mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "webui"))
+
+import decisions as dec        # noqa: E402
+import jsonio                  # noqa: E402
+import manifest as mf          # noqa: E402
+import paths                   # noqa: E402
+import server as ws            # noqa: E402
+from tests._tiers import slow  # noqa: E402
+
+
+def _fake_start(sink):
+    class _J(object):
+        id = "job-fake"
+        status = "running"
+
+    def start(rid, argv, stages):
+        sink.append((list(argv), list(stages)))
+        ws.record_command(rid, argv, stages, "job-fake")
+        return _J()
+    return start
+
+
+def _mk_run(base, name, lines=2, verdict="?", note="词表判 B 对：A「已」最强词频 1 / B「己」最强词频 50"):
+    root = os.path.join(base, name)
+    paths.ensure_tiered(root)
+    pages = paths.pages_dir(root, create=True)
+    ocr = paths.ocr_dir(root, "ocr_fix", create=True)
+    doc = []
+    for i in range(1, lines + 1):
+        pn = "p-%03d.png" % i
+        with open(os.path.join(pages, pn), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+        jsonio.write(os.path.join(ocr, pn + ".json"), {
+            "name": pn, "w": 1000, "h": 1400,
+            "lines": [{"x0": 10, "y0": 100.0 * i, "x1": 900, "y1": 100.0 * i + 40,
+                       "t": "这是已经第%d行" % i, "s": 0.9}]
+        }, indent=1)
+        doc.append(dec.make_decision(
+            pn, 100.0 * i,
+            A="这是已经第%d行" % i,
+            B="这是己经第%d行" % i,
+            verdict=verdict,
+            note=note,
+        ))
+    dec.write(paths.decisions_path(root), dec.merge(doc))
+    return root
+
+
+def _in_mem_req(method, path, body=None):
+    """不经 TCP socket 直接调用 ws.Handler._dispatch，适配沙箱环境 --fast 运行。"""
+    data = b"" if body is None else json.dumps(body).encode("utf-8")
+    h = ws.Handler.__new__(ws.Handler)
+    h.request_version = "HTTP/1.1"
+    h.command = method
+    h.requestline = "%s %s HTTP/1.1" % (method, path)
+    h.path = path
+    h.client_address = ("127.0.0.1", 0)
+    h.close_connection = True
+    h._headers_buffer = []
+    h._cached_body = None
+    h.rfile = io.BytesIO(data)
+    h.wfile = io.BytesIO()
+    hdrs = email.parser.Parser().parsestr(
+        "Host: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(data)
+    )
+    h.headers = hdrs
+    h._dispatch(method)
+    raw = h.wfile.getvalue()
+    head_bytes, _, body_bytes = raw.partition(b"\r\n\r\n")
+    status_line = head_bytes.split(b"\r\n", 1)[0].decode("latin-1")
+    code = int(status_line.split()[1])
+    try:
+        return code, json.loads(body_bytes.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return code, {"_raw": body_bytes[:200]}
+
+
+class TestBuildArgvAndHub(unittest.TestCase):
+    def test_build_argv_forwards_limit_pages_and_stage_flags(self):
+        params = ws.resolve_params("sample", {})
+        argv = ws.build_argv("runs/demo", ["all"], params, pdf="a.pdf", title="样书")
+        self.assertIn("--limit-pages", argv)
+        self.assertEqual(argv[argv.index("--limit-pages") + 1], "20")
+
+        # limit_pages=0 / None 不应传递
+        argv0 = ws.build_argv("runs/demo", ["all"], {"limit_pages": 0}, pdf="a.pdf")
+        self.assertNotIn("--limit-pages", argv0)
+
+        # decisions / disagree 参数转发
+        argv_dec = ws.build_argv("runs/demo", ["decisions"], {"from_": "all", "merge": True})
+        self.assertEqual(argv_dec[2], "decisions")
+        self.assertIn("--from", argv_dec)
+        self.assertEqual(argv_dec[argv_dec.index("--from") + 1], "all")
+        self.assertIn("--merge", argv_dec)
+
+        argv_dis = ws.build_argv("runs/demo", ["disagree"], {"ocr_alt": "ocr_tess"})
+        self.assertIn("--ocr-alt", argv_dis)
+        self.assertEqual(argv_dis[argv_dis.index("--ocr-alt") + 1], "ocr_tess")
+
+    def test_hub_run_advances_cur_across_multistage_logs(self):
+        """Hub._run 应随多阶段日志输出推进 stage SSE 事件，而不是永远停在第一阶段。"""
+        j = ws.Job("job-test", "run-a", ["apply", "layout", "md", "epub"], ["python"])
+        self.assertEqual(j.stage_hint("  $ python run_layout.py --src ocr_fix"), "layout")
+        self.assertEqual(j.stage_hint("  $ python make_md.py --src ocr_layout"), "md")
+        self.assertEqual(j.stage_hint("  $ python make_epub.py --md book.md"), "epub")
+
+        events = []
+        fake_proc = mock.MagicMock()
+        fake_proc.stdout = iter([
+            "  $ python apply_decisions.py --work runs/a --apply\n",
+            "  $ python run_layout.py --src ocr_fix\n",
+            "  页 1/2\n",
+            "  $ python make_md.py --src ocr_layout\n",
+            "  $ python make_epub.py --md book.md\n",
+        ])
+        fake_proc.wait.return_value = 0
+
+        with mock.patch.object(j, "push", side_effect=lambda ev, data: events.append((ev, data))):
+            with mock.patch("subprocess.Popen", return_value=fake_proc):
+                ws.HUB._run(j)
+
+        stage_events = [d for ev, d in events if ev == "stage"]
+        running_seq = [d["stage"] for d in stage_events if d.get("status") == "running"]
+        self.assertEqual(running_seq, ["apply", "layout", "layout", "md", "epub"])
+        ok_seq = [d["stage"] for d in stage_events if d.get("status") == "ok"]
+        self.assertEqual(ok_seq, ["apply", "layout", "md", "epub"])
+        done_stages = [d["stage"] for ev, d in events if ev == "done"]
+        self.assertEqual(done_stages, ["apply", "layout", "md", "epub"])
+
+
+class TestWebuiShellFast(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix=".tmp-webui-shell-")
+        self._old_root = ws.ROOT
+        ws.ROOT = self.tmp
+        self._repo_patch = mock.patch.object(paths, "repo_root", lambda: self.tmp)
+        self._repo_patch.start()
+
+    def tearDown(self):
+        self._repo_patch.stop()
+        ws.ROOT = self._old_root
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_doctor_and_probe_local(self):
+        st, d = _in_mem_req("GET", "/api/doctor")
+        self.assertEqual(st, 200, d)
+        self.assertIn("ok", d)
+        self.assertIn("items", d)
+        self.assertIn("python", d)
+
+        # 不存在与非 PDF 应报错
+        st_miss, _ = _in_mem_req("POST", "/api/probe-local", {"pdf_path": "nope.pdf"})
+        self.assertEqual(st_miss, 404)
+
+        txt = os.path.join(self.tmp, "note.txt")
+        with open(txt, "w", encoding="utf-8") as f:
+            f.write("hi")
+        st_bad, _ = _in_mem_req("POST", "/api/probe-local", {"pdf_path": txt})
+        self.assertEqual(st_bad, 400)
+
+        pdf = os.path.join(self.tmp, "My Book (1).pdf")
+        with open(pdf, "wb") as f:
+            f.write(b"%PDF-1.4\n")
+        with mock.patch.object(ws, "_pdf_pages", return_value=42):
+            st_ok, info = _in_mem_req("POST", "/api/probe-local", {"pdf_path": pdf})
+        self.assertEqual(st_ok, 200, info)
+        self.assertEqual(info["path"], os.path.abspath(pdf))
+        self.assertEqual(info["pages"], 42)
+        self.assertEqual(info["meta"]["title"], "My Book")
+
+    def test_apply_uses_bookflow_apply_with_then(self):
+        root = _mk_run(self.tmp, "run-a", lines=1, verdict="B")
+        jobs = []
+        with mock.patch.object(ws.HUB, "start", _fake_start(jobs)):
+            st, d = _in_mem_req("POST", "/api/runs/run-a/apply", {"confirm": True})
+        self.assertEqual(st, 200, d)
+        self.assertEqual(len(jobs), 1)
+        argv, stages = jobs[0]
+        self.assertEqual(argv[1], ws.BOOKFLOW)
+        self.assertEqual(argv[2], "apply")
+        self.assertIn("--apply", argv)
+        self.assertIn("--then", argv)
+        self.assertEqual(argv[argv.index("--then") + 1], "layout,md,epub")
+        self.assertEqual(stages, ["apply", "layout", "md", "epub"])
+
+    def test_runnable_stages_and_param_forwarding(self):
+        _mk_run(self.tmp, "run-a", lines=1)
+        for st_name in ("ocr2", "disagree", "decisions"):
+            self.assertIn(st_name, ws.RUNNABLE)
+        jobs = []
+        with mock.patch.object(ws.HUB, "start", _fake_start(jobs)):
+            st1, _ = _in_mem_req("POST", "/api/runs/run-a/stages/decisions",
+                                 {"params": {"from_": "all", "merge": True}})
+            st2, _ = _in_mem_req("POST", "/api/runs/run-a/stages/disagree",
+                                 {"params": {"ocr_alt": "ocr_tess"}})
+            st3, _ = _in_mem_req("POST", "/api/runs/run-a/stages/ocr2", {})
+        self.assertEqual((st1, st2, st3), (200, 200, 200))
+        self.assertIn("--from", jobs[0][0])
+        self.assertEqual(jobs[0][0][jobs[0][0].index("--from") + 1], "all")
+        self.assertIn("--merge", jobs[0][0])
+        self.assertIn("--ocr-alt", jobs[1][0])
+        self.assertEqual(jobs[1][0][jobs[1][0].index("--ocr-alt") + 1], "ocr_tess")
+        self.assertEqual(jobs[2][0][2], "ocr2")
+
+    def test_status_and_figures_endpoints(self):
+        root = _mk_run(self.tmp, "run-a", lines=1)
+        st, d = _in_mem_req("GET", "/api/runs/run-a/status")
+        self.assertEqual(st, 200, d)
+        self.assertEqual(d["schema"], "bookflow.status")
+        self.assertIn("next", d)
+
+        # 1) fallback scanning images/ when report.json has no layout.regions.items
+        img_dir = paths.images_dir(root, create=True)
+        with open(os.path.join(img_dir, "fig-p002-1.png"), "wb") as f:
+            f.write(b"PNG")
+        with open(os.path.join(img_dir, "tbl-p005-1.png"), "wb") as f:
+            f.write(b"PNG")
+        st_f1, f1 = _in_mem_req("GET", "/api/runs/run-a/figures")
+        self.assertEqual(st_f1, 200, f1)
+        self.assertEqual(len(f1["items"]), 2)
+        self.assertEqual(f1["items"][0]["kind"], "fig")
+        self.assertEqual(f1["items"][0]["page"], 2)
+        self.assertEqual(f1["items"][1]["kind"], "tbl_img")
+        self.assertEqual(f1["items"][1]["page"], 5)
+
+        # 2) prefer report.json layout.regions.items when present
+        rep_p = os.path.join(paths.report_dir(root, create=True), "report.json")
+        jsonio.write(rep_p, {
+            "layout": {
+                "regions": {
+                    "items": [
+                        {"kind": "fig", "page": 33, "name": "fig-p033-1.png", "caption": "图1.1 L架构"},
+                        {"kind": "tbl_text", "page": 31, "name": "", "caption": "表1.1 对照表"},
+                    ]
+                }
+            }
+        }, indent=1)
+        st_f2, f2 = _in_mem_req("GET", "/api/runs/run-a/figures")
+        self.assertEqual(st_f2, 200, f2)
+        self.assertEqual(len(f2["items"]), 2)
+        self.assertEqual(f2["items"][0]["caption"], "图1.1 L架构")
+        self.assertIn("images?name=fig-p033-1.png", f2["items"][0]["url"])
+        self.assertIn("page?page=p-033.png", f2["items"][0]["page_url"])
+        self.assertEqual(f2["items"][1]["kind"], "tbl_text")
+        self.assertEqual(f2["items"][1]["url"], "")
+
+    def test_decisions_batch_and_rule_scope_book(self):
+        root = _mk_run(self.tmp, "run-a", lines=2)
+        _, got = _in_mem_req("GET", "/api/runs/run-a/decisions")
+        rev = got["revision"]
+
+        # accept_confident dry-run
+        st_dry, dry = _in_mem_req("POST", "/api/runs/run-a/decisions/batch", {
+            "action": "accept_confident", "dry_run": True, "min_ratio": 10
+        })
+        self.assertEqual(st_dry, 200, dry)
+        self.assertTrue(dry["dry_run"])
+        self.assertEqual(dry["matched"], 2)
+
+        # missing confirm -> 400
+        st_nc, _ = _in_mem_req("POST", "/api/runs/run-a/decisions/batch", {
+            "action": "accept_confident", "base_revision": rev
+        })
+        self.assertEqual(st_nc, 400)
+
+        # apply accept_confident
+        st_app, app = _in_mem_req("POST", "/api/runs/run-a/decisions/batch", {
+            "action": "accept_confident", "confirm": True, "base_revision": rev,
+            "min_ratio": 10, "actor": "agent:tester"
+        })
+        self.assertEqual(st_app, 200, app)
+        self.assertEqual(app["changed"], 2)
+
+        # rule/preview & rule/apply with scope="book"（包含未入表的新行 / 改判）
+        ocr_p3 = os.path.join(paths.ocr_dir(root, "ocr_fix"), "p-003.png.json")
+        jsonio.write(ocr_p3, {
+            "name": "p-003.png", "w": 1000, "h": 1400,
+            "lines": [{"x0": 10, "y0": 100.0, "x1": 900, "y1": 140.0,
+                       "t": "这是已经第3行", "s": 0.9}]
+        }, indent=1)
+        st_rp, rp = _in_mem_req("POST", "/api/runs/run-a/rule/preview", {
+            "pattern": "已经", "replacement": "己经", "scope": "book"
+        })
+        self.assertEqual(st_rp, 200, rp)
+        self.assertEqual(rp["scope"], "book")
+        self.assertEqual(rp["matched"], 1)
+
+        st_ra, ra = _in_mem_req("POST", "/api/runs/run-a/rule/apply", {
+            "pattern": "已经", "replacement": "己经", "scope": "book",
+            "base_revision": rp["revision"], "confirm": True
+        })
+        self.assertEqual(st_ra, 200, ra)
+        self.assertEqual(ra["scope"], "book")
+        self.assertEqual(ra["changed"], 1)
+        self.assertTrue(os.path.exists(os.path.join(paths.review_dir(root), "book_rules.json")))
+
+    def test_group_verdict_batch(self):
+        _mk_run(self.tmp, "run-a", lines=2, note="audit 词表建议 已经→己经；需看图确认")
+        _, got = _in_mem_req("GET", "/api/runs/run-a/decisions")
+        rev = got["revision"]
+        grp = got["groups"][0]["group"]
+        st, res = _in_mem_req("POST", "/api/runs/run-a/decisions/batch", {
+            "action": "group_verdict",
+            "group": grp,
+            "verdict": "A",
+            "base_revision": rev,
+            "confirm": True,
+            "actor": "人:测试",
+        })
+        self.assertEqual(st, 200, res)
+        self.assertEqual(res["changed"], 2)
+        self.assertEqual(res["verdict"], "A")
+
+
+@slow("http")
+class TestWebuiShellHttp(unittest.TestCase):
+    """真实 ThreadingHTTPServer 端到端冒烟，验证新路由 over HTTP。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix=".tmp-webui-shell-http-")
+        cls._old_root = ws.ROOT
+        ws.ROOT = cls.tmp
+        cls.httpd = ws.ThreadingHTTPServer(("127.0.0.1", 0), ws.Handler)
+        cls.httpd.daemon_threads = True
+        cls.port = cls.httpd.server_address[1]
+        cls.th = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.th.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        ws.ROOT = cls._old_root
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _req(self, method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Content-Length": str(len(data))} if data is not None else {}
+        conn.request(method, path, body=data, headers=headers)
+        r = conn.getresponse()
+        raw = r.read()
+        conn.close()
+        return r.status, json.loads(raw.decode("utf-8"))
+
+    def test_http_endpoints_smoke(self):
+        with mock.patch.object(paths, "repo_root", lambda: self.tmp):
+            _mk_run(self.tmp, "run-http", lines=1)
+            st1, doc = self._req("GET", "/api/doctor")
+            self.assertEqual(st1, 200)
+            self.assertIn("ok", doc)
+            st2, st_res = self._req("GET", "/api/runs/run-http/status")
+            self.assertEqual(st2, 200)
+            self.assertEqual(st_res["schema"], "bookflow.status")
+            st3, fig = self._req("GET", "/api/runs/run-http/figures")
+            self.assertEqual(st3, 200)
+            self.assertEqual(fig["items"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

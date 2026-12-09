@@ -16,6 +16,32 @@
 .pg-head-bar { margin-top: var(--sp-3); max-width: 560px; }
 .pg-head-actions { flex-wrap: wrap; }
 
+/* ---------- 下一步建议卡 ---------- */
+.pg-next {
+  padding: var(--sp-3) var(--sp-4);
+  margin-bottom: var(--sp-4);
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.pg-next.is-blocked { border-color: var(--danger); background: var(--danger-soft); }
+.pg-next.is-done { border-color: var(--ok); }
+.pg-next-row { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+.pg-next-main { flex: 1 1 auto; min-width: 0; }
+.pg-next-title { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 4px; }
+.pg-next-say { font-size: var(--fs); font-weight: 500; color: var(--fg); line-height: 1.5; }
+.pg-next-action { flex: 0 0 auto; }
+.pg-next-problems {
+  margin: var(--sp-2) 0 0; padding-left: 18px;
+  font-size: var(--fs-xs); color: var(--fg-muted);
+}
+.pg-next-problems li.is-error { color: var(--danger); font-weight: 500; }
+.pg-next-problems li.is-warn { color: var(--warn); }
+
+.pg-left { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+.pg-tools-card .card-head { padding: var(--sp-3) var(--sp-4); }
+.pg-tools-list { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); }
+.pg-tool-btn { justify-content: flex-start; width: 100%; }
+
 /* ---------- 待校对提示卡 ---------- */
 .pg-notice {
   display: flex; align-items: center; gap: var(--sp-3);

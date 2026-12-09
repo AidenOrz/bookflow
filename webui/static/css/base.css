@@ -482,3 +482,35 @@ kbd {
 .stat { display: flex; flex-direction: column; gap: 2px; }
 .stat-value { font-size: var(--fs-xl); font-weight: 600; line-height: 1.2; }
 .stat-label { font-size: var(--fs-xs); color: var(--fg-faint); }
+
+/* 3.18 环境健康胶囊与自检弹窗 */
+.env-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 26px; padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2); color: var(--fg-muted);
+  font-family: inherit; font-size: var(--fs-xs); font-weight: 500;
+  cursor: pointer; white-space: nowrap;
+  transition: background .12s, border-color .12s;
+}
+.env-pill:hover { background: var(--surface-hover); }
+.env-pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--neutral); }
+.env-pill.is-ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+.env-pill.is-ok .env-pill-dot { background: var(--ok); }
+.env-pill.is-bad { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+.env-pill.is-bad .env-pill-dot { background: var(--danger); }
+
+.doc-summary {
+  display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap;
+  margin-bottom: var(--sp-3);
+}
+.doc-table-wrap {
+  max-height: 55vh; overflow: auto;
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.doc-fix {
+  display: inline-block; padding: 2px 6px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 4px; color: var(--fg);
+}
