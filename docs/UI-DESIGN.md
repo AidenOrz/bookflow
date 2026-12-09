@@ -1,7 +1,7 @@
 # bookflow WebUI 设计规范（浅色 · 现代简洁）
 
 > 本文件是**界面层的唯一设计依据**。后端契约见 [webui/API.md](../webui/API.md)，
-> 布局与目录见 [LAYOUT.md](LAYOUT.md)。本文件只回答「长什么样、叫什么」。
+> 布局与目录见 [architecture.md §2.1](architecture.md#21-工作目录布局三种并存)。本文件只回答「长什么样、叫什么」。
 
 ## 0. 为什么有这一版
 

@@ -58,7 +58,6 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 
 四类产物的边界（这是分层唯一的理由）：交付物只有 epub 阶段能写；机器报告谁都能删；
 人工件（`decisions.json`）**只有人能写**且是全项目唯一不可重建的产物；中间产物由 `prune` 清。
-详见 [LAYOUT.md](LAYOUT.md)。
 
 ## 3. 模块清单
 
@@ -208,7 +207,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 
 | 决策 | 理由 |
 |---|---|
-| **先并存、后统一迁移**，不用一次性改造 | 四个既有工作目录里有 `run-lacan` 的 2825 条裁决表（唯一不可重建）和四本黄金 `book.md`，一次失误没有第二次机会。所以先把 `paths.py` 做成两种布局都认，迁移工具默认只预演、带哈希守卫、可回滚；等工具被验证过，再一次性把四本搬进 `runs/<id>/`。**现在仓库里只剩 tiered 一种**（见 [LAYOUT.md](LAYOUT.md)） |
+| **先并存、后统一迁移**，不用一次性改造 | 四个既有工作目录里有 `run-lacan` 的 2825 条裁决表（唯一不可重建）和四本黄金 `book.md`，一次失误没有第二次机会。所以先把 `paths.py` 做成两种布局都认，迁移工具默认只预演、带哈希守卫、可回滚；等工具被验证过，再一次性把四本搬进 `runs/<id>/`。**现在仓库里只剩 tiered 一种**（见 §2.1）。 |
 | 布局判定**不看 manifest.json** | 实测：在 flat 目录跑一次阶段写下 manifest，整棵树立刻被判成 tiered，下个阶段去 `work/` 找 `pages/` 找不到。跑一次 `md` 之后 `run-lacan/out/` 会“整个消失”，而每一步退出码都是 0 |
 | `input.sha256` 是**唯一**输入身份 | 旧代码只比 `realpath`：同名不同版的 PDF 换进来，所有下游产物看起来仍然“正常”。这是本项目头号风险（静默出错）的又一形态。**2026-11-27 落地**：`bookflow.guard_pdf_identity()` 在 `stage_manifest.inputs()` 之前比指纹，不同且有派生产物就默认 `sys.exit`（`--force` 才作废 `pages/`、`ocr*`、报告与 `manifest.stages`；`review/decisions.json` 挪进 `work/.backup/decisions/<ts>/` 不删）。早先的 `stage_manifest.check_pdf()` 只打印一句提示就放行，已被删除——**有了判据却只用来提示，等于没有** |
 | 阶段状态 `ok/degraded/failed/skipped`，**failed 不算做完** | 没有这条，「目录存在」就等于「阶段跑完」。实测 `run-sengguan/ocr_text` 只剩一个 `_textlayer.meta`，与「还没跑」在文件系统上一模一样；而进度条把 failed 算进 done 会在一个阶段失败时仍显示 100% |

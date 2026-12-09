@@ -280,6 +280,5 @@ L0 确定性规则（脚本自动）→ L1 看图裁决（多模态模型，一�
 | 命令、实测数据、已知限制 | [docs/README.md](docs/README.md) |
 | 做到哪了、下一步 | [docs/HANDOFF.md](docs/HANDOFF.md) |
 | 长期知识、约定、踩过的坑（每条都有真实案例） | [docs/MEMORY.md](docs/MEMORY.md) |
-| 目录分层与产物边界 | [docs/LAYOUT.md](docs/LAYOUT.md) |
 | WebUI 契约（冻结） | [webui/API.md](webui/API.md) |
 | 分级裁决策略与提示词 | [PROMPTS.md](PROMPTS.md) |

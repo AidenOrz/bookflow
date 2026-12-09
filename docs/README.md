@@ -6,10 +6,8 @@
 > 详细设计与决策见 [architecture.md](architecture.md)；
 > 当前进度与下一步见 [HANDOFF.md](HANDOFF.md)；
 > 踩过的坑与事实速查见 [MEMORY.md](MEMORY.md)；
-> 目录分层与输出规范（**已实现**）见 [LAYOUT.md](LAYOUT.md)，其论证与实测依据见 [IO-CONVENTIONS.md](IO-CONVENTIONS.md)；
+> 目录分层与四类产物边界见 [architecture.md §2.1](architecture.md#21-工作目录布局三种并存)；
 > 本地 Web 工作台的接口契约见 [../webui/API.md](../webui/API.md)。
-
-最新代码审阅见 [REVIEW-2026-11-18.md](REVIEW-2026-11-18.md)：6 个已复现问题、影响、修复建议及测试结果。
 
 ## 为什么不是"一键转换"
 
@@ -83,7 +81,7 @@ $py = "python"
 回填目标必须是 `ocr_merged`（不是 `ocr_fix`）：`md` 按
 `ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr` 选源，回填到别的目录等于白改。
 完整语义（`A/B/C/?` 四种取值、跨行词与误报怎么补、备份活不过一次 `prune`、`book.md` 手改必丢）
-见 [IO-CONVENTIONS.md §9](IO-CONVENTIONS.md#9-人工检查并修改之后怎么合并回文件)。
+见 `make_table.py` 渲染说明与 [PROMPTS.md](../PROMPTS.md)。
 
 常用参数：`--dpi 300`、`--procs 5`、`--device auto|cpu|dml|cuda`、`--model small|medium|server`、
 `--ocr-src`（指定 OCR 结果目录）、`--force`（重跑已有阶段）、`--no-layout`（跳过版面分析）、
