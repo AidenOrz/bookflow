@@ -1176,8 +1176,8 @@ def build_argv(run_root, stages, params, pdf="", title="", author="", publisher=
                     ("model", "--model"), ("toc_depth", "--toc-depth"),
                     ("text_layer", "--text-layer"), ("ocr_src", "--ocr-src"),
                     ("ocr_alt", "--ocr-alt"), ("only", "--only"), ("out", "--out"),
-                    ("pages", "--text-pages"), ("dst", "--dst"), ("lang", "--lang"),
-                    ("psm", "--psm"), ("tessdata", "--tessdata")):
+                    ("pages", "--text-pages"), ("dst", "--dst"), ("engine", "--engine"),
+                    ("lang", "--lang"), ("psm", "--psm"), ("tessdata", "--tessdata")):
         v = params.get(k)
         if v not in (None, ""):
             base += [flag, str(v)]

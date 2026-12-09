@@ -212,15 +212,16 @@ export function mount(ctx) {
     const dirs = (statusData && statusData.ocr && Array.isArray(statusData.ocr.dirs))
       ? statusData.ocr.dirs.map((d) => d && d.name).filter(Boolean)
       : [];
+    if (dirs.indexOf("ocr_win") >= 0) return "ocr_win";
     if (dirs.indexOf("ocr_tess") >= 0) return "ocr_tess";
     if (dirs.indexOf("ocr_alt") >= 0) return "ocr_alt";
-    return "ocr_tess";
+    return "ocr_win";
   }
 
   async function runToolStage(stage, title, params, btn) {
     const msgs = {
-      ocr2: "将使用 Tesseract 对全书页面执行第二引擎 OCR（输出到 ocr_tess/），用于双引擎交叉比对。确定开始吗？",
-      disagree: "将对比主 OCR 与第二引擎 OCR（" + (params.ocr_alt || "ocr_tess") + "）的结果，找出分歧候选。确定开始吗？",
+      ocr2: "将优先使用 Windows 原生 OCR（无则自动退回 Tesseract）对全书页面执行第二引擎识别（输出到 ocr_win/ 或 ocr_tess/），用于双引擎交叉比对。确定开始吗？",
+      disagree: "将对比主 OCR 与第二引擎 OCR（" + (params.ocr_alt || "ocr_win") + "）的结果，找出分歧候选。确定开始吗？",
       decisions: "将汇总现有分歧、形近字审核（audit）、自动修复候选（fix）与质检异常，生成或合并校对清单（保留已有人工裁决与 L3 锁定）。确定继续吗？"
     };
     const ok = await confirmDialog({
@@ -256,7 +257,7 @@ export function mount(ctx) {
     el("div", { class: "card-body pg-tools-list" },
       el("button", {
         class: "btn btn-sm pg-tool-btn", type: "button",
-        title: "运行 Tesseract 第二引擎 OCR（产出 ocr_tess/）",
+        title: "运行第二引擎 OCR（Windows 原生优先，输出 ocr_win/）",
         onclick: (ev) => runToolStage("ocr2", "运行第二引擎 OCR", {}, ev.currentTarget)
       }, "运行第二引擎 OCR (ocr2)"),
       el("button", {

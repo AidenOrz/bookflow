@@ -109,16 +109,19 @@ mock 掉 `_run_tesseract`（spawn 出来的子进程看不见 patch，测试就�
 """
 
 import argparse
+import atexit
 import functools
 import glob
 import json
 import os
+import platform
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from multiprocessing import Pool
 
@@ -130,6 +133,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC_DEFAULT = os.path.join(HERE, "pages")
 DST_DEFAULT = os.path.join(HERE, "ocr_tess")
 
+ENGINE_CHOICES = ("auto", "winocr", "tesseract")
 PROCS = 5
 LANG = "chi_sim"
 PSM = 3
@@ -146,11 +150,17 @@ EXE_FALLBACK = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 TESSDATA_WORK = r"E:\ocr-venv\tessdata"
 TESSDATA_PROGRAM_FILES = r"C:\Program Files\Tesseract-OCR\tessdata"
 
-# 页级 JSON 的来由标记。注意：还没登记在 pagedoc.KNOWN_PRODUCERS 里，
-# 需要在那边补一行（本轮由 lead 处理，本文件不许改 pagedoc.py）。
+# 页级 JSON 的来由标记。
 PRODUCER = "tesseract"
+WINOCR_PRODUCER = "winocr"
+WINOCR_DEFAULT_LANG = "zh-Hans-CN"
+WINOCR_DEFAULT_CONF = 0.92
+WINOCR_MAX_PROCS = 4
 
 _HAN_RE = re.compile(r"[\u4e00-\u9fff]")
+_CJK_PUNCT_RE = re.compile(r"[\u3000-\u303f\uff00-\uffef\u2014\u2026\u201c\u201d\u2018\u2019]")
+_CJK_OPEN_PUNCT_RE = re.compile(r"[（《「『【“‘]")
+_CJK_CLOSING_PUNCT_RE = re.compile(r"[。，、：；？！）》」』】”’]")
 # TSV 的列数：level page_num block_num par_num line_num word_num
 #               left top width height conf text
 _TSV_COLS = 12
@@ -158,6 +168,10 @@ _TSV_COLS = 12
 
 class TesseractError(RuntimeError):
     """单页 tesseract 不可用（超时 / 非 0 退出 / 写不出 TSV）。父进程捕获后跳过该页。"""
+
+
+class WinOcrError(RuntimeError):
+    """单页 Windows 原生 OCR 不可用（超时 / 解码失败 / 未就绪）。父进程捕获后跳过该页。"""
 
 
 # ---------------------------------------------------------------------------
@@ -317,17 +331,18 @@ def _run_tesseract(exe, tessdata, lang, psm, png, out_base, timeout=PAGE_TIMEOUT
 
 
 def _join_words(texts):
-    """一行内的词按序拼接：两侧任一边界是汉字就不插空格，否则插一个半角空格。
+    """一行内的词按序拼接：汉字邻接、开标点后、闭标点前或同为中文标点时不插空格，否则插半角空格。
 
-    规则与实测依据见模块头「按行聚合」。这里只用**已累积文本的末字**和**当前词
-    首字**判，不看坐标：tesseract 切词的粒度是词，词间本来就没有可用的间距信号
-    （它的 left 是框左沿，中文框之间常有 1~2px 重叠，按间距判会随字体乱跳）。
+    注意：中文右括号与拉丁字母相邻时（如「（一） A」）仍保留半角空格。
     """
     if not texts:
         return ""
     out = texts[0]
     for t in texts[1:]:
-        if _HAN_RE.match(out[-1:]) or _HAN_RE.match(t[:1]):
+        a, b = out[-1:], t[:1]
+        if (_HAN_RE.match(a) or _HAN_RE.match(b)
+                or _CJK_OPEN_PUNCT_RE.match(a) or _CJK_CLOSING_PUNCT_RE.match(b)
+                or (_CJK_PUNCT_RE.match(a) and _CJK_PUNCT_RE.match(b))):
             out += t
         else:
             out += " " + t
@@ -390,6 +405,416 @@ def parse_tsv_to_lines(tsv):
     return lines
 
 
+# ---------------------------------------------------------------------------
+# Windows 原生 WinRT OCR（Windows 10/11 内置，零外部安装包）
+# ---------------------------------------------------------------------------
+
+_WINOCR_PS_FALLBACK = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+_WINOCR_WORKER_PS1 = r"""param([string]$LangTag = "zh-Hans-CN")
+$ErrorActionPreference = "Stop"
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[Console]::InputEncoding = $utf8NoBom
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
+
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapTransform, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapPixelFormat, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapAlphaMode, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.ExifOrientationMode, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.ColorManagementMode, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Foundation, ContentType=WindowsRuntime]
+
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}
+
+try {
+    $langObj = [Windows.Globalization.Language]::new($LangTag)
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
+    if ($null -eq $engine) {
+        $err = @{ ready = $false; error = "Language not installed for WinRT OCR: $LangTag" } | ConvertTo-Json -Compress
+        [Console]::Out.WriteLine($err)
+        [Console]::Out.Flush()
+        exit 2
+    }
+    $maxDim = [int][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+    $ready = @{ ready = $true; max_dim = $maxDim; lang = $engine.RecognizerLanguage.LanguageTag } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($ready)
+    [Console]::Out.Flush()
+} catch {
+    $err = @{ ready = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($err)
+    [Console]::Out.Flush()
+    exit 2
+}
+
+while ($true) {
+    $path = [Console]::In.ReadLine()
+    if ($null -eq $path) { break }
+    $path = $path.Trim()
+    if ($path -eq "") { continue }
+    if ($path -eq "__QUIT__") { break }
+    $stream = $null
+    $bitmap = $null
+    try {
+        $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+        $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $ow = [int]$decoder.PixelWidth
+        $oh = [int]$decoder.PixelHeight
+        $scale = 1.0
+        if ($ow -gt $maxDim -or $oh -gt $maxDim) {
+            $r = [Math]::Min($maxDim / [double]$ow, $maxDim / [double]$oh)
+            $sw = [Math]::Max(1, [int][Math]::Floor($ow * $r))
+            $sh = [Math]::Max(1, [int][Math]::Floor($oh * $r))
+            $tr = [Windows.Graphics.Imaging.BitmapTransform]::new()
+            $tr.ScaledWidth = [uint32]$sw
+            $tr.ScaledHeight = [uint32]$sh
+            $bitmap = Await ($decoder.GetSoftwareBitmapAsync(
+                [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
+                [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied,
+                $tr,
+                [Windows.Graphics.Imaging.ExifOrientationMode]::IgnoreExifOrientation,
+                [Windows.Graphics.Imaging.ColorManagementMode]::DoNotColorManage
+            )) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            $scale = [double]$ow / [double]$sw
+        } else {
+            $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        }
+        $ocrRes = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+        $outLines = New-Object System.Collections.ArrayList
+        foreach ($ln in $ocrRes.Lines) {
+            $ws = New-Object System.Collections.ArrayList
+            foreach ($wd in $ln.Words) {
+                $rc = $wd.BoundingRect
+                $null = $ws.Add(@{
+                    t = [string]$wd.Text
+                    x0 = [Math]::Round($rc.X * $scale, 1)
+                    y0 = [Math]::Round($rc.Y * $scale, 1)
+                    x1 = [Math]::Round(($rc.X + $rc.Width) * $scale, 1)
+                    y1 = [Math]::Round(($rc.Y + $rc.Height) * $scale, 1)
+                })
+            }
+            if ($ws.Count -gt 0) {
+                $null = $outLines.Add(@{ words = $ws })
+            }
+        }
+        $payload = @{ ok = $true; w = $ow; h = $oh; lines = $outLines } | ConvertTo-Json -Compress -Depth 6
+        [Console]::Out.WriteLine($payload)
+        [Console]::Out.Flush()
+    } catch {
+        $err = @{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
+        [Console]::Out.WriteLine($err)
+        [Console]::Out.Flush()
+    } finally {
+        if ($null -ne $bitmap) { $bitmap.Dispose() }
+        if ($null -ne $stream) { $stream.Dispose() }
+    }
+}
+"""
+
+
+def _find_powershell():
+    if os.name != "nt":
+        return None
+    exe = shutil.which("powershell")
+    if exe:
+        return exe
+    if os.path.exists(_WINOCR_PS_FALLBACK):
+        return _WINOCR_PS_FALLBACK
+    return None
+
+
+def winocr_lang(lang=""):
+    """把常见语言参数（含 tesseract 的 chi_sim/eng）映成 WinRT BCP-47 语言标签。"""
+    s = (lang or "").strip()
+    if not s:
+        return WINOCR_DEFAULT_LANG
+    low = s.lower()
+    mapping = {
+        "chi_sim": "zh-Hans-CN",
+        "chi_sim+eng": "zh-Hans-CN",
+        "chi": "zh-Hans-CN",
+        "zh": "zh-Hans-CN",
+        "zh-cn": "zh-Hans-CN",
+        "zh-hans": "zh-Hans-CN",
+        "zh-hans-cn": "zh-Hans-CN",
+        "chi_tra": "zh-Hant-TW",
+        "chi_tra+eng": "zh-Hant-TW",
+        "zh-tw": "zh-Hant-TW",
+        "zh-hk": "zh-Hant-HK",
+        "zh-hant": "zh-Hant-TW",
+        "zh-hant-tw": "zh-Hant-TW",
+        "eng": "en-US",
+        "en": "en-US",
+        "en-us": "en-US",
+        "jpn": "ja-JP",
+        "ja": "ja-JP",
+    }
+    if low in mapping:
+        return mapping[low]
+    return s.split("+")[0].strip() or WINOCR_DEFAULT_LANG
+
+
+def winocr_available_languages():
+    """查询本机 Windows 原生 OCR 已安装的语言标签列表；不可用返回 []。"""
+    ps = _find_powershell()
+    if not ps:
+        return []
+    cmd_text = (
+        "$OutputEncoding=[Text.UTF8Encoding]::new($false);"
+        "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+        "$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime];"
+        "$tags=@([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages|"
+        "ForEach-Object{$_.LanguageTag});"
+        "$tags|ConvertTo-Json -Compress"
+    )
+    try:
+        r = subprocess.run(
+            [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-Command", cmd_text],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=15, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if r.returncode != 0:
+        return []
+    raw = (r.stdout or "").strip()
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return []
+    if isinstance(data, str):
+        return [data] if data else []
+    if isinstance(data, list):
+        return [str(x) for x in data if x]
+    return []
+
+
+def _match_winocr_lang(want, installed):
+    """在已安装语言标签里匹配目标语言（精确或同语系前缀匹配）。"""
+    if not installed:
+        return None
+    wlow = (want or "").lower()
+    for tag in installed:
+        if tag.lower() == wlow:
+            return tag
+    if wlow.startswith("zh-hans"):
+        for tag in installed:
+            if tag.lower().startswith("zh-hans"):
+                return tag
+    if wlow.startswith("zh-hant"):
+        for tag in installed:
+            if tag.lower().startswith("zh-hant"):
+                return tag
+    prefix = wlow.split("-")[0]
+    for tag in installed:
+        if tag.lower().split("-")[0] == prefix:
+            return tag
+    return None
+
+
+def winocr_version():
+    """Windows 版本号，用于 producer/engine 溯源。"""
+    return platform.version() or platform.release() or "windows"
+
+
+def parse_winocr_lines(raw_lines):
+    """WinRT 行词结果 -> [{x0,y0,x1,y1,t,s}]，字间空格规则与行序同 tesseract 一致。"""
+    lines = []
+    for item in raw_lines or []:
+        words = item.get("words") or []
+        clean_words = []
+        for w in words:
+            t = str(w.get("t") or "").strip()
+            if not t:
+                continue
+            try:
+                x0 = float(w["x0"])
+                y0 = float(w["y0"])
+                x1 = float(w["x1"])
+                y1 = float(w["y1"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            clean_words.append((x0, y0, x1, y1, t))
+        if not clean_words:
+            continue
+        text = _join_words([w[4] for w in clean_words]).strip()
+        if not text:
+            continue
+        lines.append({
+            "x0": round(min(w[0] for w in clean_words), 1),
+            "y0": round(min(w[1] for w in clean_words), 1),
+            "x1": round(max(w[2] for w in clean_words), 1),
+            "y1": round(max(w[3] for w in clean_words), 1),
+            "t": text,
+            "s": WINOCR_DEFAULT_CONF,
+        })
+    lines.sort(key=lambda L: (round(L["y0"] / 10.0), L["x0"]))
+    return lines
+
+
+class _WinOcrSession(object):
+    """持久 PowerShell WinRT OCR 会话：避免逐页冷启动 PowerShell/.NET。"""
+
+    def __init__(self, lang_tag, timeout=PAGE_TIMEOUT):
+        self.lang_tag = lang_tag
+        self.timeout = timeout
+        self.ps = _find_powershell()
+        if not self.ps:
+            raise WinOcrError("找不到 powershell.exe")
+        self._tmp = tempfile.mkdtemp(prefix="winocr-")
+        self._ps1 = os.path.join(self._tmp, "worker.ps1")
+        with open(self._ps1, "w", encoding="utf-8") as f:
+            f.write(_WINOCR_WORKER_PS1)
+        self.proc = None
+        self._start()
+
+    def _start(self):
+        self.proc = subprocess.Popen(
+            [self.ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", self._ps1, self.lang_tag],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+        )
+        line = self._readline_timeout(30.0)
+        if not line:
+            err = ""
+            try:
+                if self.proc.poll() is not None and self.proc.stderr:
+                    err = self.proc.stderr.read().strip()
+            except Exception:
+                pass
+            self.close()
+            raise WinOcrError("WinRT OCR 会话初始化失败%s" % ("：" + err if err else ""))
+        try:
+            info = json.loads(line)
+        except ValueError as e:
+            self.close()
+            raise WinOcrError("WinRT OCR 握手输出非法：%s" % e)
+        if not info.get("ready"):
+            self.close()
+            raise WinOcrError(info.get("error") or "WinRT OCR 不可用")
+
+    def _readline_timeout(self, timeout):
+        box = []
+        def _read():
+            try:
+                box.append(self.proc.stdout.readline())
+            except Exception:
+                box.append("")
+        t = threading.Thread(target=_read, daemon=True)
+        t.start()
+        t.join(timeout)
+        if t.is_alive():
+            return None
+        return box[0] if box else ""
+
+    def recognize(self, png_path):
+        if self.proc is None or self.proc.poll() is not None:
+            self._start()
+        abs_p = os.path.abspath(png_path)
+        try:
+            self.proc.stdin.write(abs_p + "\n")
+            self.proc.stdin.flush()
+        except OSError as e:
+            raise WinOcrError("WinRT OCR 写入路径失败：%s" % e)
+        raw = self._readline_timeout(self.timeout)
+        if raw is None:
+            self._kill_proc()
+            raise WinOcrError("WinRT OCR 超时（%.0f 秒）" % self.timeout)
+        if not raw:
+            self._kill_proc()
+            raise WinOcrError("WinRT OCR 会话意外退出")
+        try:
+            res = json.loads(raw)
+        except ValueError as e:
+            raise WinOcrError("WinRT OCR 输出解析失败：%s" % e)
+        if not res.get("ok"):
+            raise WinOcrError(res.get("error") or "WinRT OCR 识别失败")
+        return res
+
+    def _kill_proc(self):
+        if self.proc is not None:
+            try:
+                if self.proc.poll() is None:
+                    self.proc.kill()
+                self.proc.wait(timeout=3)
+            except Exception:
+                pass
+            self.proc = None
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.proc.stdin.write("__QUIT__\n")
+                self.proc.stdin.flush()
+                self.proc.wait(timeout=3)
+            except Exception:
+                self._kill_proc()
+        self.proc = None
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+
+_WINOCR_SESS = {}
+
+
+def _close_all_winocr_sessions():
+    for s in list(_WINOCR_SESS.values()):
+        try:
+            s.close()
+        except Exception:
+            pass
+    _WINOCR_SESS.clear()
+
+
+atexit.register(_close_all_winocr_sessions)
+
+
+def _run_winocr(lang_tag, png_path, timeout=PAGE_TIMEOUT):
+    """执行单页 WinRT OCR，返回 {"w", "h", "lines"}；异常时抛 WinOcrError。"""
+    sess = _WINOCR_SESS.get(lang_tag)
+    if sess is None:
+        sess = _WinOcrSession(lang_tag, timeout=timeout)
+        _WINOCR_SESS[lang_tag] = sess
+    return sess.recognize(png_path)
+
+
+def select_engine(engine="auto", lang="", exe="", tessdata=""):
+    """选择第二 OCR 引擎：返回 'winocr' 或 'tesseract'。
+
+    auto 模式：若显式传了 tesseract 专属参数（--exe / --tessdata），走 tesseract；
+    否则 Windows 上若 WinRT 目标语言可用则优先 winocr，其余退回 tesseract。
+    """
+    eng = (engine or "auto").strip().lower()
+    if eng == "winocr":
+        return "winocr"
+    if eng == "tesseract":
+        return "tesseract"
+    if exe or tessdata:
+        return "tesseract"
+    if os.name == "nt":
+        installed = winocr_available_languages()
+        if _match_winocr_lang(winocr_lang(lang), installed):
+            return "winocr"
+    return "tesseract"
+
+
 def image_size(path):
     """取 PNG 宽高（像素）。只读 IHDR 的 24 字节，不解码整张图。
 
@@ -441,23 +866,46 @@ def work(exe, tessdata, lang, psm, version, job):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def work_winocr(lang_tag, version, job):
+    """WinRT OCR 单页工作单元，返回 (页名, 是否成功, 行数, 错误描述)。"""
+    png, dst_dir = job
+    name = os.path.basename(png)
+    try:
+        res = _run_winocr(lang_tag, png, PAGE_TIMEOUT)
+        lines = parse_winocr_lines(res.get("lines") or [])
+        w = int(res.get("w") or 0)
+        h = int(res.get("h") or 0)
+        if not w or not h:
+            w, h = image_size(png)
+        doc = pagedoc.stamp(
+            {"name": name, "w": w, "h": h, "lines": lines},
+            pagedoc.producer(WINOCR_PRODUCER, version),
+            engine={"name": WINOCR_PRODUCER, "version": version, "lang": lang_tag},
+        )
+        pagedoc.write(os.path.join(dst_dir, name + ".json"), doc)
+        return name, True, len(lines), ""
+    except Exception as e:                  # noqa: BLE001 —— 故意兜住一切
+        return name, False, 0, "%s: %s" % (type(e).__name__, e)
+
+
 # ---------------------------------------------------------------------------
 # CLI / 主流程
 # ---------------------------------------------------------------------------
 
 def parse_args(argv=None):
-    ap = argparse.ArgumentParser(description="第二版 OCR：Tesseract 5 → 每页行级 JSON")
+    ap = argparse.ArgumentParser(description="第二版 OCR：Windows 原生 WinRT OCR / Tesseract 5 → 每页行级 JSON")
     ap.add_argument("--src", default=SRC_DEFAULT, help="页图目录（pages/*.png）")
     ap.add_argument("--dst", default=DST_DEFAULT, help="输出目录（每页一个 JSON）")
+    ap.add_argument("--engine", default="auto", choices=list(ENGINE_CHOICES),
+                    help="第二 OCR 引擎：auto(Windows 原生优先，无则 tesseract) / winocr / tesseract")
     ap.add_argument("--procs", type=int, default=PROCS, help="进程数（1 = 不起进程池）")
-    ap.add_argument("--lang", default=LANG, help="语言包，如 chi_sim 或 chi_sim+eng")
+    ap.add_argument("--lang", default=LANG, help="语言（tesseract 如 chi_sim；winocr 如 zh-Hans-CN 或 chi_sim）")
     ap.add_argument("--psm", type=int, default=PSM, help="tesseract 切页模式（3 = 自动）")
     ap.add_argument("--tessdata", default="",
-                    help="tessdata 目录（默认自动探测 %s，其次 TESSDATA_PREFIX，"
-                         "再次 %s）" % (TESSDATA_WORK, TESSDATA_PROGRAM_FILES))
+                    help="tessdata 目录（默认自动探测 TESSDATA_PREFIX / <sys.prefix>/tessdata 等）")
     ap.add_argument("--exe", default="", help="tesseract 可执行文件（默认先找 PATH）")
     ap.add_argument("--force", action="store_true",
-                    help="重跑已存在的页（换 --lang/--psm/--tessdata 重跑时必须加，"
+                    help="重跑已存在的页（换 --engine/--lang/--psm 重跑时必须加，"
                          "否则会被静默跳过，产物里的 engine 参数与实际不符）")
     ap.add_argument("--limit-pages", type=int, default=0,
                     help="只处理前 N 页（打样/调试用；0 = 全部）")
@@ -467,21 +915,38 @@ def parse_args(argv=None):
 def run(a):
     """主流程，返回退出码；环境级错误直接 sys.exit（带人话说明）。
 
-    检查顺序：可执行文件 → 语言包 → 源目录。前两个是环境问题，一次说清比
+    检查顺序：引擎与语言包 → 源目录。前两个是环境问题，一次说清比
     让 300 页逐页失败强得多；源目录放最后，因为它是业务问题（先跑 render）。
     """
-    exe = find_exe(a.exe)
-    if not exe:
-        if a.exe:
-            sys.exit("找不到 tesseract 可执行文件：--exe 指的 %s 不存在。\n"
-                     "  装法：winget install UB-Mannheim.TesseractOCR" % a.exe)
-        sys.exit("找不到 tesseract 可执行文件（PATH 上没有，默认位置 %s 也没有）。\n"
-                 "  装法：winget install UB-Mannheim.TesseractOCR\n"
-                 "  或用 --exe 指到 tesseract.exe。" % EXE_FALLBACK)
-    version = tesseract_version(exe)
-    tessdata = find_tessdata(a.tessdata, a.lang)
-    if not tessdata:
-        sys.exit(explain_no_tessdata(a.tessdata, a.lang))
+    chosen = select_engine(getattr(a, "engine", "auto"), a.lang, a.exe, a.tessdata)
+    if chosen == "winocr":
+        if os.name != "nt":
+            sys.exit("winocr 仅支持 Windows 10/11；请改用 --engine tesseract。")
+        want_tag = winocr_lang(a.lang)
+        installed = winocr_available_languages()
+        matched_tag = _match_winocr_lang(want_tag, installed)
+        if not matched_tag:
+            sys.exit(
+                "Windows 原生 OCR 缺少语言 %s（已安装：%s）。\n"
+                "  请在「Windows 设置 → 时间和语言 → 语言和区域」安装对应中文语言包（含 OCR 功能），\n"
+                "  或改用 --engine tesseract。"
+                % (want_tag, "、".join(installed) or "无")
+            )
+        version = winocr_version()
+        wlang = matched_tag
+    else:
+        exe = find_exe(a.exe)
+        if not exe:
+            if a.exe:
+                sys.exit("找不到 tesseract 可执行文件：--exe 指的 %s 不存在。\n"
+                         "  装法：winget install UB-Mannheim.TesseractOCR" % a.exe)
+            sys.exit("找不到 tesseract 可执行文件（PATH 上没有，默认位置 %s 也没有）。\n"
+                     "  装法：winget install UB-Mannheim.TesseractOCR\n"
+                     "  或用 --exe 指到 tesseract.exe。" % EXE_FALLBACK)
+        version = tesseract_version(exe)
+        tessdata = find_tessdata(a.tessdata, a.lang)
+        if not tessdata:
+            sys.exit(explain_no_tessdata(a.tessdata, a.lang))
 
     src, dst = a.src, a.dst
     procs = max(1, int(a.procs))
@@ -493,7 +958,7 @@ def run(a):
     os.makedirs(dst, exist_ok=True)
 
     if a.force:
-        # 换了 lang/psm/tessdata 重跑时旧产物必须作废：留着的话 todo 为空、
+        # 换了 engine/lang/psm/tessdata 重跑时旧产物必须作废：留着的话 todo 为空、
         # 什么都不做却报成功，而产物里的 engine 与实际参数不符（静默出错）。
         for f in files:
             out = os.path.join(dst, os.path.basename(f) + ".json")
@@ -506,14 +971,25 @@ def run(a):
         print("全部 %d 页已存在结果，无需处理（--force 可重跑）" % len(files), flush=True)
         # 这条分支也要打 SUMMARY：上层（bookflow.py / 手工脚本）按这一行判结果，
         # 续跑时没有它就得去猜「是不是真的没活干」，只能拿退出码当唯一信号。
-        print("SUMMARY " + json.dumps(
+        sum_doc = (
             {"pages": 0, "ok": 0, "failed": 0, "skipped": len(files),
-             "engine": PRODUCER, "version": version, "lang": a.lang,
-             "psm": int(a.psm), "elapsed": 0.0}, ensure_ascii=True), flush=True)
+             "engine": WINOCR_PRODUCER, "version": version, "lang": wlang,
+             "psm": None, "elapsed": 0.0}
+            if chosen == "winocr"
+            else {"pages": 0, "ok": 0, "failed": 0, "skipped": len(files),
+                  "engine": PRODUCER, "version": version, "lang": a.lang,
+                  "psm": int(a.psm), "elapsed": 0.0}
+        )
+        print("SUMMARY " + json.dumps(sum_doc, ensure_ascii=True), flush=True)
         return 0
 
-    print("总页 %d，待处理 %d，进程 %d，语言 %s，psm %d，tessdata %s"
-          % (len(files), len(todo), procs, a.lang, int(a.psm), tessdata), flush=True)
+    if chosen == "winocr":
+        procs = min(procs, WINOCR_MAX_PROCS)
+        print("总页 %d，待处理 %d，进程 %d，引擎 Windows 原生 OCR (%s)"
+              % (len(files), len(todo), procs, wlang), flush=True)
+    else:
+        print("总页 %d，待处理 %d，进程 %d，引擎 tesseract，语言 %s，psm %d，tessdata %s"
+              % (len(files), len(todo), procs, a.lang, int(a.psm), tessdata), flush=True)
     t0 = time.time()
 
     def consume(results):
@@ -535,21 +1011,36 @@ def run(a):
         return n_ok, n_bad
 
     jobs = [(f, dst) for f in todo]
-    if procs <= 1:
-        # 串行：省掉 spawn 开销，也便于测试在同进程里 mock 掉 tesseract。
-        ok, failed = consume(work(exe, tessdata, a.lang, a.psm, version, job)
-                             for job in jobs)
+    if chosen == "winocr":
+        try:
+            if procs <= 1:
+                ok, failed = consume(work_winocr(wlang, version, job) for job in jobs)
+            else:
+                fn = functools.partial(work_winocr, wlang, version)
+                with Pool(procs) as p:
+                    ok, failed = consume(p.imap_unordered(fn, jobs, chunksize=2))
+        finally:
+            _close_all_winocr_sessions()
     else:
-        fn = functools.partial(work, exe, tessdata, a.lang, a.psm, version)
-        with Pool(procs) as p:
-            ok, failed = consume(p.imap_unordered(fn, jobs, chunksize=2))
+        if procs <= 1:
+            # 串行：省掉 spawn 开销，也便于测试在同进程里 mock 掉 tesseract。
+            ok, failed = consume(work(exe, tessdata, a.lang, a.psm, version, job)
+                                 for job in jobs)
+        else:
+            fn = functools.partial(work, exe, tessdata, a.lang, a.psm, version)
+            with Pool(procs) as p:
+                ok, failed = consume(p.imap_unordered(fn, jobs, chunksize=2))
 
     elapsed = round(time.time() - t0, 1)
-    summary = {
-        "pages": len(todo), "ok": ok, "failed": failed, "skipped": skipped,
-        "engine": PRODUCER, "version": version, "lang": a.lang, "psm": int(a.psm),
-        "elapsed": elapsed,
-    }
+    summary = (
+        {"pages": len(todo), "ok": ok, "failed": failed, "skipped": skipped,
+         "engine": WINOCR_PRODUCER, "version": version, "lang": wlang,
+         "psm": None, "elapsed": elapsed}
+        if chosen == "winocr"
+        else {"pages": len(todo), "ok": ok, "failed": failed, "skipped": skipped,
+              "engine": PRODUCER, "version": version, "lang": a.lang,
+              "psm": int(a.psm), "elapsed": elapsed}
+    )
     # 机器可读的那一行强制 ASCII（与 textlayer.summary_line 同一条契约）：
     # 上层用 subprocess 捕获时，编码可能是 GBK，非 ASCII 会直接解码异常。
     print("SUMMARY " + json.dumps(summary, ensure_ascii=True), flush=True)

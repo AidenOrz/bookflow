@@ -79,7 +79,8 @@ jieba 早在两周前就装好了。依赖缺失的断言必须先在**正确的
 | `pdftoppm` | PDF → 300dpi 页图 | `render` 跑不了 | 装 poppler，把 `Library\bin` 加进 PATH |
 | `pdftotext` | 抽 PDF 自带文字层 | `textlayer` 跑不了 | 同上 |
 | `pdfinfo` | 读页数 / 元信息 | 降级（可选） | 同上 |
-| `tesseract` | 第二 OCR（与 rapidocr 完全不同实现） | `disagree` 用不了 → 纯扫描书少一条候选通道 | 装 tesseract + `chi_sim` 语言包 |
+| `winocr` | Windows 原生 WinRT 第二 OCR（默认 `ocr2` 引擎，零额外安装包） | 退回 `tesseract`；均无则 `disagree` 不可用 | Windows 10/11 系统自带简体中文语言包（`zh-Hans-CN`） |
+| `tesseract` | 跨平台第二 OCR（与 rapidocr 完全不同实现） | `winocr` 可用时不挡；否则 `disagree` 用不了 | 装 tesseract + `chi_sim` 语言包 |
 
 本机 poppler 的实际位置（供参考，别照抄）：
 
@@ -131,8 +132,7 @@ Get-Command pdftoppm      # E:\misaka\poppler\poppler-26.09.0\Library\bin\pdftop
 ## 5. 常见误判
 
 - **"某包没装"只在一个解释器上成立。** 先看 `doctor` 第一行的路径（见 §0）。
-- **`doctor` 说缺 `tesseract` ≠ 项目坏了。** 它只影响 `disagree`，
-  而 `disagree` 本来就不在出书主干里。
+- **`doctor` 说缺 `tesseract` ≠ 项目坏了。** Windows 上 `winocr` 就绪时即可直接跑 `ocr2` / `disagree`；且 `disagree` 本来就不在出书主干里。
 - **`ModuleNotFoundError` 的栈里出现 anaconda 路径，不代表跑错了环境。**
   venv 复用 base 解释器的标准库，`sys.prefix` 是 venv、`sys.base_prefix` 是 anaconda 是正常的。
 - **改了依赖要同步这里和 `requirements.txt`**，两处不一致时以 `doctor` 为准并修文档。

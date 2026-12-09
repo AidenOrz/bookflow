@@ -397,10 +397,10 @@ def _stage_runnable(run_root, stage):
         if not (_page_jsons(paths.ocr_dir(run_root, "ocr_fix"))
                 or _page_jsons(paths.ocr_dir(run_root, "ocr"))):
             return False, "还没有主 OCR 结果（ocr_fix / ocr 都是空的）：先跑「OCR」"
-        for alt in ("ocr_tess", "ocr_alt", "ocr_medium"):
+        for alt in ("ocr_win", "ocr_tess", "ocr_alt", "ocr_medium"):
             if _page_jsons(paths.ocr_dir(run_root, alt)):
                 return True, ""
-        return False, "还没有第二版 OCR 结果（ocr_tess / ocr_alt）：先跑「第二版 OCR (ocr2)」"
+        return False, "还没有第二版 OCR 结果（ocr_win / ocr_tess / ocr_alt）：先跑「第二版 OCR (ocr2)」"
 
     if stage == "decisions":
         for fname in ("disagree.json", "disagree.dual.json", "verify.json",

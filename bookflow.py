@@ -1632,9 +1632,16 @@ def stage_disagree(a):
     # 源守卫：ocr_dir() 可能选中文字层派生的目录（ocr_layout 正文 100% 来自
     # ocr_text），而 disagree 要的是两个独立 OCR。见 guard_disagree_source()。
     guard_disagree_source(a, src)
-    alt = os.path.join(paths.work_dir(a.work), a.ocr_alt) if a.ocr_alt else ""
+    alt_name = getattr(a, "ocr_alt", "") or ""
+    if not alt_name:
+        for cand in ("ocr_win", "ocr_tess", "ocr_alt"):
+            cd = paths.ocr_dir(a.work, cand)
+            if os.path.isdir(cd) and _page_jsons(cd):
+                alt_name = cand
+                break
+    alt = os.path.join(paths.work_dir(a.work), alt_name) if alt_name else ""
     if not alt or not os.path.isdir(alt):
-        sys.exit("disagree 需要第二版 OCR 目录：用 --ocr-alt 指定子目录（相对 --work）。\n"
+        sys.exit("disagree 需要第二版 OCR 目录：先跑 ocr2，或用 --ocr-alt 指定子目录（相对 --work）。\n"
                  "  现状：%s" % _describe_dirs(a.work))
     sh([PY, os.path.join(HERE, "disagree.py"),
         "--a", src, "--b", alt,
@@ -1742,22 +1749,27 @@ def stage_decisions_guarded(a):
 
 
 def stage_ocr2(a):
-    """第二版 OCR（Tesseract 5）：包装 run_ocr2.py 并记录产物。"""
+    """第二版 OCR（Windows 原生 WinRT OCR 优先 / Tesseract 5 兜底）：包装 run_ocr2.py。"""
+    import run_ocr2
     pages = paths.pages_dir(a.work)
     if not (os.path.isdir(pages) and _rendered_pages(pages)):
         sys.exit("ocr2 需要先跑 render 阶段：找不到页图 %s" % pages)
-    dst_name = getattr(a, "dst", "") or "ocr_tess"
+    engine = getattr(a, "engine", "auto") or "auto"
+    lang = str(getattr(a, "lang", "chi_sim") or "chi_sim")
+    tessdata = getattr(a, "tessdata", "") or ""
+    chosen = run_ocr2.select_engine(engine, lang, "", tessdata)
+    dst_name = getattr(a, "dst", "") or ("ocr_win" if chosen == "winocr" else "ocr_tess")
     dst = dst_name if os.path.isabs(dst_name) else paths.ocr_dir(a.work, dst_name, create=True)
     os.makedirs(dst, exist_ok=True)
     cmd = [
         PY, os.path.join(HERE, "run_ocr2.py"),
         "--src", pages,
         "--dst", dst,
+        "--engine", engine,
         "--procs", str(a.procs),
-        "--lang", str(getattr(a, "lang", "chi_sim") or "chi_sim"),
+        "--lang", lang,
         "--psm", str(getattr(a, "psm", 3)),
     ]
-    tessdata = getattr(a, "tessdata", "") or ""
     if tessdata:
         cmd += ["--tessdata", tessdata]
     if getattr(a, "force", False):
@@ -2360,7 +2372,7 @@ def build_args(**kw):
         "group_verdict": "",
         # apply / ocr2 新增参数
         "src": "", "decisions": "", "do_apply": False, "then": "",
-        "dst": "ocr_tess", "lang": "chi_sim", "psm": 3, "tessdata": "",
+        "dst": "", "engine": "auto", "lang": "chi_sim", "psm": 3, "tessdata": "",
         "_explicit_textlayer": False, "stage": "",
     }
     defaults.update(kw)
@@ -2488,8 +2500,10 @@ def main():
                     help="apply 阶段：真正写盘（默认 dry-run）")
     ap.add_argument("--then", default="",
                     help="apply --apply 后顺序执行的阶段，逗号分隔，如 layout,md,epub")
-    ap.add_argument("--dst", default="ocr_tess", help="ocr2 阶段：输出 OCR 子目录（默认 ocr_tess）")
-    ap.add_argument("--lang", default="chi_sim", help="ocr2 阶段：tesseract 语言包（默认 chi_sim）")
+    ap.add_argument("--dst", default="", help="ocr2 阶段：输出 OCR 子目录（留空则 winocr 落 ocr_win，tesseract 落 ocr_tess）")
+    ap.add_argument("--engine", default="auto", choices=["auto", "winocr", "tesseract"],
+                    help="ocr2 阶段：第二 OCR 引擎（auto=Windows 原生优先，无则 tesseract）")
+    ap.add_argument("--lang", default="chi_sim", help="ocr2 阶段：语言（chi_sim / zh-Hans-CN 等）")
     ap.add_argument("--psm", type=int, default=3, help="ocr2 阶段：tesseract psm 模式（默认 3）")
     ap.add_argument("--tessdata", default="", help="ocr2 阶段：tessdata 目录")
     a = ap.parse_args()

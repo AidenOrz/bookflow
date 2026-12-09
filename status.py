@@ -73,7 +73,7 @@ import stdio                   # noqa: E402
 # 哪一份」的判断，是运行期契约；这里还要报告已经存在但不参与选源的目录
 # （ocr_alt / ocr_tess / ocr_medium / ocr_text_raw），否则人看不到"我明明跑过第二引擎"。
 ALL_OCR_DIRS = ("ocr_layout", "ocr_merged", "ocr_text", "ocr_fix", "ocr",
-                "ocr_alt", "ocr_tess", "ocr_medium", "ocr_text_raw")
+                "ocr_win", "ocr_alt", "ocr_tess", "ocr_medium", "ocr_text_raw")
 
 # 看 producer 时**逐页读**，不设抽样上限：`ocr_text` 是混血目录（文字层 +
 # OCR 补齐页），抽样会把身份答反，见 _producers() 的 docstring。
@@ -182,6 +182,25 @@ def doctor():
                       "optional": optional, "why": why, "stages": stages,
                       "fix": "" if p else "装 poppler 并加进 PATH" if name.startswith("pdf")
                       else "装 tesseract 并加进 PATH"})
+
+    # Windows 原生 WinRT OCR（零安装第二 OCR 引擎，可选）
+    if os.name == "nt":
+        try:
+            import run_ocr2
+            wlangs = run_ocr2.winocr_available_languages()
+        except Exception:
+            wlangs = []
+        w_ok = any(str(x).lower().startswith("zh-hans") for x in wlangs)
+        items.append({
+            "kind": "external",
+            "name": "winocr",
+            "ok": w_ok,
+            "path": ("WinRT (%s)" % ", ".join(wlangs)) if wlangs else "",
+            "optional": True,
+            "why": "Windows 原生第二 OCR 引擎（交叉比对用）",
+            "stages": ["ocr2", "disagree"],
+            "fix": "" if w_ok else "在 Windows 设置 → 语言和区域 安装简体中文（含 OCR）",
+        })
 
     missing = [x["name"] for x in items if not x["ok"]]
     missing_required = [x["name"] for x in items if not x["ok"] and not x["optional"]]

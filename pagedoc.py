@@ -43,6 +43,7 @@ KNOWN_PRODUCERS = {
     # 另一档模型只能得到参数差异，换成 PDF 文字层则连「独立识别」都不成立
     # （文字层没有识别错误，与它比出来的是断行/编码差异，不是识别分歧）。
     "tesseract": "OCR 识别（run_ocr2.py，tesseract LSTM，与 rapidocr 完全不同实现）",
+    "winocr": "OCR 识别（run_ocr2.py，Windows 原生 WinRT OcrEngine，与 rapidocr 完全不同实现）",
 }
 
 
