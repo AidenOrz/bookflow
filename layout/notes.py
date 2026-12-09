@@ -1,0 +1,244 @@
+"""layout.notes — 圈号注与星号注抽取、正文锚定配对与注号替换。"""
+import re
+from collections import OrderedDict
+
+from .figures import _merge_figure_boxes_with_absorbed, find_figures, page_regions
+from .text import (
+    MARK_RE,
+    NOTE_REGIONS,
+    STAR_RE,
+    WATERMARK,
+    mark_value,
+    metrics,
+    split_note_head,
+)
+
+
+def _absorbed_vf_set(p, bh):
+    """返回页 p 中被插图区吸收的 vision_footnote 行 id 集合。"""
+    regs = page_regions(p)
+    if not regs:
+        return set()
+    lines = p.get("lines") or []
+    if not any(L.get("region") == "vision_footnote" for L in lines):
+        return set()
+    boxes = find_figures(p)
+    if not boxes:
+        return set()
+    _, absorbed = _merge_figure_boxes_with_absorbed(p, boxes, bh)
+    if not absorbed:
+        return set()
+    out = set()
+    for L in lines:
+        if L.get("region") != "vision_footnote":
+            continue
+        cx = (L["x0"] + L["x1"]) / 2.0
+        cy = (L["y0"] + L["y1"]) / 2.0
+        la = max(0.0, L["x1"] - L["x0"]) * max(0.0, L["y1"] - L["y0"])
+        for b in absorbed:
+            if b[0] - 8 <= cx <= b[2] + 8 and b[1] - 8 <= cy <= b[3] + 8:
+                out.add(id(L))
+                break
+            if la > 0:
+                ix = max(0.0, min(L["x1"], b[2]) - max(L["x0"], b[0]))
+                iy = max(0.0, min(L["y1"], b[3]) - max(L["y0"], b[1]))
+                if (ix * iy) / la >= 0.3:
+                    out.add(id(L))
+                    break
+    return out
+
+
+def extract_notes(pages, bh=None):
+    """从带 region 标签的 OCR 结果里抽出脚注：[{pi: [ {id,n,mark,text} ]}]。
+
+    只认 region 为 footnote/vision_footnote 的行——没有跑过 run_layout.py 的
+    工作目录里一个 region 字段都没有，这个函数就返回空表，全书行为不变。
+
+    被插图区吸收的子标注（vision_footnote）会在此剔除，避免变成假脚注。
+
+    一条脚注在版面上常折成 2~4 行，续行没有注号，要拼回去；拼的时候不加分隔符，
+    因为中文折行处本来就没有空格（加了反而在字中间插入空格）。
+    """
+    if bh is None and any(
+        p.get("regions") and any(L.get("region") == "vision_footnote" for L in p.get("lines") or [])
+        for p in pages
+    ):
+        _, bh = metrics(pages)
+    bh = bh or 30.0
+    out = OrderedDict()
+    seq = 0
+    for p in pages:
+        skip_vf = _absorbed_vf_set(p, bh)
+        rows = [L for L in p["lines"]
+                if L.get("region") in NOTE_REGIONS and id(L) not in skip_vf]
+        if not rows:
+            continue
+        rows.sort(key=lambda L: (L["y0"], L["x0"]))
+        items = []
+        for L in rows:
+            t = L["t"].strip()
+            if not t or WATERMARK.search(t):
+                continue
+            n, mark, rest = split_note_head(t)
+            if mark and rest:
+                items.append({"n": n, "mark": mark, "text": rest})
+            elif items:
+                items[-1]["text"] += t
+            else:
+                # 首行就没注号：多半是注号被 OCR 吃掉了，仍按一条落盘
+                items.append({"n": None, "mark": "", "text": t})
+        keep = []
+        for it in items:
+            it["text"] = it["text"].strip()
+            if len(re.sub(r"[^\u4e00-\u9fff]", "", it["text"])) < 2:
+                continue        # 只有符号/书名号的碎片，不要
+            it["id"] = "fn%d" % (seq + 1)
+            seq += 1
+            keep.append(it)
+        if keep:
+            out[p["idx"]] = keep
+    return dict(out)
+
+
+def split_note_blocks(rows, bw, k=1.0):
+    """按左缩进把一个页尾的注区切成多条注释。
+
+    扫描件的注区里，新的一条注往往只是比续行**多缩进一个字宽**——没有注号
+    可依赖时，缩进是唯一的断点信号。返回 [[line,...], ...]，每个子列表是
+    一条注（续行已并入前一条，不含注号）。
+    """
+    if not rows:
+        return []
+    rows = sorted(rows, key=lambda L: (L["y0"], L["x0"]))
+    left = min(L["x0"] for L in rows)
+    out = []
+    for L in rows:
+        if not out or L["x0"] > left + k * bw:
+            out.append([L])
+        else:
+            out[-1].append(L)
+    return out
+
+
+def extract_star_notes(pages, cleaned, bw, bh):
+    """抽取星号注（* / ** / ***…），返回 (notes, subs)。
+
+    这本书的脚注用星号而不是圈号，且**注区里的星号在 OCR 后大量丢失**
+    （168 行注文里只有 6 行残留纯星号），所以不能靠"注文带几个星号"来配对。
+    改成从正文侧数星号、从注区侧按缩进切块，再用两条互相独立的证据校验：
+
+      ① 块数 == 正文星号数；
+      ② 每块（除末块）都以句末标点收尾——切错边界时几乎必然切在句中。
+
+    两条都过才配对，否则整页退化成页尾注。宁可少弹窗，也不能把甲注挂到乙处，
+    读者点开看到不相干的引文比不弹窗糟得多。
+
+    返回 notes 结构与 extract_notes() 一致，可直接并入。
+    """
+    notes, subs = {}, {}
+    seq = 0
+    END = "。！？…”』」）)】》"
+    for p in pages:
+        skip_vf = _absorbed_vf_set(p, bh)
+        rows = [L for L in p["lines"] if L.get("region") in NOTE_REGIONS
+                and id(L) not in skip_vf and not WATERMARK.search(L["t"])]
+        if not rows:
+            continue
+        # 正文星号：跳过行首的（那是列表符号或残片）
+        spots = []
+        for li, L in enumerate(cleaned.get(p["idx"], [])):
+            for m in STAR_RE.finditer(L["t"]):
+                if m.start() > 0:
+                    spots.append((li, m.start(), m.end(), len(m.group(0))))
+        if not spots:
+            continue
+        blocks = split_note_blocks(rows, bw)
+        texts = ["".join(L["t"] for L in b).strip() for b in blocks]
+        texts = [t for t in texts if len(re.sub(r"[^\u4e00-\u9fff0-9]", "", t)) >= 2]
+        if not texts:
+            continue
+        if len(texts) != len(spots):
+            continue                      # 证据①不成立，整页放弃
+        if len(blocks) > 1 and any(not t or t[-1] not in END for t in texts[:-1]):
+            continue                      # 证据②不成立
+        items = []
+        for (li, s, e, nstar), t in zip(spots, texts):
+            seq += 1
+            nid = "fn%d" % seq
+            items.append({"n": nstar, "mark": "*" * nstar, "text": t, "id": nid})
+            subs.setdefault((p["idx"], li), []).append((s, e, nid))
+        notes[p["idx"]] = items
+    return notes, subs
+
+
+def plan_notes(notes, cleaned):
+    """决定每条注能不能内联锚定。
+
+    返回 (subs, orphan)：
+      subs   {(page, line): [(char_start, char_end, note_id)]}  按字符区间替换成 [^id]
+      orphan {page: [note]}                                     无法定位的注
+
+    判据只有一条，但很严格：**同一页里，正文恰好出现一个该编号的注号，且脚注区
+    恰好有一条该编号的注**。相邻页也参与（脚注常因版面溢出挪到下一页），但只有
+    在本页找不到时才启用。
+
+    为什么不用"注数 == 注号数 → 按顺序配对"：正文里的 ①②③ 也可能是并列项
+    编号（本书大量如此），一旦按顺序配对，会把并列项错接成脚注，读者点开看到
+    完全不相干的引文。宁可少内联，也不能错配。
+    """
+    spots = {}
+    for pi in sorted(cleaned):
+        for li, L in enumerate(cleaned[pi]):
+            for m in MARK_RE.finditer(L["t"]):
+                # 行首的编号几乎必定是并列项符号，不是注号：正文的注号总是
+                # 紧跟在引文/句子后面，不可能出现在一行的第一个字符。
+                if m.start() == 0:
+                    continue
+                v = mark_value(m.group(0))
+                if v is None:
+                    continue
+                spots.setdefault(pi, []).append((li, m.start(), m.end(), v))
+
+    by_page_val = {}
+    for pi, items in notes.items():
+        for it in items:
+            if it.get("n") is None:
+                continue
+            by_page_val.setdefault((pi, it["n"]), []).append(it)
+
+    subs, used, seen_val = {}, set(), {}
+    for pi in sorted(spots):
+        for (li, s, e, v) in spots[pi]:
+            seen_val.setdefault(pi, {}).setdefault(v, 0)
+            seen_val[pi][v] += 1
+    for pi in sorted(spots):
+        for (li, s, e, v) in spots[pi]:
+            if seen_val[pi].get(v, 0) != 1:
+                continue          # 同一编号在本页正文出现多次 → 分不清，不内联
+            cand = None
+            for q in (pi, pi - 1, pi + 1):
+                hit = [x for x in by_page_val.get((q, v), []) if x["id"] not in used]
+                if len(hit) == 1:
+                    cand = hit[0]
+                    break
+                if len(hit) > 1:
+                    cand = None
+                    break
+            if cand is None:
+                continue
+            subs.setdefault((pi, li), []).append((s, e, cand["id"]))
+            used.add(cand["id"])
+
+    orphan = {}
+    for pi, items in notes.items():
+        rest = [it for it in items if it["id"] not in used]
+        if rest:
+            orphan[pi] = rest
+    return subs, orphan
+
+
+def apply_subs(t, subs):
+    """按字符区间把注号替换成 [^id]；区间来自原文，必须倒序替换。"""
+    for s, e, nid in sorted(subs, key=lambda x: -x[0]):
+        t = t[:s] + "[^%s]" % nid + t[e:]
+    return t
