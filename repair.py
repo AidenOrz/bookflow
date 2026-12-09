@@ -17,13 +17,20 @@ import json, glob, argparse, statistics, re
 import os
 import numpy as np
 from PIL import Image
-from rapidocr import RapidOCR
+try:
+    from rapidocr import RapidOCR
+except ImportError:
+    RapidOCR = None
 import jsonio
 import pagedoc
 import stdio
 
 SUSPECT = 0.62        # 认出比例低于此值视为失败行
 ACCEPT = 0.70         # 重识别结果需达到应有字数的此比例才采纳
+LOW_CONF_SCORE = 0.85   # 置信度低于此值且非单字行尝试带留白重识别
+LOW_CONF_PAD = 12       # 低置信行重识别的四周留白（px）
+LOW_CONF_GAIN = 0.08    # 重识别置信度必须显著高于原置信度才采纳
+LOW_CONF_MIN_ELEN = 2   # 低置信重识别要求的最小视觉长度
 
 # 页级 JSON 的来由标记。repair 是"在 OCR 结果上做单行重识别"，产出仍属 OCR 家族，
 # 所以 producer.name 用 rapidocr-repair 而不是 rapidocr——下游据此知道这一版
@@ -87,6 +94,66 @@ def median_char_width(files):
     return statistics.median(ws)
 
 
+def _ocr_crop(ocr, img, x0, y0, x1, y1, W, H):
+    """裁出指定区域并调用 ocr，返回 (识别文本, 平均置信度或None)。"""
+    crop = img.crop((max(0, int(x0)), max(0, int(y0)),
+                     min(W, int(x1)), min(H, int(y1))))
+    r = ocr(np.array(crop))
+    if r is None:
+        return "", None
+    txts = getattr(r, "txts", None) or []
+    new = "".join(txts)
+    scores = list(getattr(r, "scores", None) or [])
+    new_score = (sum(float(s) for s in scores) / len(scores)) if scores else None
+    return new, new_score
+
+
+def repair_page(d, open_image, ocr, cw, page=""):
+    """对单页 JSON 执行补识别（长行低字数比 + 低置信度带留白重识别）。返回改动行数。"""
+    W, H = d["w"], d["h"]
+    img = None
+    changed = 0
+    for L in d.get("lines") or []:
+        w, h = L["x1"] - L["x0"], L["y1"] - L["y0"]
+        n = elen(L["t"])
+        if n == 0 or h <= 0 or w <= 0:
+            continue
+        if w > 0.5 * W:
+            expect = w / cw
+            if n < SUSPECT * expect:
+                if img is None:
+                    img = open_image()
+                new, new_score = _ocr_crop(ocr, img, L["x0"], L["y0"], L["x1"], L["y1"], W, H)
+                if elen(new) >= ACCEPT * expect and elen(new) > n * 1.2:
+                    print("  %-16s y=%5d  认出%2.0f/应有%2.0f | %-12s -> %s"
+                          % (page, L["y0"], n, expect, L["t"][:12], new[:44]))
+                    L["t"] = new
+                    if new_score is not None:
+                        L["s"] = round(new_score, 4)
+                    changed += 1
+                    continue
+        old_score = float(L.get("s", 1.0))
+        if old_score < LOW_CONF_SCORE and n >= LOW_CONF_MIN_ELEN:
+            if img is None:
+                img = open_image()
+            new, new_score = _ocr_crop(
+                ocr, img,
+                L["x0"] - LOW_CONF_PAD, L["y0"] - LOW_CONF_PAD,
+                L["x1"] + LOW_CONF_PAD, L["y1"] + LOW_CONF_PAD,
+                W, H,
+            )
+            new_n = elen(new)
+            if (new and new != L["t"] and new_score is not None
+                    and new_score > old_score + LOW_CONF_GAIN
+                    and max(1.0, 0.6 * n) <= new_n <= max(n + 2.0, 1.5 * n)):
+                print("  %-16s y=%5d  低置信 %.2f->%.2f | %-12s -> %s"
+                      % (page, L["y0"], old_score, new_score, L["t"][:12], new[:44]))
+                L["t"] = new
+                L["s"] = round(new_score, 4)
+                changed += 1
+    return changed
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default="ocr")
@@ -108,6 +175,9 @@ def main():
                          % a.src)
     print("正文字符宽度 %.1f px ｜ 扫描 %d 页 ｜ 可疑阈值 %.2f" % (cw, len(files), SUSPECT))
 
+    if RapidOCR is None:
+        raise SystemExit("repair 需要 rapidocr：pip install rapidocr")
+
     params = {}
     if a.device in ("dml", "auto"):
         import onnxruntime as ort
@@ -119,29 +189,14 @@ def main():
     n_fix = n_page = 0
     for f in files:
         d = jsonio.read(f)
-        W, H = d["w"], d["h"]
         page = os.path.basename(f).replace(".json", "")
-        img = None
-        changed = 0
-        for L in d["lines"]:
-            w, h = L["x1"] - L["x0"], L["y1"] - L["y0"]
-            n = elen(L["t"])
-            if n == 0 or h <= 0 or w <= 0.5 * W:
-                continue
-            expect = w / cw
-            if n >= SUSPECT * expect:
-                continue
-            if img is None:
-                img = Image.open(_page_image(a.pages, page)).convert("RGB")
-            crop = img.crop((max(0, int(L["x0"])), max(0, int(L["y0"])),
-                             min(W, int(L["x1"])), min(H, int(L["y1"]))))
-            r = ocr(np.array(crop))
-            new = "".join(r.txts) if r is not None and r.txts else ""
-            if elen(new) >= ACCEPT * expect and elen(new) > n * 1.2:
-                print("  %-16s y=%5d  认出%2.0f/应有%2.0f | %-12s -> %s"
-                      % (page, L["y0"], n, expect, L["t"][:12], new[:44]))
-                L["t"] = new
-                changed += 1
+        changed = repair_page(
+            d,
+            lambda p=page: Image.open(_page_image(a.pages, p)).convert("RGB"),
+            ocr,
+            cw,
+            page=page,
+        )
         if changed:
             n_fix += changed
             n_page += 1

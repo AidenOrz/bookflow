@@ -702,6 +702,356 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
     return _doc(out, queue_from="audit")
 
 
+def _load_page_map_helper(report_json_path):
+    """读取 report.json 中的 layout.page_map；缺失返回 (None, {}, '')。"""
+    if not report_json_path or not os.path.exists(report_json_path):
+        return None, {}, ""
+    try:
+        rep = jsonio.read(report_json_path) or {}
+    except (ValueError, OSError):
+        return None, {}, ""
+    pm = ((rep.get("layout") or {}).get("page_map") or None)
+    if pm:
+        pm = [(int(o), int(p)) for o, p in pm]
+    md_flat = ""
+    md_p = os.path.join(os.path.dirname(os.path.abspath(report_json_path)), "book.md")
+    if os.path.isfile(md_p):
+        try:
+            md_flat = jsonio.read_text(md_p).replace("\n", " ")
+        except (OSError, UnicodeDecodeError):
+            md_flat = ""
+    return pm, rep, md_flat
+
+
+def _page_of_offset(page_map, offset):
+    if not page_map or offset is None:
+        return None
+    try:
+        import audit as _audit
+        return _audit.page_of(page_map, int(offset))
+    except Exception:
+        lo, hi, best = 0, len(page_map) - 1, None
+        off = int(offset)
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            if page_map[mid][0] <= off:
+                best = page_map[mid][1]
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best
+
+
+def _scan_ocr_page_for_ctx(ocr_dir, wrong, ctx):
+    """缺 page_map 时兜底在 ocr_dir 里按上下文唯一定位页名；不唯一则返回 None。"""
+    if not ocr_dir or not os.path.isdir(ocr_dir) or not wrong or not ctx:
+        return None
+    hits = []
+    for fp in sorted(glob.glob(os.path.join(ocr_dir, "*.png.json"))):
+        try:
+            pd = pagedoc.read(fp)
+        except (ValueError, OSError):
+            continue
+        lines = pd.get("lines") or []
+        if not any(wrong in (L.get("t") or "") for L in lines):
+            continue
+        li, _off, _why = _pick_instance(lines, wrong, ctx)
+        if li is not None:
+            hits.append(page_name(pd.get("name") or os.path.basename(fp).replace(".json", "")))
+            if len(hits) > 1:
+                return None
+    return hits[0] if len(hits) == 1 else None
+
+
+def from_fix_candidates(report_json_path, ocr_dir=""):
+    """report.json 的 fix_candidates + dash_candidates -> decisions。
+
+    利用 layout.page_map + book.md 上下文偏移 + _pick_instance 精确定位 page@y0。
+    默认 verdict="?"（待裁决，尤其是破折号候选绝不盲改），B 侧填入建议替换后的整行。
+    """
+    page_map, rep, md_flat = _load_page_map_helper(report_json_path)
+    raw = list(rep.get("fix_candidates") or []) + list(rep.get("dash_candidates") or [])
+    seen_raw = set()
+    cands = []
+    for c in raw:
+        if not isinstance(c, dict):
+            continue
+        sig = (c.get("suggest") or "", c.get("ctx") or "", c.get("page"))
+        if sig in seen_raw:
+            continue
+        seen_raw.add(sig)
+        cands.append(c)
+
+    out = []
+    grouped = {}
+    ctx_cursors = {}
+
+    for i, c in enumerate(cands):
+        suggest = str(c.get("suggest") or "")
+        if "→" not in suggest:
+            continue
+        wrong, right = suggest.split("→", 1)
+        if not wrong:
+            continue
+        rule = str(c.get("rule") or suggest)
+        ctx = str(c.get("ctx") or "")
+        page = c.get("page")
+        pos = c.get("pos")
+
+        if page is None:
+            if pos is not None and page_map:
+                page = _page_of_offset(page_map, pos)
+            elif md_flat and ctx and page_map:
+                start = ctx_cursors.get(ctx, 0)
+                idx = md_flat.find(ctx, start)
+                if idx < 0 and start > 0:
+                    idx = md_flat.find(ctx)
+                if idx >= 0:
+                    ctx_cursors[ctx] = idx + 1
+                    w_off = ctx.find(wrong)
+                    page = _page_of_offset(page_map, idx + (w_off if w_off >= 0 else 0))
+            if page is None:
+                page = _scan_ocr_page_for_ctx(ocr_dir, wrong, ctx)
+
+        if page is None:
+            out.append(make_decision(
+                None, None, A="", B="", verdict="?", replacement=None, level="L3",
+                note="未定位 fix 候选（缺页码映射或上下文未命中）：%s" % suggest,
+                tag="fix%d" % i))
+            continue
+
+        pn = page_name(page)
+        path, plain = _page_lines(ocr_dir, pn)
+        hits = [L for L in plain if wrong in (L.get("t") or "")]
+        if not hits:
+            why = ("找不到页文件 %s" % pn) if not path else ("%s 里没有含「%s」的行" % (os.path.basename(path), wrong))
+            out.append(make_decision(
+                pn, None, A="", B="", verdict="?", replacement=None, level="L3",
+                note="未定位行：%s；fix 候选「%s」→「%s」" % (why, wrong, right),
+                tag="fix%d" % i))
+            continue
+
+        li, off, why = _pick_instance(plain, wrong, ctx)
+        if li is None:
+            out.append(make_decision(
+                pn, None, A="", B="", verdict="?", replacement=None,
+                level="L3", need_line_confirm=True,
+                note="未定位到具体实例：%s；fix 候选「%s」→「%s」" % (why, wrong, right),
+                tag="fix%d" % i))
+            continue
+
+        L = plain[li]
+        t = L.get("t") or ""
+        k = key_of(pn, L.get("y0"))
+        g = grouped.get(k)
+        if g is None:
+            occ_all = _occurrences(plain, wrong)
+            g = grouped[k] = {
+                "page": pn, "y0": L.get("y0"), "A": t,
+                "edits": [], "rules": [],
+                "occ": {
+                    "line": li, "col": off,
+                    "ordinal": _instance_ordinal(plain, wrong, li, off),
+                    "total": len(occ_all),
+                },
+            }
+        g["edits"].append((off, len(wrong), right))
+        g["rules"].append("%s（%s）" % (suggest, rule) if rule != suggest else suggest)
+
+    for _k, g in grouped.items():
+        b_text = g["A"]
+        seen_off = set()
+        for off, wlen, right in sorted(g["edits"], key=lambda x: -x[0]):
+            if off in seen_off:
+                continue
+            seen_off.add(off)
+            b_text = b_text[:off] + right + b_text[off + wlen:]
+        note = "fix 候选 %s；需看图裁决" % "、".join(dict.fromkeys(g["rules"]))
+        out.append(make_decision(
+            g["page"], g["y0"], A=g["A"], B=b_text,
+            verdict="?", replacement=None, level="L1",
+            note=note, occ=g["occ"]))
+
+    return _doc(out, queue_from="fix")
+
+
+def from_qa(report_json_path, ocr_dir=""):
+    """report.json 的 qa.low_score + qa.short_lines -> decisions。
+
+    qa 中的页号通常是 0 基 idx；反查对应页 JSON 精确定位到 page@y0，
+    A 填原行文本、B 留空、verdict="?" 待看图核对（选 A 保留或 C 改写）。
+    """
+    page_map, rep, _md = _load_page_map_helper(report_json_path)
+    qa_blk = rep.get("qa") or {}
+    raw_items = []
+    for item in (qa_blk.get("low_score") or []):
+        raw_items.append(("LOW_SCORE", item))
+    for item in (qa_blk.get("short_lines") or []):
+        raw_items.append(("SHORT_LINE", item))
+
+    out = []
+    grouped = {}
+    for idx, (fallback_kind, item) in enumerate(raw_items):
+        if isinstance(item, dict):
+            kind = item.get("kind") or fallback_kind
+            page = item.get("page")
+            if page is None and item.get("page_idx") is not None:
+                page = int(item["page_idx"]) + 1
+            if page is None and item.get("pos") is not None and page_map:
+                page = _page_of_offset(page_map, item["pos"])
+            detail = str(item.get("text") or item.get("detail") or "")
+        elif isinstance(item, (list, tuple)) and len(item) >= 3:
+            kind = str(item[0] or fallback_kind)
+            page = int(item[1]) + 1 if item[1] is not None else None
+            detail = str(item[2] or "")
+        else:
+            continue
+
+        if page is None:
+            out.append(make_decision(
+                None, None, A="", B="", verdict="?", replacement=None, level="L3",
+                note="未定位 QA %s（缺页码）：%s" % (kind, detail), tag="qa%d" % idx))
+            continue
+
+        pn = page_name(page)
+        path, plain = _page_lines(ocr_dir, pn)
+        if not plain:
+            why = ("找不到页文件 %s" % pn) if not path else ("%s 为空" % os.path.basename(path))
+            out.append(make_decision(
+                pn, None, A="", B="", verdict="?", replacement=None, level="L3",
+                note="未定位 QA %s（%s）：%s" % (kind, why, detail), tag="qa%d" % idx))
+            continue
+
+        matched_lines = []
+        note_desc = ""
+        if kind == "LOW_SCORE":
+            parts = detail.split(" ", 1)
+            score_val = None
+            snippet = detail.strip()
+            if len(parts) == 2:
+                try:
+                    score_val = float(parts[0])
+                    snippet = parts[1].strip()
+                except ValueError:
+                    pass
+            cands_l = [L for L in plain if snippet and (
+                (L.get("t") or "").strip().startswith(snippet) or snippet in (L.get("t") or ""))]
+            if len(cands_l) > 1 and score_val is not None:
+                scored = sorted(cands_l, key=lambda L: abs(float(L.get("s", 1.0)) - score_val))
+                if len(scored) == 1 or abs(float(scored[0].get("s", 1.0)) - score_val) + 0.02 < abs(float(scored[1].get("s", 1.0)) - score_val):
+                    cands_l = [scored[0]]
+            matched_lines = cands_l
+            note_desc = "QA 低置信行(%s)：请看图核对，保留选 A 或人工改写选 C" % detail
+        else:
+            snippet = detail.strip()
+            matched_lines = [L for L in plain if (L.get("t") or "").strip() == snippet]
+            note_desc = "QA 可疑短行(%s)：请看图核对，保留选 A 或人工改写选 C" % snippet
+
+        if len(matched_lines) == 1:
+            L = matched_lines[0]
+            k = key_of(pn, L.get("y0"))
+            g = grouped.get(k)
+            if g is None:
+                g = grouped[k] = {"page": pn, "y0": L.get("y0"), "A": L.get("t") or "", "notes": []}
+            g["notes"].append(note_desc)
+        elif len(matched_lines) > 1 and snippet:
+            li, _off, why = _pick_instance(plain, snippet, snippet)
+            if li is not None:
+                L = plain[li]
+                k = key_of(pn, L.get("y0"))
+                g = grouped.get(k)
+                if g is None:
+                    g = grouped[k] = {"page": pn, "y0": L.get("y0"), "A": L.get("t") or "", "notes": []}
+                g["notes"].append(note_desc)
+            else:
+                out.append(make_decision(
+                    pn, None, A="", B="", verdict="?", replacement=None,
+                    level="L3", need_line_confirm=True,
+                    note="QA %s（同页多处，须整行确认）：%s" % (kind, detail),
+                    tag="qa%d" % idx))
+        else:
+            out.append(make_decision(
+                pn, None, A="", B="", verdict="?", replacement=None, level="L3",
+                note="未定位 QA %s（%s 内无匹配）：%s" % (kind, os.path.basename(path), detail),
+                tag="qa%d" % idx))
+
+    for _k, g in grouped.items():
+        out.append(make_decision(
+            g["page"], g["y0"], A=g["A"], B="", verdict="?", replacement=None,
+            level="L1", note="；".join(dict.fromkeys(g["notes"]))))
+
+    return _doc(out, queue_from="qa")
+
+
+def _homo_key(s):
+    """同形字归一键：一一<->——、O<->0、l<->1（不将单字「一」视同「—」）。"""
+    return (s or "").replace("一一", "\u2014\u2014").replace("O", "0").replace("l", "1")
+
+
+def homoglyph_candidates(ocr_text_dir, ocr_dir):
+    """检测文字层(ocr_text)与 OCR(ocr_dir)之间的同形字差异，优先采用 OCR 视觉字形。
+
+    覆盖三类：一一<->——（破折号映射错）、0<->O、1<->l。
+    """
+    src_meta = {
+        "a": os.path.basename(os.path.normpath(ocr_text_dir or "")),
+        "b": os.path.basename(os.path.normpath(ocr_dir or "")),
+    }
+    if not ocr_text_dir or not ocr_dir or not os.path.isdir(ocr_text_dir) or not os.path.isdir(ocr_dir):
+        return _doc([], queue_from="homoglyph", source=src_meta)
+
+    import disagree as _dis
+
+    def _by_no(d):
+        m = {}
+        for fp in sorted(glob.glob(os.path.join(d, "*.png.json"))):
+            bn = os.path.basename(fp)
+            mm = re.search(r"(\d+)", bn)
+            if mm:
+                m[int(mm.group(1))] = (bn[:-5], fp)
+        return m
+
+    ma = _by_no(ocr_text_dir)
+    mb = _by_no(ocr_dir)
+    out = []
+    for no in sorted(set(ma) & set(mb)):
+        pn, fa = ma[no]
+        _bn, fb = mb[no]
+        try:
+            la = pagedoc.read(fa).get("lines") or []
+            lb = pagedoc.read(fb).get("lines") or []
+        except (ValueError, OSError):
+            continue
+        for A, B in _dis._align_lines_by_y(la, lb):
+            ta = A.get("t") or ""
+            tb = B.get("t") or ""
+            if not ta or not tb or ta == tb:
+                continue
+            sm = difflib.SequenceMatcher(None, ta, tb, autojunk=False)
+            homo_ops = []
+            for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                if tag != "replace":
+                    continue
+                sa, sb = ta[i1:i2], tb[j1:j2]
+                if sa != sb and _homo_key(sa) == _homo_key(sb):
+                    homo_ops.append((i1, i2, sa, sb))
+            if not homo_ops:
+                continue
+            new_b = ta
+            pairs = []
+            for i1, i2, sa, sb in sorted(homo_ops, key=lambda x: -x[0]):
+                new_b = new_b[:i1] + sb + new_b[i2:]
+                pairs.append("%s→%s" % (sa, sb))
+            pairs.reverse()
+            if new_b == ta:
+                continue
+            out.append(make_decision(
+                page_name(pn), A.get("y0"), A=ta, B=new_b,
+                verdict="B", replacement=None, level="L1",
+                note="同形字核对（文字层 vs OCR 视觉字形，采用 OCR）：%s" % "、".join(pairs)))
+    return _doc(out, queue_from="homoglyph", source=src_meta)
+
+
 # ---------------------------------------------------------------------------
 # 合并 / 读写
 # ---------------------------------------------------------------------------
@@ -1079,6 +1429,127 @@ def _is_agent_actor(who, lease_state):
     return True
 
 
+def _apply_updates_in_memory(doc, updates, lease_state, actor="", default_actor="cli",
+                             now=None, force_l3=False):
+    """在内存 doc 上执行更新校验、改判历史与 L3 锁定（不写盘）。返回 (result_dict, changed_doc_flag)。"""
+    who = (lease_state.get("owner") if lease_state.get("active") else "") or \
+          (str(actor).strip() if actor else "") or default_actor
+    at = now or time.strftime("%Y-%m-%dT%H:%M:%S")
+    is_agent = _is_agent_actor(who, lease_state)
+    cur = revision_of(doc)
+
+    by_key = {e.get("key"): e for e in (doc.get("decisions") or [])}
+    errors, changed, skipped = [], 0, 0
+    escalated_l3 = []
+    judged_non_q, judged_total = 0, 0
+
+    for u in updates or []:
+        if not isinstance(u, dict):
+            errors.append("更新项必须是对象：%r" % (u,))
+            continue
+        k = u.get("key")
+        e = by_key.get(k)
+        if e is None:
+            errors.append("键不存在：%s" % k)
+            continue
+        v = u.get("verdict")
+        repl = u.get("replacement")
+        if v not in VERDICTS and v != "":
+            errors.append("%s：判定取值非法 %r" % (k, v))
+            continue
+        if v == "C" and not (repl or "").strip():
+            errors.append("%s：判定 C 但没给「替换整行」" % k)
+            continue
+        if v in ("A", "B", "?") and (repl or "").strip():
+            errors.append("%s：判定 %s 时不能同时给替换整行" % (k, v))
+            continue
+        if v in ("B", "C") and e.get("y0") is None:
+            errors.append("%s：这一条没有行坐标 y0，回填会被跳过；请在表格里补上行 y0" % k)
+            continue
+        if not v:
+            skipped += 1
+            continue
+        if e.get("conflict_locked") and is_agent and not force_l3:
+            errors.append("%s：该条目因多次改判已锁定为 L3，请交人工裁决（或加 --force-l3）" % k)
+            continue
+        judged_total += 1
+        if v in ("A", "B", "C"):
+            judged_non_q += 1
+        want_level = u.get("level") if u.get("level") in LEVELS else None
+        if (e.get("verdict") == v
+                and e.get("replacement") == (repl if v == "C" else None)
+                and (not want_level or want_level == (e.get("level") or "L1"))):
+            skipped += 1
+            continue
+
+        old_by = (e.get("by") or "").strip()
+        old_v = e.get("verdict") or "?"
+        old_repl = e.get("replacement")
+        was_locked = bool(e.get("conflict_locked"))
+        if old_by or e.get("status") in ("applied", "missing"):
+            hist = list(e.get("history") or [])
+            hist_rec = {"verdict": old_v, "replacement": old_repl}
+            if old_by:
+                hist_rec["by"] = old_by
+            if e.get("at"):
+                hist_rec["at"] = e["at"]
+            hist.append(hist_rec)
+            e["history"] = hist
+            if len(hist) >= 2 and not was_locked:
+                e["level"] = "L3"
+                e["conflict_locked"] = True
+                tag = "多次改判（已转 L3 人工确认）"
+                if tag not in (e.get("note") or ""):
+                    e["note"] = ((e.get("note") or "") + "；" + tag).lstrip("；")
+                escalated_l3.append(k)
+
+        e["verdict"] = v
+        e["replacement"] = repl if v == "C" else None
+        e["status"] = "pending"
+        if u.get("level") in LEVELS and not e.get("conflict_locked"):
+            e["level"] = u["level"]
+        if isinstance(u.get("note"), str) and u["note"].strip():
+            note_add = u["note"].strip()
+            if note_add not in (e.get("note") or ""):
+                e["note"] = ((e.get("note") or "") + "；" + note_add).lstrip("；")
+        e["by"] = who
+        e["at"] = at
+        changed += 1
+
+    if errors:
+        return {"ok": False, "changed": 0, "skipped": skipped,
+                "errors": errors, "conflict": None, "revision": cur,
+                "escalated_l3": [], "confirm_rate": None,
+                "remaining_pending": None, "stop_hints": []}, False
+
+    if changed:
+        probs = validate(doc)
+        if probs:
+            return {"ok": False, "changed": 0, "skipped": skipped,
+                    "errors": ["合入后裁决表不合法，未写盘：" + p for p in probs[:20]],
+                    "conflict": None, "revision": cur,
+                    "escalated_l3": [], "confirm_rate": None,
+                    "remaining_pending": None, "stop_hints": []}, False
+
+    rem = sum(1 for item in (doc.get("decisions") or [])
+              if (item.get("verdict") or "?") == "?")
+    rate = round(float(judged_non_q) / judged_total, 4) if judged_total else None
+    hints = []
+    if 0 < rem < 5:
+        hints.append("剩余待裁决仅 %d 条（<5），建议停批转人工收尾（PROMPTS.md 停止条件）" % rem)
+    if judged_total >= 5 and rate is not None and rate < 0.30:
+        hints.append("本批有效确认率 %.1f%% 低于 30%%，建议停止继续跑批并检查候选质量（PROMPTS.md 停止条件）"
+                     % (rate * 100))
+    if escalated_l3:
+        hints.append("%d 条因多次改判已自动升级 L3 转人工：%s"
+                     % (len(escalated_l3), "、".join(escalated_l3[:5])))
+
+    return {"ok": True, "changed": changed, "skipped": skipped, "errors": [],
+            "conflict": None, "revision": cur,
+            "escalated_l3": escalated_l3, "confirm_rate": rate,
+            "remaining_pending": rem, "stop_hints": hints}, bool(changed)
+
+
 def submit(path, updates, base_revision=None, lease_token=None, actor="",
            default_actor="cli", now=None, force_l3=False):
     """把一批判定安全写入 decisions.json。**全有或全无校验，并发由锁 + revision + lease 保护**。
@@ -1147,128 +1618,13 @@ def submit(path, updates, base_revision=None, lease_token=None, actor="",
                     "remaining_pending": None, "stop_hints": []}
 
         lease_state = lease_mod.state(doc)
-        who = (lease_state.get("owner") if lease_state.get("active") else "") or \
-              (str(actor).strip() if actor else "") or default_actor
-        at = now or time.strftime("%Y-%m-%dT%H:%M:%S")
-        is_agent = _is_agent_actor(who, lease_state)
-
-        by_key = {e.get("key"): e for e in (doc.get("decisions") or [])}
-        errors, changed, skipped = [], 0, 0
-        escalated_l3 = []
-        judged_non_q, judged_total = 0, 0
-
-        for u in updates or []:
-            if not isinstance(u, dict):
-                errors.append("更新项必须是对象：%r" % (u,))
-                continue
-            k = u.get("key")
-            e = by_key.get(k)
-            if e is None:
-                errors.append("键不存在：%s" % k)
-                continue
-            v = u.get("verdict")
-            repl = u.get("replacement")
-            if v not in VERDICTS and v != "":
-                errors.append("%s：判定取值非法 %r" % (k, v))
-                continue
-            if v == "C" and not (repl or "").strip():
-                errors.append("%s：判定 C 但没给「替换整行」" % k)
-                continue
-            if v in ("A", "B", "?") and (repl or "").strip():
-                errors.append("%s：判定 %s 时不能同时给替换整行" % (k, v))
-                continue
-            if v in ("B", "C") and e.get("y0") is None:
-                errors.append("%s：这一条没有行坐标 y0，回填会被跳过；请在表格里补上行 y0" % k)
-                continue
-            if not v:
-                skipped += 1
-                continue
-            if e.get("conflict_locked") and is_agent and not force_l3:
-                errors.append("%s：该条目因多次改判已锁定为 L3，请交人工裁决（或加 --force-l3）" % k)
-                continue
-            judged_total += 1
-            if v in ("A", "B", "C"):
-                judged_non_q += 1
-            want_level = u.get("level") if u.get("level") in LEVELS else None
-            if (e.get("verdict") == v
-                    and e.get("replacement") == (repl if v == "C" else None)
-                    and (not want_level or want_level == (e.get("level") or "L1"))):
-                skipped += 1
-                continue
-
-            # 记录改判历史（仅当已有人工/agent 归属，或已应用过时才记录，不污染首次初判）
-            old_by = (e.get("by") or "").strip()
-            old_v = e.get("verdict") or "?"
-            old_repl = e.get("replacement")
-            was_locked = bool(e.get("conflict_locked"))
-            if old_by or e.get("status") in ("applied", "missing"):
-                hist = list(e.get("history") or [])
-                hist_rec = {"verdict": old_v, "replacement": old_repl}
-                if old_by:
-                    hist_rec["by"] = old_by
-                if e.get("at"):
-                    hist_rec["at"] = e["at"]
-                hist.append(hist_rec)
-                e["history"] = hist
-                # 同一处被改判 2 次（history 达 2 条）-> 自动升级 L3 并锁定给人工。
-                # **只在"首次锁定"这一次上报 escalated_l3**：锁定之后的每一次改动
-                # history 都会继续变长，若按 len(hist)>=2 每次都报，第 4、5…… 次改动会
-                # 一遍遍重报"已升级 L3"，而它早就锁着了——调用方（CLI/WebUI 提示、
-                # stop_hints）就会以为又新锁了一批。升级是**一次性事件**，不是状态。
-                if len(hist) >= 2 and not was_locked:
-                    e["level"] = "L3"
-                    e["conflict_locked"] = True
-                    tag = "多次改判（已转 L3 人工确认）"
-                    if tag not in (e.get("note") or ""):
-                        e["note"] = ((e.get("note") or "") + "；" + tag).lstrip("；")
-                    escalated_l3.append(k)
-
-            e["verdict"] = v
-            e["replacement"] = repl if v == "C" else None
-            e["status"] = "pending"
-            if u.get("level") in LEVELS and not e.get("conflict_locked"):
-                e["level"] = u["level"]
-            if isinstance(u.get("note"), str) and u["note"].strip():
-                note_add = u["note"].strip()
-                if note_add not in (e.get("note") or ""):
-                    e["note"] = ((e.get("note") or "") + "；" + note_add).lstrip("；")
-            e["by"] = who
-            e["at"] = at
-            changed += 1
-
-        if errors:
-            return {"ok": False, "changed": 0, "skipped": skipped,
-                    "errors": errors, "conflict": None, "revision": cur,
-                    "escalated_l3": [], "confirm_rate": None,
-                    "remaining_pending": None, "stop_hints": []}
-
-        if changed:
-            probs = validate(doc)
-            if probs:
-                return {"ok": False, "changed": 0, "skipped": skipped,
-                        "errors": ["合入后裁决表不合法，未写盘：" + p for p in probs[:20]],
-                        "conflict": None, "revision": cur,
-                        "escalated_l3": [], "confirm_rate": None,
-                        "remaining_pending": None, "stop_hints": []}
+        res, should_write = _apply_updates_in_memory(
+            doc, updates, lease_state, actor=actor,
+            default_actor=default_actor, now=now, force_l3=force_l3)
+        if should_write and res.get("ok"):
             doc = write(path, doc)
-
-        rem = sum(1 for item in (doc.get("decisions") or [])
-                  if (item.get("verdict") or "?") == "?")
-        rate = round(float(judged_non_q) / judged_total, 4) if judged_total else None
-        hints = []
-        if 0 < rem < 5:
-            hints.append("剩余待裁决仅 %d 条（<5），建议停批转人工收尾（PROMPTS.md 停止条件）" % rem)
-        if judged_total >= 5 and rate is not None and rate < 0.30:
-            hints.append("本批有效确认率 %.1f%% 低于 30%%，建议停止继续跑批并检查候选质量（PROMPTS.md 停止条件）"
-                         % (rate * 100))
-        if escalated_l3:
-            hints.append("%d 条因多次改判已自动升级 L3 转人工：%s"
-                         % (len(escalated_l3), "、".join(escalated_l3[:5])))
-
-        return {"ok": True, "changed": changed, "skipped": skipped, "errors": [],
-                "conflict": None, "revision": revision_of(doc),
-                "escalated_l3": escalated_l3, "confirm_rate": rate,
-                "remaining_pending": rem, "stop_hints": hints}
+            res["revision"] = revision_of(doc)
+        return res
 
 
 # ---------------------------------------------------------------------------
@@ -1456,15 +1812,283 @@ def collab_stats(doc, freq_threshold=5):
     }
 
 
-def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
-                 include_judged=False, max_preview=50):
-    """L2 正则规则干跑预览：受 conflict_locked / need_line_confirm / exclude 保护。
+_FREQ_NOTE_RE = re.compile(r"A「[^」]*」最强词频\s*(\d+)\s*/\s*B「[^」]*」最强词频\s*(\d+)")
 
-    不碰原文与 OCR 目录，只生成指向 decisions.json 待裁决条目的更新建议（level='L2'）；
-    若替换结果恰好等于 B 侧则记 verdict='B'，否则记 verdict='C' + replacement。
+
+def _confident_verdict_of(entry, min_ratio):
+    """从条目的 note 词频信息中判断高置信倾向。返回 (verdict, ratio) 或 (None, None)。"""
+    m = _FREQ_NOTE_RE.search(entry.get("note") or "")
+    if not m:
+        return None, None
+    ha, hb = int(m.group(1)), int(m.group(2))
+    if ha <= 0 and hb <= 0:
+        return None, None
+    ra = float(ha) / max(hb, 1)
+    rb = float(hb) / max(ha, 1)
+    if ha > 0 and ra >= min_ratio:
+        return "A", round(ra, 2)
+    if hb > 0 and rb >= min_ratio:
+        return "B", round(rb, 2)
+    return None, None
+
+
+def accept_confident(path, base_revision, min_ratio=10.0, only="eyes", dry_run=False,
+                     lease_token=None, actor="rule:confident", now=None):
+    """高置信快采：对待定条目中词频比 >= min_ratio 的单边高置信项自动采用 A/B。
+
+    跳过 conflict_locked / need_line_confirm / L3 / 未定位条目；受 submit() + 文件锁保护。
     """
     import make_table as mt
 
+    try:
+        ratio_th = float(min_ratio)
+    except (TypeError, ValueError):
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["min_ratio 必须是数字：%r" % (min_ratio,)],
+                "conflict": None, "revision": None, "matched": 0}
+    if not dry_run and base_revision is None:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["accept_confident 缺少 base_revision（必须有并发基线）"],
+                "conflict": None, "revision": None, "matched": 0}
+    if not os.path.exists(path):
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["找不到裁决表 %s（先跑 decisions 阶段）" % path],
+                "conflict": None, "revision": None, "matched": 0}
+    try:
+        doc = read(path)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["裁决表读不出来：%s" % e],
+                "conflict": None, "revision": None, "matched": 0}
+
+    cur_rev = revision_of(doc)
+    if dry_run and base_revision is not None:
+        try:
+            want_rev = int(base_revision)
+        except (TypeError, ValueError):
+            return {"ok": False, "changed": 0, "skipped": 0,
+                    "errors": ["base_revision 必须是整数：%r" % (base_revision,)],
+                    "conflict": None, "revision": cur_rev, "matched": 0}
+        if want_rev != cur_rev:
+            return {"ok": False, "changed": 0, "skipped": 0, "errors": [],
+                    "conflict": {"kind": "revision", "expected": want_rev, "actual": cur_rev,
+                                 "reason": "裁决表已被修改（revision %s → %s）" % (want_rev, cur_rev)},
+                    "revision": cur_rev, "matched": 0}
+
+    updates = []
+    items_preview = []
+    skipped_reasons = {}
+
+    def _bump(reason):
+        skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+
+    for e in doc.get("decisions") or []:
+        if e.get("y0") is None or not e.get("page"):
+            _bump("unlocated")
+            continue
+        if e.get("conflict_locked"):
+            _bump("conflict_locked")
+            continue
+        if e.get("need_line_confirm"):
+            _bump("need_line_confirm")
+            continue
+        if (e.get("level") or "L1") == "L3":
+            _bump("L3")
+            continue
+        kind = mt.classify(e)
+        if kind in ("same", "unlocated"):
+            _bump(kind)
+            continue
+        if only != "all" and kind != only:
+            _bump("other_kind")
+            continue
+        v = e.get("verdict") or "?"
+        st = e.get("status") or "pending"
+        if not (v == "?" and st == "pending"):
+            _bump("already_judged")
+            continue
+        pick, got_ratio = _confident_verdict_of(e, ratio_th)
+        if not pick:
+            _bump("below_min_ratio")
+            continue
+        if pick == "B" and not (e.get("B") or ""):
+            _bump("empty_b")
+            continue
+        updates.append({
+            "key": e["key"],
+            "verdict": pick,
+            "level": "L2",
+            "note": "高置信快采(ratio=%.1f>=%.1f)" % (got_ratio, ratio_th),
+        })
+        items_preview.append({
+            "key": e["key"],
+            "page": e.get("page"),
+            "y0": e.get("y0"),
+            "A": e.get("A") or "",
+            "B": e.get("B") or "",
+            "verdict": pick,
+            "ratio": got_ratio,
+        })
+
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "changed": 0,
+            "skipped": sum(skipped_reasons.values()),
+            "matched": len(updates),
+            "min_ratio": ratio_th,
+            "only": only,
+            "revision": cur_rev,
+            "items": items_preview[:50],
+            "items_total": len(items_preview),
+            "skipped_reasons": skipped_reasons,
+            "errors": [],
+            "conflict": None,
+        }
+
+    res = submit(path, updates, base_revision=base_revision, lease_token=lease_token,
+                 actor=actor or "rule:confident", default_actor="rule:confident", now=now)
+    res["dry_run"] = False
+    res["matched"] = len(updates)
+    res["min_ratio"] = ratio_th
+    res["only"] = only
+    res["items"] = items_preview[:50]
+    res["items_total"] = len(items_preview)
+    res["skipped_reasons"] = skipped_reasons
+    return res
+
+
+def apply_group_verdict(path, group, verdict, base_revision, only="eyes",
+                        lease_token=None, actor="", now=None):
+    """整组批量裁决：将指定错字对分组下待裁决条目统一设为 A 或 B。
+
+    跳过 conflict_locked / need_line_confirm / L3 / 未定位条目；受 submit() + 文件锁保护。
+    """
+    import make_table as mt
+
+    want_group = (group or "").strip()
+    if not want_group:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["group 不能为空"],
+                "conflict": None, "revision": None, "matched": 0}
+    if verdict not in ("A", "B"):
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["verdict 必须是 A 或 B：%r" % (verdict,)],
+                "conflict": None, "revision": None, "matched": 0}
+    if base_revision is None:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["apply_group_verdict 缺少 base_revision（必须有并发基线）"],
+                "conflict": None, "revision": None, "matched": 0}
+    if not os.path.exists(path):
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["找不到裁决表 %s（先跑 decisions 阶段）" % path],
+                "conflict": None, "revision": None, "matched": 0}
+    try:
+        doc = read(path)
+    except (OSError, ValueError) as e:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["裁决表读不出来：%s" % e],
+                "conflict": None, "revision": None, "matched": 0}
+
+    updates = []
+    skipped_reasons = {}
+
+    def _bump(reason):
+        skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
+
+    for e in doc.get("decisions") or []:
+        if e.get("y0") is None or not e.get("page"):
+            _bump("unlocated")
+            continue
+        if e.get("conflict_locked"):
+            _bump("conflict_locked")
+            continue
+        if e.get("need_line_confirm"):
+            _bump("need_line_confirm")
+            continue
+        if (e.get("level") or "L1") == "L3":
+            _bump("L3")
+            continue
+        kind = mt.classify(e)
+        if kind in ("same", "unlocated"):
+            _bump(kind)
+            continue
+        if only != "all" and kind != only:
+            _bump("other_kind")
+            continue
+        if mt.group_of(e) != want_group:
+            continue
+        v = e.get("verdict") or "?"
+        st = e.get("status") or "pending"
+        if not (v == "?" and st == "pending"):
+            _bump("already_judged")
+            continue
+        if verdict == "B" and not (e.get("B") or ""):
+            _bump("empty_b")
+            continue
+        updates.append({
+            "key": e["key"],
+            "verdict": verdict,
+            "note": "整组判定(%s): %s" % (want_group, verdict),
+        })
+
+    res = submit(path, updates, base_revision=base_revision, lease_token=lease_token,
+                 actor=actor, default_actor="cli", now=now)
+    res["group"] = want_group
+    res["verdict"] = verdict
+    res["only"] = only
+    res["matched"] = len(updates)
+    res["skipped_reasons"] = skipped_reasons
+    return res
+
+
+def _resolve_ocr_dir_for_decisions(decisions_path, explicit_ocr_dir=""):
+    """未显式给 ocr_dir 时，从裁决表所属 run 自动找最高优 OCR 目录。"""
+    if explicit_ocr_dir and os.path.isdir(explicit_ocr_dir):
+        return explicit_ocr_dir
+    import paths
+    import runs
+    ap = os.path.abspath(decisions_path)
+    run_root = os.path.dirname(os.path.dirname(ap))
+    for name in runs.OCR_PRIORITY:
+        d = paths.ocr_dir(run_root, name)
+        if os.path.isdir(d) and any(f.endswith(".png.json") for f in os.listdir(d)):
+            return d
+    return ""
+
+
+def _append_book_rule(decisions_path, rec):
+    """将全书 L2 规则追加到 <review_dir>/book_rules.json（原子写）。"""
+    review_dir = os.path.dirname(os.path.abspath(decisions_path))
+    rp = os.path.join(review_dir, "book_rules.json")
+    existing = []
+    if os.path.exists(rp):
+        try:
+            data = jsonio.read(rp)
+            if isinstance(data, list):
+                existing = data
+            elif isinstance(data, dict) and isinstance(data.get("rules"), list):
+                existing = data["rules"]
+        except (OSError, ValueError):
+            existing = []
+    existing.append(rec)
+    os.makedirs(review_dir, exist_ok=True)
+    jsonio.write(rp, existing, indent=1)
+    return rp
+
+
+def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
+                 include_judged=False, max_preview=50, scope="decisions", ocr_dir=""):
+    """L2 正则规则干跑预览：受 conflict_locked / need_line_confirm / exclude 保护。
+
+    scope="decisions"（默认）：只扫描 decisions.json 中待裁决条目；
+    scope="book"：扫描 ocr_dir 全部页级 OCR 行（尊重 exclude），已有条目受保护、未入表的新行也会纳入预览。
+    """
+    import make_table as mt
+
+    if scope not in ("decisions", "book"):
+        return {"ok": False, "error": "scope 必须是 decisions 或 book：%r" % (scope,)}
     if not pattern:
         return {"ok": False, "error": "pattern 不能为空"}
     try:
@@ -1487,66 +2111,140 @@ def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
     def _bump(reason):
         skipped_reasons[reason] = skipped_reasons.get(reason, 0) + 1
 
-    for e in (doc or {}).get("decisions") or []:
-        if e.get("y0") is None or not e.get("page"):
-            _bump("unlocated")
-            continue
-        if e.get("conflict_locked"):
-            _bump("conflict_locked")
-            continue
-        if e.get("need_line_confirm"):
-            _bump("need_line_confirm")
-            continue
-        kind = mt.classify(e)
-        if kind in ("same", "unlocated"):
-            _bump(kind)
-            continue
-        if only != "all" and kind != only:
-            _bump("other_kind")
-            continue
-        g = mt.group_of(e)
-        if want_group and g != want_group:
-            _bump("other_group")
-            continue
-        v = e.get("verdict") or "?"
-        st = e.get("status") or "pending"
-        if not include_judged and not (v == "?" and st == "pending"):
-            _bump("already_judged")
-            continue
+    if scope == "decisions":
+        for e in (doc or {}).get("decisions") or []:
+            if e.get("y0") is None or not e.get("page"):
+                _bump("unlocated")
+                continue
+            if e.get("conflict_locked"):
+                _bump("conflict_locked")
+                continue
+            if e.get("need_line_confirm"):
+                _bump("need_line_confirm")
+                continue
+            kind = mt.classify(e)
+            if kind in ("same", "unlocated"):
+                _bump(kind)
+                continue
+            if only != "all" and kind != only:
+                _bump("other_kind")
+                continue
+            g = mt.group_of(e)
+            if want_group and g != want_group:
+                _bump("other_group")
+                continue
+            v = e.get("verdict") or "?"
+            st = e.get("status") or "pending"
+            if not include_judged and not (v == "?" and st == "pending"):
+                _bump("already_judged")
+                continue
 
-        src_text = e.get("A") or ""
-        if not rx.search(src_text):
-            continue
-        if ex_rx and ex_rx.search(src_text):
-            excluded_count += 1
-            if len(excluded_sample) < 10:
-                excluded_sample.append({"key": e.get("key"), "page": e.get("page"), "A": src_text})
-            continue
-        try:
-            new_text = rx.sub(replacement, src_text)
-        except re.error as e:
-            return {"ok": False, "error": "replacement 模板非法：%s" % e}
-        if new_text == src_text:
-            continue
+            src_text = e.get("A") or ""
+            if not rx.search(src_text):
+                continue
+            if ex_rx and ex_rx.search(src_text):
+                excluded_count += 1
+                if len(excluded_sample) < 10:
+                    excluded_sample.append({"key": e.get("key"), "page": e.get("page"), "A": src_text})
+                continue
+            try:
+                new_text = rx.sub(replacement, src_text)
+            except re.error as e:
+                return {"ok": False, "error": "replacement 模板非法：%s" % e}
+            if new_text == src_text:
+                continue
 
-        b_text = e.get("B") or ""
-        if new_text == b_text:
-            verdict = "B"
-            repl = None
-        else:
-            verdict = "C"
-            repl = new_text
-        matches.append({
-            "key": e.get("key"),
-            "page": e.get("page"),
-            "y0": e.get("y0"),
-            "group": g,
-            "A": src_text,
-            "B": b_text,
-            "new": new_text,
-            "verdict": verdict,
-            "replacement": repl,
-        })
+            b_text = e.get("B") or ""
+            if new_text == b_text:
+                verdict = "B"
+                repl = None
+            else:
+                verdict = "C"
+                repl = new_text
+            matches.append({
+                "key": e.get("key"),
+                "page": e.get("page"),
+                "y0": e.get("y0"),
+                "group": g,
+                "A": src_text,
+                "B": b_text,
+                "new": new_text,
+                "verdict": verdict,
+                "replacement": repl,
+            })
+    else:
+        if not ocr_dir or not os.path.isdir(ocr_dir):
+            return {"ok": False, "error": "scope='book' 需要有效的 ocr_dir：%r" % (ocr_dir,)}
+        page_files = sorted(glob.glob(os.path.join(ocr_dir, "*.png.json")))
+        if not page_files:
+            page_files = sorted(
+                fp for fp in glob.glob(os.path.join(ocr_dir, "*.json"))
+                if not os.path.basename(fp).startswith("_")
+            )
+        by_key = {e.get("key"): e for e in (doc or {}).get("decisions") or []}
+        for fp in page_files:
+            try:
+                pd = pagedoc.read(fp)
+            except (ValueError, OSError):
+                continue
+            pn = page_name(pd.get("name") or os.path.basename(fp).replace(".json", ""))
+            for L in pd.get("lines") or []:
+                y0 = L.get("y0")
+                src_text = L.get("t") or ""
+                if y0 is None or not src_text:
+                    continue
+                if not rx.search(src_text):
+                    continue
+                k = key_of(pn, y0)
+                existing = by_key.get(k)
+                if existing is not None:
+                    if existing.get("conflict_locked"):
+                        _bump("conflict_locked")
+                        continue
+                    if existing.get("need_line_confirm"):
+                        _bump("need_line_confirm")
+                        continue
+                    v = existing.get("verdict") or "?"
+                    st = existing.get("status") or "pending"
+                    if not include_judged and not (v == "?" and st == "pending"):
+                        _bump("already_judged")
+                        continue
+                if ex_rx and ex_rx.search(src_text):
+                    excluded_count += 1
+                    if len(excluded_sample) < 10:
+                        excluded_sample.append({"key": k, "page": pn, "A": src_text})
+                    continue
+                try:
+                    new_text = rx.sub(replacement, src_text)
+                except re.error as e:
+                    return {"ok": False, "error": "replacement 模板非法：%s" % e}
+                if new_text == src_text:
+                    continue
+                if existing is not None:
+                    b_text = existing.get("B") or ""
+                    g = mt.group_of(existing)
+                    if new_text == b_text:
+                        verdict, repl = "B", None
+                    else:
+                        verdict, repl = "C", new_text
+                    is_new = False
+                else:
+                    b_text = new_text
+                    g = want_group or ("%s→%s" % (pattern, replacement))
+                    verdict, repl = "C", new_text
+                    is_new = True
+                matches.append({
+                    "key": k,
+                    "page": pn,
+                    "y0": y0,
+                    "group": g,
+                    "A": src_text,
+                    "B": b_text,
+                    "new": new_text,
+                    "verdict": verdict,
+                    "replacement": repl,
+                    "is_new": is_new,
+                })
 
     updates = []
     rule_note = "L2规则: %s -> %s%s" % (pattern, replacement,
@@ -1555,10 +2253,17 @@ def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
         upd = {"key": m["key"], "verdict": m["verdict"], "level": "L2", "note": rule_note}
         if m["replacement"] is not None:
             upd["replacement"] = m["replacement"]
+        if m.get("is_new"):
+            upd["_is_new"] = True
+            upd["page"] = m["page"]
+            upd["y0"] = m["y0"]
+            upd["A"] = m["A"]
+            upd["B"] = m["B"]
         updates.append(upd)
 
     return {
         "ok": True,
+        "scope": scope,
         "revision": revision_of(doc),
         "pattern": pattern,
         "replacement": replacement,
@@ -1570,9 +2275,6 @@ def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
         "excluded_sample": excluded_sample,
         "skipped_reasons": skipped_reasons,
         "items": matches[:max_preview],
-        # items 只是**展示用**的前 N 条，updates 才是真正会写进裁决表的全集。
-        # 两者数量不一致时必须自报，否则界面上的表格（只有 20 行）会被当成
-        # "这次只改这么多"，而实际写进去的是 matched 条——少报比多报更危险。
         "items_total": len(matches),
         "items_truncated": len(matches) > len(matches[:max_preview]),
         "updates": updates,
@@ -1581,54 +2283,157 @@ def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
 
 def apply_rule(path, pattern, replacement, base_revision, exclude="", group="",
                only="eyes", include_judged=False, lease_token=None,
-               actor="rule:l2", now=None):
-    """把 L2 规则匹配结果按 submit() 事务写入裁决表（受 revision/lease/L3 锁保护）。
+               actor="rule:l2", now=None, scope="decisions", ocr_dir=""):
+    """把 L2 规则匹配结果按事务写入裁决表（受 revision/lease/L3 锁保护）。
 
-    `base_revision` 是**必填**的并发闸门：批量规则一改就是几十上百条，拿一份过期
-    视图去应用等于把期间别人的裁决整片覆盖掉。CLI 与 WebUI 两个入口本来都强制要求它，
-    但过去缺省会静默变成"不设防"——直接调库的第三个调用方（脚本、别的 agent）
-    只要漏传就绕过闸门，而且退出码仍是 0。这里把它就地补成硬约束。
+    scope="decisions"（默认）：仅修改 decisions.json 中已有待裁决条目；
+    scope="book"：扫描 ocr_dir 全部 OCR 行，新增/更新 L2 条目并追加记录到 <review_dir>/book_rules.json。
     """
+    import lease as lease_mod
+
+    if scope not in ("decisions", "book"):
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["scope 必须是 decisions 或 book：%r" % (scope,)],
+                "conflict": None, "revision": None, "matched": 0, "excluded": 0}
     if base_revision is None:
         return {"ok": False, "changed": 0, "skipped": 0,
                 "errors": ["apply_rule 缺少 base_revision（批量规则必须有并发基线）"],
                 "conflict": None, "revision": None, "matched": 0, "excluded": 0}
-    if not os.path.exists(path):
-        return {"ok": False, "changed": 0, "skipped": 0,
-                "errors": ["找不到裁决表 %s（先跑 decisions 阶段）" % path],
-                "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+
     try:
-        doc = read(path)
-    except (OSError, ValueError) as e:
+        want_rev = int(base_revision)
+    except (TypeError, ValueError):
         return {"ok": False, "changed": 0, "skipped": 0,
-                "errors": ["裁决表读不出来：%s" % e],
+                "errors": ["base_revision 必须是整数：%r" % (base_revision,)],
                 "conflict": None, "revision": None, "matched": 0, "excluded": 0}
 
-    prev = preview_rule(doc, pattern, replacement, exclude=exclude, group=group,
-                        only=only, include_judged=include_judged)
-    if not prev.get("ok"):
-        return {"ok": False, "changed": 0, "skipped": 0,
-                "errors": [prev.get("error") or "规则无效"],
-                "conflict": None, "revision": revision_of(doc),
-                "matched": 0, "excluded": 0}
+    if scope == "decisions":
+        if not os.path.exists(path):
+            return {"ok": False, "changed": 0, "skipped": 0,
+                    "errors": ["找不到裁决表 %s（先跑 decisions 阶段）" % path],
+                    "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+        try:
+            doc = read(path)
+        except (OSError, ValueError) as e:
+            return {"ok": False, "changed": 0, "skipped": 0,
+                    "errors": ["裁决表读不出来：%s" % e],
+                    "conflict": None, "revision": None, "matched": 0, "excluded": 0}
 
-    if not prev["updates"]:
-        res = submit(path, [], base_revision=base_revision, lease_token=lease_token,
-                     actor=actor or "rule:l2", default_actor="rule:l2", now=now)
-        res["matched"] = 0
+        prev = preview_rule(doc, pattern, replacement, exclude=exclude, group=group,
+                            only=only, include_judged=include_judged, scope="decisions")
+        if not prev.get("ok"):
+            return {"ok": False, "changed": 0, "skipped": 0,
+                    "errors": [prev.get("error") or "规则无效"],
+                    "conflict": None, "revision": revision_of(doc),
+                    "matched": 0, "excluded": 0}
+
+        res = submit(path, prev["updates"], base_revision=base_revision,
+                     lease_token=lease_token, actor=actor or "rule:l2",
+                     default_actor="rule:l2", now=now)
+        res["scope"] = "decisions"
+        res["matched"] = prev["matched"]
         res["excluded"] = prev["excluded"]
         res["excluded_sample"] = prev["excluded_sample"]
         res["skipped_reasons"] = prev["skipped_reasons"]
         return res
 
-    res = submit(path, prev["updates"], base_revision=base_revision,
-                 lease_token=lease_token, actor=actor or "rule:l2",
-                 default_actor="rule:l2", now=now)
-    res["matched"] = prev["matched"]
-    res["excluded"] = prev["excluded"]
-    res["excluded_sample"] = prev["excluded_sample"]
-    res["skipped_reasons"] = prev["skipped_reasons"]
-    return res
+    # scope == "book"：在同一文件锁内完成扫描、新增条目、应用更新与写 book_rules.json
+    resolved_ocr = _resolve_ocr_dir_for_decisions(path, ocr_dir)
+    if not resolved_ocr:
+        return {"ok": False, "changed": 0, "skipped": 0,
+                "errors": ["scope='book' 找不到可用的 OCR 目录（请传 ocr_dir）"],
+                "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+
+    with locked(path):
+        if os.path.exists(path):
+            try:
+                doc = read(path)
+            except (OSError, ValueError) as e:
+                return {"ok": False, "changed": 0, "skipped": 0,
+                        "errors": ["裁决表读不出来：%s" % e],
+                        "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+        elif want_rev == 0:
+            doc = _doc([], queue_from="book_rule")
+        else:
+            return {"ok": False, "changed": 0, "skipped": 0,
+                    "errors": ["找不到裁决表 %s（先跑 decisions 阶段）" % path],
+                    "conflict": None, "revision": None, "matched": 0, "excluded": 0}
+
+        cur = revision_of(doc)
+        if want_rev != cur:
+            return {"ok": False, "changed": 0, "skipped": 0, "errors": [],
+                    "conflict": {
+                        "kind": "revision", "expected": want_rev, "actual": cur,
+                        "reason": "裁决表在你打开页面之后被别人改过（revision %s → %s）。" % (want_rev, cur),
+                    },
+                    "revision": cur, "matched": 0, "excluded": 0}
+
+        lease_conflict = lease_mod.check(doc, lease_token)
+        if lease_conflict:
+            holder = lease_conflict.get("holder") or {}
+            return {"ok": False, "changed": 0, "skipped": 0, "errors": [],
+                    "conflict": {
+                        "kind": "lease",
+                        "reason": "裁决表正被 %s 改（%s）：这一批没有写盘。"
+                                  % (holder.get("owner") or "?", lease_mod.describe(holder)),
+                        "holder": holder,
+                    },
+                    "revision": cur, "matched": 0, "excluded": 0}
+
+        prev = preview_rule(doc, pattern, replacement, exclude=exclude, group=group,
+                            only=only, include_judged=include_judged,
+                            scope="book", ocr_dir=resolved_ocr)
+        if not prev.get("ok"):
+            return {"ok": False, "changed": 0, "skipped": 0,
+                    "errors": [prev.get("error") or "规则无效"],
+                    "conflict": None, "revision": cur,
+                    "matched": 0, "excluded": 0}
+
+        by_key = {e.get("key"): e for e in doc.get("decisions") or []}
+        clean_updates = []
+        added_new = 0
+        for u in prev["updates"]:
+            if u.get("_is_new") and u["key"] not in by_key:
+                skel = make_decision(u["page"], u["y0"], A=u["A"], B=u["B"],
+                                     verdict="?", replacement=None, level="L2", note="")
+                doc["decisions"].append(skel)
+                by_key[u["key"]] = skel
+                added_new += 1
+            cu = {"key": u["key"], "verdict": u["verdict"], "level": "L2", "note": u["note"]}
+            if "replacement" in u:
+                cu["replacement"] = u["replacement"]
+            clean_updates.append(cu)
+
+        lease_state = lease_mod.state(doc)
+        res, should_write = _apply_updates_in_memory(
+            doc, clean_updates, lease_state, actor=actor or "rule:l2",
+            default_actor="rule:l2", now=now)
+        if should_write and res.get("ok"):
+            doc = write(path, doc)
+            res["revision"] = revision_of(doc)
+        if res.get("ok") and res.get("changed", 0) > 0:
+            book_rules_path = _append_book_rule(path, {
+                "at": now or time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "pattern": pattern,
+                "replacement": replacement,
+                "exclude": exclude or "",
+                "group": group or "",
+                "only": only,
+                "actor": actor or "rule:l2",
+                "matched": prev["matched"],
+                "changed": res["changed"],
+                "added": added_new,
+                "excluded": prev["excluded"],
+            })
+            res["book_rules_path"] = book_rules_path
+
+        res["scope"] = "book"
+        res["added"] = added_new
+        res["matched"] = prev["matched"]
+        res["excluded"] = prev["excluded"]
+        res["excluded_sample"] = prev["excluded_sample"]
+        res["skipped_reasons"] = prev["skipped_reasons"]
+        return res
 
 
 def rule_cli(argv=None):
@@ -1644,6 +2449,10 @@ def rule_cli(argv=None):
     ap.add_argument("--exclude", default="", help="排除正则表达式（命中则跳过）")
     ap.add_argument("--group", default="", help="限定错字对分组（如 已→己）")
     ap.add_argument("--only", default="eyes", choices=["eyes", "noise", "all"])
+    ap.add_argument("--scope", default="decisions", choices=["decisions", "book"],
+                    help="应用范围：decisions=仅裁决表（默认）/ book=全书 OCR 行")
+    ap.add_argument("--ocr-dir", dest="ocr_dir", default="",
+                    help="scope=book 时扫描的 OCR 目录（默认自动探测最高优 OCR 目录）")
     ap.add_argument("--include-judged", action="store_true", help="也包含已非待定的条目")
     ap.add_argument("--apply", action="store_true", help="真正写入裁决表（默认仅干跑预览）")
     ap.add_argument("--base-revision", dest="base_revision", default=None,
@@ -1657,14 +2466,17 @@ def rule_cli(argv=None):
         return 0 if ex.code in (0, None) else 1
 
     path = _resolve_decisions_path(a.work, a.decisions)
-    if not path or not os.path.exists(path):
+    if not path or (a.scope == "decisions" and not os.path.exists(path)):
         sys.stderr.write("参数错：找不到裁决表\n")
         return 1
 
+    ocr_dir = _resolve_ocr_dir_for_decisions(path, a.ocr_dir) if a.scope == "book" else ""
+
     if not a.apply:
-        doc = read(path)
+        doc = read(path) if os.path.exists(path) else _doc([], queue_from="book_rule")
         prev = preview_rule(doc, a.pattern, a.replacement, exclude=a.exclude,
-                            group=a.group, only=a.only, include_judged=a.include_judged)
+                            group=a.group, only=a.only, include_judged=a.include_judged,
+                            scope=a.scope, ocr_dir=ocr_dir)
         if not prev.get("ok"):
             sys.stderr.write("规则错：%s\n" % prev.get("error"))
             return 1
@@ -1673,8 +2485,8 @@ def rule_cli(argv=None):
         if a.as_json:
             print(json.dumps(out, ensure_ascii=False, indent=1))
         else:
-            print("L2 规则预览：命中 %d 条（排除 %d 条），revision=%d"
-                  % (out["matched"], out["excluded"], out["revision"]))
+            print("L2 规则预览（%s）：命中 %d 条（排除 %d 条），revision=%d"
+                  % (a.scope, out["matched"], out["excluded"], out["revision"]))
             for it in out["items"][:10]:
                 print("  [%s] %s: %s -> %s" % (it["verdict"], it["key"], it["A"], it["new"]))
         return 0
@@ -1685,7 +2497,8 @@ def rule_cli(argv=None):
     res = apply_rule(path, a.pattern, a.replacement, a.base_revision,
                      exclude=a.exclude, group=a.group, only=a.only,
                      include_judged=a.include_judged,
-                     lease_token=a.lease_token or None, actor=a.actor)
+                     lease_token=a.lease_token or None, actor=a.actor,
+                     scope=a.scope, ocr_dir=ocr_dir)
     if res.get("conflict"):
         if a.as_json:
             print(json.dumps(res, ensure_ascii=False, indent=1))

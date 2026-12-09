@@ -540,15 +540,38 @@ def _artifacts(root):
 ESSENTIAL = ("render", "ocr", "md", "audit", "epub")
 
 
-def _next_action(stages, decisions):
+def _has_pending_candidates(root):
+    """decisions.json 缺失或为空时，检查是否已有 audit.json 或 report.json 的 fix_candidates。"""
+    rep = paths.report_dir(root)
+    audit_p = os.path.join(rep, "audit.json")
+    if os.path.isfile(audit_p) and os.path.getsize(audit_p) > 2:
+        try:
+            data = jsonio.read(audit_p)
+            if isinstance(data, list) and len(data) > 0:
+                return True
+        except (ValueError, OSError):
+            pass
+    rep_p = os.path.join(rep, "report.json")
+    if os.path.isfile(rep_p):
+        try:
+            doc = jsonio.read(rep_p) or {}
+            if (doc.get("fix_candidates") or doc.get("dash_candidates")):
+                return True
+        except (ValueError, OSError):
+            pass
+    return False
+
+
+def _next_action(stages, decisions, has_candidates=False):
     """给出**唯一**的下一步。返回 {"stage","can_run","why_not","say"}。
 
     只给一个，不给一堆：状态命令的用途是让人/agent 立刻知道该按哪个按钮。
     一堆待办等于没待办。优先序：
       1. **必经阶段**有 failed -> 先修它（这是唯一真正的「走不动」）；
       2. 必经阶段都完成 + 有待裁决 -> 去裁决；
-      3. 必经阶段都完成 + 没待裁决 -> 已完成；
-      4. 否则第一个没完成的必经阶段（能跑就说怎么跑，不能跑就给理由）。
+      3. 必经阶段都完成 + 裁决表空/缺失但已有 audit/fix 候选 -> 提示跑 decisions；
+      4. 必经阶段都完成 + 没待裁决 -> 已完成；
+      5. 否则第一个没完成的必经阶段（能跑就说怎么跑，不能跑就给理由）。
 
     「必经阶段」= ESSENTIAL。可选阶段（textlayer/layout/verify）的 failed
     **不进**这个判断，见下面那段注释：它们是加了保险，不是出书的前置。
@@ -583,6 +606,10 @@ def _next_action(stages, decisions):
                            "（该表共 %d 条）没定。去校对页一条条看，"
                            "或者用 review_sheet.py 切几批图交给能看图的模型先过一遍"
                            % (pend, decisions.get("total") or 0)}
+        if (not decisions.get("present") or (decisions.get("total") or 0) == 0) and has_candidates:
+            return {"stage": "decisions", "can_run": True, "why_not": "",
+                    "say": "成书已经出好了，但检出待裁决候选（audit / fix_candidates），"
+                           "还没有生成裁决表：可先跑 decisions --from all 生成校对清单"}
         return {"stage": "", "can_run": True, "why_not": "",
                 "say": "出书该做的都做完了，也没有待裁决的条目：可以直接交付"}
 
@@ -670,7 +697,8 @@ def collect(run_id, repo=None, with_doctor=False):
     qa_state = _qa(root)
     ocr = _ocr_dirs(root)
     chosen, chosen_why = _chosen_source(root)
-    nxt = _next_action(stages, decisions)
+    has_cand = _has_pending_candidates(root)
+    nxt = _next_action(stages, decisions, has_candidates=has_cand)
 
     problems = []
 
@@ -810,6 +838,11 @@ def collect(run_id, repo=None, with_doctor=False):
     if with_doctor:
         res["doctor"] = doctor()
     return res
+
+
+def book_status(run_id, repo=None, with_doctor=False):
+    """collect() 的公开别名（供 WebUI 等薄外壳直接调用一本书的完整状态）。"""
+    return collect(run_id, repo=repo, with_doctor=with_doctor)
 
 
 def _one_line(s, limit=78):

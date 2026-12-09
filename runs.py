@@ -388,6 +388,27 @@ def _stage_runnable(run_root, stage):
             return True, ""
         return False, "还没有非空的成书正文（report/book.md）：先跑「Markdown」"
 
+    if stage == "ocr2":
+        if _count_suffix(paths.pages_dir(run_root), ".png"):
+            return True, ""
+        return False, "还没有页图（pages 目录是空的）：先跑「渲染」"
+
+    if stage == "disagree":
+        if not (_page_jsons(paths.ocr_dir(run_root, "ocr_fix"))
+                or _page_jsons(paths.ocr_dir(run_root, "ocr"))):
+            return False, "还没有主 OCR 结果（ocr_fix / ocr 都是空的）：先跑「OCR」"
+        for alt in ("ocr_tess", "ocr_alt", "ocr_medium"):
+            if _page_jsons(paths.ocr_dir(run_root, alt)):
+                return True, ""
+        return False, "还没有第二版 OCR 结果（ocr_tess / ocr_alt）：先跑「第二版 OCR (ocr2)」"
+
+    if stage == "decisions":
+        for fname in ("disagree.json", "disagree.dual.json", "verify.json",
+                      "audit.json", "review_queue.json", "report.json"):
+            if _report_has(run_root, fname, need_nonempty=True):
+                return True, ""
+        return False, "还没有任何候选来源（audit.json / disagree.json / report.json）：先跑「审核」或「Markdown」"
+
     return False, "未知阶段：%s" % stage
 
 

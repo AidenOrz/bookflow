@@ -211,18 +211,28 @@ def missing_traineddata(d, lang):
 def tessdata_candidates(explicit=""):
     r"""tessdata 的候选目录，按优先级排。
 
-    --tessdata 优先；否则工作目录（本机中文包在这里）> 环境变量 > 安装目录。
-    安装目录排最后并且**基本不该命中**：本机实测 `C:\Program Files\Tesseract-OCR\tessdata`
-    里只有 eng/osd，没有 chi_sim，而且那个目录不可写（Program Files），
-    指望往那儿补语言包会失败——所以中文包只能放工作目录或用 --tessdata 指。
+    优先级：--tessdata 显式指定 -> TESSDATA_PREFIX -> <sys.prefix>/tessdata ->
+    <repo>/assets/tessdata -> TESSDATA_WORK -> TESSDATA_PROGRAM_FILES（去重保序）。
     """
     if explicit:
         return [explicit]
-    out = [TESSDATA_WORK]
+    raw = []
     env = os.environ.get("TESSDATA_PREFIX", "").strip()
     if env:
-        out.append(env)
-    out.append(TESSDATA_PROGRAM_FILES)
+        raw.append(env)
+    raw.append(os.path.join(sys.prefix, "tessdata"))
+    raw.append(os.path.join(HERE, "assets", "tessdata"))
+    raw.append(TESSDATA_WORK)
+    raw.append(TESSDATA_PROGRAM_FILES)
+    out = []
+    seen = set()
+    for d in raw:
+        if not d:
+            continue
+        k = os.path.normcase(os.path.normpath(d))
+        if k not in seen:
+            seen.add(k)
+            out.append(d)
     return out
 
 

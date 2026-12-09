@@ -164,6 +164,76 @@ def warn_if_not_two_engines(eng_a, eng_b):
         print("  真要做双引擎比对，第二侧应该换一个实现（如 tesseract：run_ocr2.py）。")
         print("  " + "!" * 68)
 
+def _align_lines_by_y(la, lb):
+    """按几何 y 坐标对齐两版行列表，返回配对列表 [(A, B), ...]。
+
+    第一阶段：垂直 IoU >= 0.45 或中心 y 距离 <= 0.45 * line_height（并过滤双栏左右错配）
+    按最优得分一对一配对；
+    第二阶段：未配对的余量行退回 SequenceMatcher 文本序列对齐。
+    """
+    if not la or not lb:
+        return []
+    cands = []
+    for i, A in enumerate(la):
+        ay0, ay1 = A.get("y0"), A.get("y1")
+        if ay0 is None or ay1 is None or float(ay1) <= float(ay0):
+            continue
+        ha = float(ay1) - float(ay0)
+        ca = 0.5 * (float(ay0) + float(ay1))
+        ax0, ax1 = A.get("x0"), A.get("x1")
+        has_ax = ax0 is not None and ax1 is not None and float(ax1) > float(ax0)
+        for j, B in enumerate(lb):
+            by0, by1 = B.get("y0"), B.get("y1")
+            if by0 is None or by1 is None or float(by1) <= float(by0):
+                continue
+            hb = float(by1) - float(by0)
+            cb = 0.5 * (float(by0) + float(by1))
+            lh = 0.5 * (ha + hb)
+            inter = max(0.0, min(float(ay1), float(by1)) - max(float(ay0), float(by0)))
+            union = max(float(ay1), float(by1)) - min(float(ay0), float(by0))
+            v_iou = (inter / union) if union > 0 else 0.0
+            cdist = abs(ca - cb)
+            if v_iou < 0.45 and cdist > 0.45 * lh:
+                continue
+            x_iou = 0.0
+            bx0, bx1 = B.get("x0"), B.get("x1")
+            if has_ax and bx0 is not None and bx1 is not None and float(bx1) > float(bx0):
+                x_inter = max(0.0, min(float(ax1), float(bx1)) - max(float(ax0), float(bx0)))
+                x_union = max(float(ax1), float(bx1)) - min(float(ax0), float(bx0))
+                x_iou = (x_inter / x_union) if x_union > 0 else 0.0
+                x_gap = max(0.0, max(float(ax0), float(bx0)) - min(float(ax1), float(bx1)))
+                if x_inter <= 0.0 and x_gap > 2.0 * lh:
+                    continue
+            score = v_iou + 0.5 * x_iou - (cdist / max(lh, 1.0))
+            cands.append((score, v_iou, -cdist, -i, -j, i, j))
+
+    cands.sort(reverse=True)
+    used_a, used_b = set(), set()
+    pairs = []
+    for _sc, _viou, _ncd, _ni, _nj, i, j in cands:
+        if i in used_a or j in used_b:
+            continue
+        used_a.add(i)
+        used_b.add(j)
+        pairs.append((i, la[i], lb[j]))
+
+    rem_ai = [i for i in range(len(la)) if i not in used_a]
+    rem_bi = [j for j in range(len(lb)) if j not in used_b]
+    if rem_ai and rem_bi:
+        ta = [la[i]["t"] for i in rem_ai]
+        tb = [lb[j]["t"] for j in rem_bi]
+        sm = SequenceMatcher(None, ta, tb, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag in ("equal", "replace"):
+                for k in range(min(i2 - i1, j2 - j1)):
+                    ai = rem_ai[i1 + k]
+                    bi = rem_bi[j1 + k]
+                    pairs.append((ai, la[ai], lb[bi]))
+
+    pairs.sort(key=lambda x: x[0])
+    return [(A, B) for _idx, A, B in pairs]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--a", default="ocr_fix", help="主用版本（通常是小模型）")
@@ -195,29 +265,22 @@ def main():
         da = pagedoc.read(fa[name])
         db = pagedoc.read(fb[name])
         la, lb = da["lines"], db["lines"]
-        ta = [L["t"] for L in la]
-        tb = [L["t"] for L in lb]
-        if ta == tb:
+        if [L["t"] for L in la] == [L["t"] for L in lb]:
             continue
-        sm = SequenceMatcher(None, ta, tb, autojunk=False)
-        for tag, i1, i2, j1, j2 in sm.get_opcodes():
-            if tag == "equal":
+        for A, B in _align_lines_by_y(la, lb):
+            if A["t"] == B["t"]:
                 continue
-            for k in range(min(i2 - i1, j2 - j1)):
-                A, B = la[i1 + k], lb[j1 + k]
-                if A["t"] == B["t"]:
-                    continue
-                if abs(elen(A["t"]) - elen(B["t"])) > a.max_diff:
-                    continue
-                if is_punct_only(A["t"], B["t"]):
-                    continue
-                verdict, why = judge(A["t"], B["t"], dic)
-                cands.append({
-                    "page": name.replace(".json", ""),
-                    "y0": A["y0"], "y1": A["y1"], "x0": A["x0"], "x1": A["x1"],
-                    "A": A["t"], "B": B["t"], "verdict": verdict, "why": why,
-                    "sA": A.get("s"), "sB": B.get("s"),
-                })
+            if abs(elen(A["t"]) - elen(B["t"])) > a.max_diff:
+                continue
+            if is_punct_only(A["t"], B["t"]):
+                continue
+            verdict, why = judge(A["t"], B["t"], dic)
+            cands.append({
+                "page": name.replace(".json", ""),
+                "y0": A["y0"], "y1": A["y1"], "x0": A["x0"], "x1": A["x1"],
+                "A": A["t"], "B": B["t"], "verdict": verdict, "why": why,
+                "sA": A.get("s"), "sB": B.get("s"),
+            })
 
     n = len(cands)
     va = sum(1 for c in cands if c["verdict"] == "A")

@@ -31,9 +31,11 @@
 import os
 import re
 import sys
+import io
 import json
 import shutil
 import argparse
+import contextlib
 import subprocess
 import difflib
 import time
@@ -66,6 +68,8 @@ STAGE_PKGS = {
     "audit": (),                       # 需要词典，单独检查
     "disagree": (),                    # 同上
     "decisions": (),
+    "apply": (),                       # apply_decisions 纯标准库；--then 时按需查 rapid_layout
+    "ocr2": (),                        # run_ocr2 自己检查 tesseract / tessdata
     "table": (),                       # make_table.py：纯标准库 + difflib
     "epub": (),                        # epub3.py 纯标准库
     "prune": (),
@@ -577,6 +581,8 @@ def sh(cmd, **kw):
     2. Ctrl+C 时子进程不能变孤儿（见 kill_tree 的实测记录）。
     """
     print("  $ " + " ".join(str(c) for c in cmd), flush=True)
+    if sys.stdout is sys.stderr and "stdout" not in kw:
+        kw["stdout"] = sys.stderr
     try:
         proc = subprocess.Popen(cmd, **kw)
     except OSError as e:
@@ -1596,7 +1602,8 @@ def stage_epub(a):
         first = os.path.join(paths.pages_dir(a.work), "p-001.png")
         if os.path.exists(first):
             subprocess.run([PY, os.path.join(HERE, "cover.py"), "--page", first,
-                            "--jpg", cover_jpg], check=False)
+                            "--jpg", cover_jpg], check=False,
+                           stdout=(sys.stderr if sys.stdout is sys.stderr else None))
 
     cmd = [PY, os.path.join(HERE, "make_epub.py"),
            "--md", md, "--out", out,
@@ -1636,43 +1643,297 @@ def stage_disagree(a):
     print("  分歧明细 -> out/disagree.json；用 bookflow.py decisions --from disagree 转成裁决表")
 
 
+def _load_source_for_decisions(out, from_, rep_p, ocr):
+    """按来源名称构造一份 decisions dict；缺失返回 (None, 提示)。"""
+    import decisions as dec
+    if from_ == "fix":
+        if not os.path.exists(rep_p):
+            return None, "找不到 %s（先跑 md 阶段）" % rep_p
+        return dec.from_fix_candidates(rep_p, ocr), ""
+    if from_ == "qa":
+        if not os.path.exists(rep_p):
+            return None, "找不到 %s（先跑 md 阶段）" % rep_p
+        return dec.from_qa(rep_p, ocr), ""
+    src_map = {
+        "disagree": (os.path.join(out, "disagree.json"),
+                     os.path.join(out, "disagree.dual.json"),
+                     os.path.join(out, "verify.json")),
+        "audit": (os.path.join(out, "audit.json"),),
+        "queue": (os.path.join(out, "review_queue.json"),),
+    }
+    cands = src_map[from_]
+    p = next((c for c in cands if os.path.exists(c)), cands[0])
+    if not os.path.exists(p):
+        return None, ("找不到候选来源 %s（先跑 %s 阶段；也找过 %s）"
+                      % (p, from_, "、".join(os.path.basename(c) for c in cands[1:]) or "无备选"))
+    return dec.load_any(p, kind=from_, report=rep_p, ocr=ocr), ""
+
+
 def stage_decisions(a):
-    """把各路候选（disagree / audit / 旧 review_queue）统一成 decisions.json。
+    """把各路候选（disagree / audit / queue / fix / qa / all）统一成 decisions.json。
 
     裁决表是 apply_decisions 的唯一输入。这里只做格式归一，**不做任何裁决**。
     """
     import decisions as dec
     out = paths.report_dir(a.work, create=True)
-    dst = a.out or paths.decisions_path(a.work)
-    # disagree 有两份候选，格式完全一样，区别只在「A 侧是谁」：
-    #   disagree.json = stage_disagree（两个独立 OCR 互证）
-    #   verify.json   = stage_verify  （文字层 × OCR 对账）
-    # 两者都算 --from disagree，因为对 decisions 来说它们的 schema 与语义相同。
-    # 顺序按「双引擎优先」：两版独立 OCR 的分歧才是真正的识别错误证据，
-    # 文字层那一路只是同一批字被抽了两次。
-    src_map = {
-        "disagree": (os.path.join(out, "disagree.json"),
-                     os.path.join(out, "verify.json")),
-        "audit": (os.path.join(out, "audit.json"),),
-        "queue": (os.path.join(out, "review_queue.json"),),
-    }
-    cands = src_map[a.from_]
-    p = next((c for c in cands if os.path.exists(c)), cands[0])
-    if not os.path.exists(p):
-        sys.exit("找不到候选来源 %s（先跑 %s 阶段；也找过 %s）"
-                 % (p, a.from_, "、".join(os.path.basename(c) for c in cands[1:]) or "无备选"))
-    picked = dec.load_any(p, kind=a.from_,
-                          report=os.path.join(out, "report.json"),
-                          ocr=ocr_dir(a))
-    if a.merge and os.path.exists(dst):
+    dst = getattr(a, "out", "") or paths.decisions_path(a.work)
+    rep_p = os.path.join(out, "report.json")
+    from_ = getattr(a, "from_", "disagree") or "disagree"
+    ocr = ocr_dir(a)
+
+    if from_ == "all":
+        parts = []
+        disagree_src = None
+        for sub in ("disagree", "audit", "fix", "qa"):
+            doc_sub, _why = _load_source_for_decisions(out, sub, rep_p, ocr)
+            if doc_sub is not None:
+                if sub == "disagree":
+                    disagree_src = dict(doc_sub.get("source") or {})
+                parts.append(doc_sub)
+        if not parts:
+            sys.exit("找不到任何候选来源（disagree / verify / audit / report.json 都不存在）")
+        picked = parts[0]
+        for nxt in parts[1:]:
+            picked = _merge_keep_status(picked, nxt)
+        if disagree_src:
+            for k in ("a", "b", "a_engine", "b_engine", "bucket", "buckets"):
+                if k in disagree_src and disagree_src[k]:
+                    picked["source"][k] = disagree_src[k]
+        picked["source"]["queue_from"] = "all"
+    else:
+        picked, why = _load_source_for_decisions(out, from_, rep_p, ocr)
+        if picked is None:
+            sys.exit(why)
+
+    if getattr(a, "merge", False) and os.path.exists(dst):
         # 用 _merge_keep_status 而不是裸 dec.merge：apply_decisions 会把 status 回写成
         # applied/missing，而 dec.merge 是「后者覆盖前者」，合并会把已应用的条目打回
         # pending —— 下次 apply 又"重新应用"一遍，幂等性从数据里被抹掉。
-        picked = _merge_keep_status(dec.read(dst), picked)
+        old_doc = dec.read(dst)
+        old_src = dict(old_doc.get("source") or {})
+        picked = _merge_keep_status(old_doc, picked)
+        if (old_src.get("a_engine") or old_src.get("b_engine")) and not (
+                picked.get("source", {}).get("a_engine") or picked.get("source", {}).get("b_engine")):
+            for k in ("a", "b", "a_engine", "b_engine", "bucket", "buckets"):
+                if k in old_src and old_src[k]:
+                    picked["source"][k] = old_src[k]
     dec.write(dst, picked)
     n = len(picked["decisions"])
-    print("  裁决表 -> %s（%d 条，来源 %s）" % (dst, n, a.from_))
-    print("  下一步：python apply_decisions.py --work %s --decisions %s [--apply]" % (a.work, dst))
+    print("  裁决表 -> %s（%d 条，来源 %s）" % (dst, n, from_))
+    print("  下一步：python bookflow.py apply --work %s --decisions %s [--apply]" % (a.work, dst))
+
+
+def stage_decisions_guarded(a):
+    """all 流程中 audit 后自动收敛候选到 review/decisions.json（失败仅告警，绝不阻塞 epub）。"""
+    try:
+        da = build_args(
+            work=a.work,
+            ocr_src=getattr(a, "ocr_src", ""),
+            text_layer=getattr(a, "text_layer", "verify"),
+            from_="all",
+            merge=True,
+        )
+        stage_decisions(da)
+    except SystemExit as e:
+        msg = e.code if isinstance(e.code, str) else str(e.code)
+        print("  警告：自动汇总校对清单跳过（%s），不影响出书。" % msg)
+    except Exception as e:        # noqa: BLE001
+        print("  警告：自动汇总校对清单失败（%s），不影响出书。" % e)
+
+
+def stage_ocr2(a):
+    """第二版 OCR（Tesseract 5）：包装 run_ocr2.py 并记录产物。"""
+    pages = paths.pages_dir(a.work)
+    if not (os.path.isdir(pages) and _rendered_pages(pages)):
+        sys.exit("ocr2 需要先跑 render 阶段：找不到页图 %s" % pages)
+    dst_name = getattr(a, "dst", "") or "ocr_tess"
+    dst = dst_name if os.path.isabs(dst_name) else paths.ocr_dir(a.work, dst_name, create=True)
+    os.makedirs(dst, exist_ok=True)
+    cmd = [
+        PY, os.path.join(HERE, "run_ocr2.py"),
+        "--src", pages,
+        "--dst", dst,
+        "--procs", str(a.procs),
+        "--lang", str(getattr(a, "lang", "chi_sim") or "chi_sim"),
+        "--psm", str(getattr(a, "psm", 3)),
+    ]
+    tessdata = getattr(a, "tessdata", "") or ""
+    if tessdata:
+        cmd += ["--tessdata", tessdata]
+    if getattr(a, "force", False):
+        cmd.append("--force")
+    limit = int(getattr(a, "limit_pages", 0) or 0)
+    if limit > 0:
+        cmd += ["--limit-pages", str(limit)]
+    sh(cmd)
+    return dst
+
+
+def _restore_apply_args(work, base_args):
+    """从 manifest.params / manifest.input / report.json 恢复参数供 apply --then 使用。"""
+    doc = manifest.read(work)
+    mp = doc.get("params") or {}
+    mi = doc.get("input") or {}
+    rep_book = {}
+    rep_p = os.path.join(paths.report_dir(work), "report.json")
+    if os.path.isfile(rep_p):
+        try:
+            rep_book = (jsonio.read(rep_p) or {}).get("book") or {}
+        except (ValueError, OSError):
+            rep_book = {}
+    return {
+        "work": work,
+        "title": getattr(base_args, "title", "") or mi.get("title") or rep_book.get("title") or "",
+        "author": getattr(base_args, "author", "") or mi.get("author") or rep_book.get("author") or "",
+        "publisher": getattr(base_args, "publisher", "") or mi.get("publisher") or rep_book.get("publisher") or "",
+        "dpi": mp.get("dpi") or getattr(base_args, "dpi", 300),
+        "procs": mp.get("procs") or getattr(base_args, "procs", 5),
+        "device": mp.get("device") or getattr(base_args, "device", "auto"),
+        "model": mp.get("model") or getattr(base_args, "model", "small"),
+        "text_layer": mp.get("text_layer") or getattr(base_args, "text_layer", "verify"),
+        "no_layout": bool(mp.get("no_layout")) or bool(getattr(base_args, "no_layout", False)),
+        "conservative_fix": bool(mp.get("conservative_fix")) if "conservative_fix" in mp else bool(getattr(base_args, "conservative_fix", False)),
+        "toc_depth": mp.get("toc_depth") or getattr(base_args, "toc_depth", 3),
+    }
+
+
+def _resolve_apply_src(a):
+    """解析 apply 的目标 OCR 目录名（优先显式 --src/--ocr-src，否则取 ocr_dir）。"""
+    explicit = getattr(a, "src", "") or getattr(a, "ocr_src", "") or ""
+    if explicit:
+        return explicit
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            d = ocr_dir(a)
+        if d:
+            return os.path.basename(os.path.normpath(d))
+    except SystemExit:
+        pass
+    for name in ("ocr_merged", "ocr_fix", "ocr"):
+        d = paths.ocr_dir(a.work, name)
+        if os.path.isdir(d) and _page_jsons(d):
+            return name
+    return "ocr_merged"
+
+
+def stage_apply(a):
+    """回填裁决表并可选串联后续阶段（layout/md/epub）。默认 dry-run。"""
+    work = a.work
+    src_arg = _resolve_apply_src(a)
+    src_base = os.path.basename(os.path.normpath(src_arg)) if src_arg else ""
+    dec_path = getattr(a, "decisions", "") or getattr(a, "out", "") or ""
+    do_apply = bool(getattr(a, "do_apply", False))
+    as_json = bool(getattr(a, "as_json", False))
+
+    cmd = [PY, os.path.join(HERE, "apply_decisions.py"), "--work", work]
+    if src_arg:
+        cmd += ["--src", src_arg]
+    if dec_path:
+        cmd += ["--decisions", dec_path]
+    if do_apply:
+        cmd.append("--apply")
+
+    if as_json:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL)
+        rc, out = p.returncode, p.stdout or ""
+        if p.stderr:
+            sys.stderr.write(p.stderr)
+    else:
+        rc, out = sh_capture(cmd)
+
+    summary = parse_summary(out)
+    if rc != 0:
+        if as_json:
+            print(json.dumps({
+                "schema": "bookflow.apply", "schema_version": 1, "ok": False,
+                "rc": rc, "work": work, "src": src_arg,
+                "decisions": dec_path or paths.decisions_path(work),
+                "dry_run": not do_apply, "summary": summary,
+                "error": "apply_decisions 失败（退出码 %d）" % rc,
+            }, ensure_ascii=False, indent=1))
+            return rc
+        sys.exit("apply_decisions.py 失败（退出码 %d）" % rc)
+
+    then_raw = (getattr(a, "then", "") or "").strip()
+    then_stages = [s.strip() for s in then_raw.split(",") if s.strip()] if (do_apply and then_raw) else []
+    then_results = []
+    if then_stages:
+        restored = _restore_apply_args(work, a)
+        layout_rebuilt = False
+
+        def _run_then():
+            nonlocal layout_rebuilt
+            for st_name in then_stages:
+                if st_name == "layout":
+                    if restored["no_layout"] or not _importable("rapid_layout"):
+                        why = "--no-layout" if restored["no_layout"] else "缺少 rapid_layout 依赖"
+                        print("  警告：跳过 layout（%s），继续执行后续阶段" % why, flush=True)
+                        stage_manifest.note(work, "layout", "skipped", detail=why)
+                        then_results.append({"stage": "layout", "status": "skipped", "detail": why})
+                        continue
+                    print("  -> 后继阶段：layout", flush=True)
+                    la = build_args(**restored)
+                    la.force = True
+                    if src_base:
+                        la.ocr_src = src_base
+                    stage_manifest.stage(
+                        work, "layout", lambda: stage_layout(la),
+                        count_of=lambda _r: len(_page_jsons(paths.ocr_dir(work, "ocr_layout"))))
+                    layout_rebuilt = True
+                    then_results.append({"stage": "layout", "status": "ok"})
+                elif st_name == "md":
+                    print("  -> 后继阶段：md", flush=True)
+                    ma = build_args(**restored)
+                    if (not layout_rebuilt and src_base and src_base != "ocr_layout"
+                            and os.path.isdir(paths.ocr_dir(work, "ocr_layout"))
+                            and _page_jsons(paths.ocr_dir(work, "ocr_layout"))):
+                        ma.ocr_src = src_arg
+                    stage_manifest.stage(work, "md", lambda: stage_md(ma))
+                    then_results.append({"stage": "md", "status": "ok"})
+                elif st_name == "epub":
+                    print("  -> 后继阶段：epub", flush=True)
+                    ea = build_args(**restored)
+                    stage_manifest.stage(work, "epub", lambda: stage_epub(ea))
+                    then_results.append({"stage": "epub", "status": "ok"})
+                elif st_name == "audit":
+                    print("  -> 后继阶段：audit", flush=True)
+                    aa = build_args(**restored)
+                    stage_manifest.stage(work, "audit", lambda: stage_audit(aa))
+                    then_results.append({"stage": "audit", "status": "ok"})
+                else:
+                    sys.exit("apply --then 不支持的阶段：%s（支持 layout/md/epub/audit）" % st_name)
+
+        if as_json:
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    _run_then()
+            except SystemExit as e:
+                msg = e.code if isinstance(e.code, str) else str(e.code)
+                print(json.dumps({
+                    "schema": "bookflow.apply", "schema_version": 1, "ok": False,
+                    "work": work, "src": src_arg,
+                    "decisions": dec_path or paths.decisions_path(work),
+                    "dry_run": not do_apply, "summary": summary,
+                    "then": then_results, "error": msg,
+                }, ensure_ascii=False, indent=1))
+                return 1
+        else:
+            _run_then()
+
+    if as_json:
+        print(json.dumps({
+            "schema": "bookflow.apply",
+            "schema_version": 1,
+            "ok": True,
+            "work": work,
+            "src": src_arg,
+            "decisions": dec_path or paths.decisions_path(work),
+            "dry_run": not do_apply,
+            "summary": summary,
+            "then": then_results,
+        }, ensure_ascii=False, indent=1))
+    return 0
 
 
 def stage_table(a):
@@ -1945,11 +2206,71 @@ def _agent_stage(a):
 
     if a.stage == "judge":
         import decisions as _dec
+        dec_arg = a.out or getattr(a, "decisions", "") or ""
+        if getattr(a, "accept_confident", False) or getattr(a, "group_verdict", ""):
+            path = _dec._resolve_decisions_path(a.work, dec_arg)
+            if not path or not os.path.exists(path):
+                sys.stderr.write("参数错：找不到裁决表（需要有效的 --work 或 --decisions）\n")
+                return 1
+            dry_run = bool(getattr(a, "dry_run", False))
+            base_rev = getattr(a, "base_revision", None)
+            if not dry_run and base_rev is None and not getattr(a, "group_verdict", ""):
+                sys.stderr.write("参数错：缺少 --base-revision（并发保护不允许省略）\n")
+                return 1
+            if getattr(a, "group_verdict", "") and base_rev is None:
+                sys.stderr.write("参数错：缺少 --base-revision（并发保护不允许省略）\n")
+                return 1
+            try:
+                if getattr(a, "accept_confident", False):
+                    res = _dec.accept_confident(
+                        path, base_rev,
+                        min_ratio=getattr(a, "min_ratio", 10.0),
+                        only=getattr(a, "only", "eyes") or "eyes",
+                        dry_run=dry_run,
+                        lease_token=getattr(a, "lease_token", "") or None,
+                        actor=getattr(a, "actor", "") or "rule:confident",
+                    )
+                else:
+                    res = _dec.apply_group_verdict(
+                        path,
+                        getattr(a, "group", ""),
+                        getattr(a, "group_verdict", ""),
+                        base_rev,
+                        only=getattr(a, "only", "eyes") or "eyes",
+                        lease_token=getattr(a, "lease_token", "") or None,
+                        actor=getattr(a, "actor", "") or "",
+                    )
+            except _dec.LockTimeout as e:
+                sys.stderr.write("  ！锁超时：%s\n" % e)
+                return 2
+            if res.get("conflict"):
+                if a.as_json:
+                    print(json.dumps(res, ensure_ascii=False, indent=1))
+                sys.stderr.write("  ！冲突：%s\n" % res["conflict"].get("reason"))
+                return 2
+            if not res.get("ok"):
+                if a.as_json:
+                    print(json.dumps(res, ensure_ascii=False, indent=1))
+                for err in res.get("errors") or []:
+                    sys.stderr.write("  ！%s\n" % err)
+                return 1
+            if a.as_json:
+                print(json.dumps(res, ensure_ascii=False, indent=1))
+            else:
+                if dry_run:
+                    print("高置信快采预览：命中 %d 条（ratio>=%s），revision=%s"
+                          % (res.get("matched", 0), res.get("min_ratio"), res.get("revision")))
+                else:
+                    print("已写入 %d 条（跳过 %d 条），revision=%s，剩余待裁决 %s 条"
+                          % (res.get("changed", 0), res.get("skipped", 0),
+                             res.get("revision"), res.get("remaining_pending")))
+            return 0
+
         argv = []
         if a.work:
             argv += ["--work", a.work]
-        if a.out:
-            argv += ["--decisions", a.out]
+        if dec_arg:
+            argv += ["--decisions", dec_arg]
         if getattr(a, "input_file", ""):
             argv += ["--input", a.input_file]
         if getattr(a, "base_revision", None) is not None:
@@ -2035,6 +2356,11 @@ def build_args(**kw):
         "parse": False, "sheet": "",
         "input_file": "", "base_revision": None, "lease_token": "",
         "actor": "", "force_l3": False,
+        "accept_confident": False, "min_ratio": 10.0, "dry_run": False,
+        "group_verdict": "",
+        # apply / ocr2 新增参数
+        "src": "", "decisions": "", "do_apply": False, "then": "",
+        "dst": "ocr_tess", "lang": "chi_sim", "psm": 3, "tessdata": "",
         "_explicit_textlayer": False, "stage": "",
     }
     defaults.update(kw)
@@ -2043,9 +2369,9 @@ def build_args(**kw):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=["render", "textlayer", "ocr", "repair", "layout",
+    ap.add_argument("stage", choices=["render", "textlayer", "ocr", "ocr2", "repair", "layout",
                                       "md", "audit", "epub", "all", "prune", "disagree",
-                                      "decisions", "table", "verify", "ui",
+                                      "decisions", "apply", "table", "verify", "ui",
                                       # 下面四个是**给 agent 的入口**，不产出成书：
                                       #   status  一本书/全部书的机器可读状态汇总
                                       #   review  把待裁决候选切成「一屏 N 条」的对照图 + 索引
@@ -2092,8 +2418,8 @@ def main():
                     help="第二版 OCR 结果子目录（相对 --work），disagree 阶段必需，如 ocr_alt。"
                          "它**不参与** OCR_DIRS 选源竞争，只作 --b 侧输入")
     ap.add_argument("--from", dest="from_", default=None,
-                    choices=["disagree", "audit", "queue", "decisions"],
-                    help="decisions 阶段（disagree/audit/queue）或 review 阶段（decisions/audit/disagree）的候选来源")
+                    choices=["disagree", "audit", "queue", "fix", "qa", "all", "decisions"],
+                    help="decisions 阶段（disagree/audit/queue/fix/qa/all）或 review 阶段（decisions/audit/disagree）的候选来源")
     ap.add_argument("--out", default="", help="decisions 阶段的输出路径")
     ap.add_argument("--merge", action="store_true",
                     help="decisions 阶段合并进已有 decisions.json（按 page@y0 去重）")
@@ -2101,9 +2427,7 @@ def main():
                     help="table 阶段：把表里填好的判定合回 decisions.json。"
                          "不带路径时读 <work>/out/decisions.md")
     ap.add_argument("--only", default="eyes", choices=["eyes", "noise", "all"],
-                    help="table 阶段渲染哪些条目：eyes=差异含汉字（默认，"
-                         "实测 run-lacan 2825 条里只有 999 条属此类）/ noise=纯标点空白"
-                         "/ all=全部")
+                    help="table/judge 阶段处理哪些条目：eyes=差异含汉字（默认）/ noise=纯标点空白 / all=全部")
     ap.add_argument("--conservative-fix", action="store_true",
                     help="形近字一律只出候选、正文不动（make_md 的 --conservative-fix）")
     ap.add_argument("--limit-pages", dest="limit_pages", type=int, default=0,
@@ -2111,12 +2435,9 @@ def main():
                          "产出的是一本**残书**，只适合看排版，不要拿去交付")
     ap.add_argument("--port", type=int, default=0, help="ui 阶段：监听端口（0=自动挑）")
     ap.add_argument("--no-open", action="store_true", help="ui 阶段：不自动打开浏览器")
-    # ---- status / review 阶段的参数 ----
-    # 这两个阶段是**给 agent 用的**，所以要点是「一条命令拿到机器可读结果」：
-    # --json 时 stdout 只有一份 JSON，人读的进度与告警一律走 stderr。
-    # 不加这个开关，agent 只能 grep 一堆中文行，而那正是本次要消灭的"自己写脚本解析"。
+    # ---- status / review / judge / apply / ocr2 阶段的参数 ----
     ap.add_argument("--json", dest="as_json", action="store_true",
-                    help="status/review 阶段：stdout 只输出 JSON（给程序读）")
+                    help="status/review/judge/apply 阶段：stdout 只输出 JSON（给程序读）")
     ap.add_argument("--all-runs", dest="all_runs", action="store_true",
                     help="status 阶段：汇总 runs/ 下全部书目")
     ap.add_argument("--check", action="store_true",
@@ -2136,7 +2457,7 @@ def main():
     ap.add_argument("--pending", action="store_true",
                     help="review 阶段：只切未裁决条目（verdict=='?' 且 status=='pending'）")
     ap.add_argument("--group", default="",
-                    help="review 阶段：只切指定错字对分组（如 已→己）")
+                    help="review/judge 阶段：错字对分组（如 已→己）")
     ap.add_argument("--by", default="",
                     help="review 阶段：按归属过滤（none / agent / rule / human / 具体名字）")
     ap.add_argument("--parse", action="store_true",
@@ -2153,15 +2474,33 @@ def main():
                     help="judge 阶段：提交者归属（如 agent:claude / 人:小王）")
     ap.add_argument("--force-l3", dest="force_l3", action="store_true",
                     help="judge 阶段：允许覆盖已锁定的 L3 条目")
+    ap.add_argument("--accept-confident", dest="accept_confident", action="store_true",
+                    help="judge 阶段：高置信快采")
+    ap.add_argument("--min-ratio", dest="min_ratio", type=float, default=10.0,
+                    help="judge --accept-confident：词频比阈值（默认 10）")
+    ap.add_argument("--dry-run", dest="dry_run", action="store_true",
+                    help="judge --accept-confident：只预览不写盘")
+    ap.add_argument("--group-verdict", dest="group_verdict", default="", choices=["", "A", "B"],
+                    help="judge 阶段：对 --group 指定分组整组设为 A 或 B")
+    ap.add_argument("--src", default="", help="apply 阶段：回填目标 OCR 子目录")
+    ap.add_argument("--decisions", default="", help="apply / judge 阶段：裁决表路径")
+    ap.add_argument("--apply", dest="do_apply", action="store_true",
+                    help="apply 阶段：真正写盘（默认 dry-run）")
+    ap.add_argument("--then", default="",
+                    help="apply --apply 后顺序执行的阶段，逗号分隔，如 layout,md,epub")
+    ap.add_argument("--dst", default="ocr_tess", help="ocr2 阶段：输出 OCR 子目录（默认 ocr_tess）")
+    ap.add_argument("--lang", default="chi_sim", help="ocr2 阶段：tesseract 语言包（默认 chi_sim）")
+    ap.add_argument("--psm", type=int, default=3, help="ocr2 阶段：tesseract psm 模式（默认 3）")
+    ap.add_argument("--tessdata", default="", help="ocr2 阶段：tessdata 目录")
     a = ap.parse_args()
     if a.stage == "review":
-        if a.from_ == "queue":
+        if a.from_ in ("queue", "fix", "qa", "all"):
             sys.exit("review 阶段 --from 只支持 decisions / audit / disagree")
         a.review_from = a.from_ or ""
         a.from_ = "disagree"
     else:
         if a.from_ == "decisions":
-            sys.exit("decisions 阶段 --from 只支持 disagree / audit / queue")
+            sys.exit("decisions 阶段 --from 只支持 disagree / audit / queue / fix / qa / all")
         a.review_from = ""
         if a.from_ is None:
             a.from_ = "disagree"
@@ -2219,12 +2558,13 @@ def main():
     # 他本来就是奔着文字层来的，静默降级等于骗他。all 流程里才允许退化（那是加速通道）。
     a._explicit_textlayer = (a.stage == "textlayer")
     # ---- manifest：这次是怎么跑出来的（不挡路，失败只告警）----
-    stage_manifest.params(a.work, dpi=a.dpi, procs=a.procs, device=a.device,
-                          model=a.model, text_layer=a.text_layer,
-                          no_layout=bool(a.no_layout),
-                          conservative_fix=bool(a.conservative_fix),
-                          toc_depth=a.toc_depth,
-                          limit_pages=a.limit_pages or None)
+    if a.stage not in ("apply", "ocr2"):
+        stage_manifest.params(a.work, dpi=a.dpi, procs=a.procs, device=a.device,
+                              model=a.model, text_layer=a.text_layer,
+                              no_layout=bool(a.no_layout),
+                              conservative_fix=bool(a.conservative_fix),
+                              toc_depth=a.toc_depth,
+                              limit_pages=a.limit_pages or None)
     if a.pdf:
         # 守卫必须在 inputs() 之前：那一步会把 input.sha256 直接改成新的，
         # 之后就再也比不出「这次和上次不是同一个文件」了。
@@ -2278,6 +2618,7 @@ def main():
             stage_manifest.note(a.work, "verify", "skipped",
                                 detail="--text-layer %s" % a.text_layer)
         stage_manifest.stage(a.work, "audit", lambda: stage_audit(a))      # 只出清单，不改文本
+        stage_decisions_guarded(a)
         stage_manifest.stage(a.work, "epub", lambda: stage_epub(a))
         # disagree 不自动跑（需要第二版 OCR），但检出时提醒一声，否则这条通道等于不存在
         if os.path.isdir(os.path.join(paths.work_dir(a.work), "ocr_alt")):
@@ -2290,6 +2631,13 @@ def main():
     # 那些阶段函数失败时是 sys.exit(...)，补 ok 那一行根本走不到，
     # 于是状态永远停在 running（实测：界面显示"正在跑"，日志早就报错退出了）。
     # prune/table/disagree/decisions 不是出书必经阶段，不包（它们不进进度条）。
+    if a.stage == "apply":
+        return stage_apply(a)
+    if a.stage == "ocr2":
+        stage_manifest.stage(
+            a.work, "ocr2", lambda: stage_ocr2(a),
+            count_of=lambda dst: len(_page_jsons(dst)))
+        return 0
     fn = {"render": stage_render, "ocr": stage_ocr, "repair": stage_repair,
           "layout": stage_layout, "md": stage_md, "audit": stage_audit,
           "epub": stage_epub, "prune": stage_prune, "textlayer": stage_textlayer,
