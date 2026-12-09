@@ -162,20 +162,64 @@ def split_note_head(t):
     return None, "", t
 
 
-def extract_notes(pages):
+def _absorbed_vf_set(p, bh):
+    """返回页 p 中被插图区吸收的 vision_footnote 行 id 集合。"""
+    regs = page_regions(p)
+    if not regs:
+        return set()
+    lines = p.get("lines") or []
+    if not any(L.get("region") == "vision_footnote" for L in lines):
+        return set()
+    boxes = find_figures(p)
+    if not boxes:
+        return set()
+    _, absorbed = _merge_figure_boxes_with_absorbed(p, boxes, bh)
+    if not absorbed:
+        return set()
+    out = set()
+    for L in lines:
+        if L.get("region") != "vision_footnote":
+            continue
+        cx = (L["x0"] + L["x1"]) / 2.0
+        cy = (L["y0"] + L["y1"]) / 2.0
+        la = max(0.0, L["x1"] - L["x0"]) * max(0.0, L["y1"] - L["y0"])
+        for b in absorbed:
+            if b[0] - 8 <= cx <= b[2] + 8 and b[1] - 8 <= cy <= b[3] + 8:
+                out.add(id(L))
+                break
+            if la > 0:
+                ix = max(0.0, min(L["x1"], b[2]) - max(L["x0"], b[0]))
+                iy = max(0.0, min(L["y1"], b[3]) - max(L["y0"], b[1]))
+                if (ix * iy) / la >= 0.3:
+                    out.add(id(L))
+                    break
+    return out
+
+
+def extract_notes(pages, bh=None):
     """从带 region 标签的 OCR 结果里抽出脚注：[{pi: [ {id,n,mark,text} ]}]。
 
     只认 region 为 footnote/vision_footnote 的行——没有跑过 run_layout.py 的
     工作目录里一个 region 字段都没有，这个函数就返回空表，全书行为不变。
 
+    被插图区吸收的子标注（vision_footnote）会在此剔除，避免变成假脚注。
+
     一条脚注在版面上常折成 2~4 行，续行没有注号，要拼回去；拼的时候不加分隔符，
     因为中文折行处本来就没有空格（加了反而在字中间插入空格）。
     """
     from collections import OrderedDict
+    if bh is None and any(
+        p.get("regions") and any(L.get("region") == "vision_footnote" for L in p.get("lines") or [])
+        for p in pages
+    ):
+        _, bh = metrics(pages)
+    bh = bh or 30.0
     out = OrderedDict()
     seq = 0
     for p in pages:
-        rows = [L for L in p["lines"] if L.get("region") in NOTE_REGIONS]
+        skip_vf = _absorbed_vf_set(p, bh)
+        rows = [L for L in p["lines"]
+                if L.get("region") in NOTE_REGIONS and id(L) not in skip_vf]
         if not rows:
             continue
         rows.sort(key=lambda L: (L["y0"], L["x0"]))
@@ -244,8 +288,9 @@ def extract_star_notes(pages, cleaned, bw, bh):
     seq = 0
     END = "。！？…”』」）)】》"
     for p in pages:
+        skip_vf = _absorbed_vf_set(p, bh)
         rows = [L for L in p["lines"] if L.get("region") in NOTE_REGIONS
-                and not WATERMARK.search(L["t"])]
+                and id(L) not in skip_vf and not WATERMARK.search(L["t"])]
         if not rows:
             continue
         body = [L for L in p["lines"] if L.get("region") not in NOTE_REGIONS]
@@ -690,24 +735,172 @@ def _area(b):
 
 
 def _region_boxes(p, classes):
-    """p 里 cls 属于 classes 的 region bbox 列表（已排除整页容器框）。
+    """p 里 cls 属于 classes 的 region bbox 列表（首页/封面整页容器框排除）。
 
-    整页框必须排除：实测封面那个 image region 是 (54,78)-(2415,3394)，几乎就是
-    整张扫描页。照它裁出来是一张重复的封面，还会让书里凭空多一张假插图；
-    照它聚合则会把整页正文并进一个「表格块」。判据取「面积 > 80% 页面积」——
-    真插图再大也留在版心内，实测 (539,1522)-(2134,1708) 只占页面积 6.6%。
+    封面（idx < 2）的整页框必须排除：实测封面那个 image region 几乎就是整张
+    扫描页，照它裁出来是一张重复的封面。正文页（idx >= 2）上的整页大图/大表
+    保留并按 2% 页边距裁切（plate_bbox），避免丢失整页图版/大表。
     """
     page_area = float(p["w"]) * float(p["h"])
+    is_front = p.get("idx", 0) < 2
+    pm = None if is_front else plate_bbox(p)
     out = []
     for R in page_regions(p):
         if R.get("cls") not in classes:
             continue
         b = (float(R["x0"]), float(R["y0"]), float(R["x1"]), float(R["y1"]))
-        if _area(b) <= 0 or _area(b) > 0.80 * page_area:
+        a = _area(b)
+        if a <= 0:
             continue
+        if a > 0.80 * page_area:
+            if is_front:
+                continue
+            b = (max(b[0], pm[0]), max(b[1], pm[1]),
+                 min(b[2], pm[2]), min(b[3], pm[3]))
+            if _area(b) <= 0:
+                continue
         out.append(b)
     out.sort(key=lambda b: (b[1], b[0]))
     return out
+
+
+CAPTION_RE = re.compile(
+    r"^(?:图|表|插图|附表|附图|Figure|Table)\s*"
+    r"(?:[A-Za-z]\s*)?[\d一二三四五六七八九十]+(?:[.\-—,:：]\d+)*"
+    r"(?:\s+.*|[\u4e00-\u9fff（(【\[,，].*)?$",
+    re.I,
+)
+_BLOCKING_REGIONS = {"text", "content", "paragraph_title", "doc_title",
+                     "table", "figure_title", "table_title"}
+
+
+def _is_short_sublabel(t):
+    """判断未归属行是否为图内短子标签（如「莫比乌斯带」或空格分隔的短标签列）。"""
+    t = (t or "").strip()
+    if not t:
+        return True
+    if CAPTION_RE.match(t):
+        return False
+    if any(c in "。！？，；" for c in t):
+        return False
+    parts = t.split()
+    if parts and max(elen(x) for x in parts) <= 8.0 and len(parts) <= 8:
+        return True
+    return elen(t) <= 8.0
+
+
+def _has_intervening_block(p, y_top, y_bot, bh, active_boxes=(),
+                           block_regions=None, line_block_regions=None,
+                           allow_unassigned_sublabels=True):
+    """检查 (y_top, y_bot) 区间内是否存在阻断合并/绑定的非图注块。"""
+    if y_bot <= y_top:
+        return False
+    regs_set = block_regions if block_regions is not None else _BLOCKING_REGIONS
+    line_regs_set = line_block_regions if line_block_regions is not None else regs_set
+    W = float(p.get("w") or 2000.0)
+    for R in page_regions(p):
+        if R.get("cls") not in regs_set:
+            continue
+        ry0, ry1 = float(R["y0"]), float(R["y1"])
+        rcy = (ry0 + ry1) / 2.0
+        if y_top - 0.1 * bh <= rcy <= y_bot + 0.1 * bh:
+            rx0, rx1 = float(R["x0"]), float(R["x1"])
+            inside = any(bx0 <= rx0 and rx1 <= bx1 and by0 <= ry0 and ry1 <= by1
+                         for bx0, by0, bx1, by1 in active_boxes)
+            if inside:
+                continue
+            # 重叠目标图/表框边缘的窄小 text 框（如「槽位数:」170×55px）属于图内标签，不阻断图注绑定
+            if (line_block_regions is not None and R.get("cls") == "text"
+                    and (rx1 - rx0) < 0.25 * W and (ry1 - ry0) <= 1.5 * bh
+                    and any(min(rx1, bx1) > max(rx0, bx0) and min(ry1, by1) > max(ry0, by0)
+                            for bx0, by0, bx1, by1 in active_boxes)):
+                continue
+            return True
+    for L in p.get("lines") or []:
+        ly0, ly1 = float(L["y0"]), float(L["y1"])
+        lcy = (ly0 + ly1) / 2.0
+        if not (y_top - 0.1 * bh <= lcy <= y_bot + 0.1 * bh):
+            continue
+        lx0, lx1 = float(L["x0"]), float(L["x1"])
+        if any(bx0 <= lx0 and lx1 <= bx1 and by0 <= ly0 and ly1 <= by1
+               for bx0, by0, bx1, by1 in active_boxes):
+            continue
+        reg = L.get("region")
+        if reg in line_regs_set:
+            if line_block_regions is not None and _is_short_sublabel(L["t"]):
+                continue
+            return True
+        if reg in (None, "unassigned"):
+            if not allow_unassigned_sublabels or not _is_short_sublabel(L["t"]):
+                return True
+    return False
+
+
+def _merge_figure_boxes_with_absorbed(p, boxes, bh):
+    """聚合同页同带图区并吸收子标注 vision_footnote，返回 (merged, absorbed_vf)。"""
+    if not boxes:
+        return [], []
+    sb = sorted(boxes, key=lambda b: (b[1], b[0]))
+    clusters = [[sb[0]]]
+    for b in sb[1:]:
+        cur = clusters[-1]
+        cy1 = max(x[3] for x in cur)
+        if b[1] <= cy1:
+            cur.append(b)
+        elif b[1] - cy1 <= 2.6 * bh and not _has_intervening_block(p, cy1, b[1], bh, cur + [b]):
+            cur.append(b)
+        else:
+            clusters.append([b])
+
+    merged = [(min(x[0] for x in c), min(x[1] for x in c),
+               max(x[2] for x in c), max(x[3] for x in c)) for c in clusters]
+    vf_regs = [R for R in page_regions(p) if R.get("cls") == "vision_footnote"]
+    if not vf_regs:
+        return merged, []
+
+    ft_y0s = sorted(float(R["y0"]) for R in page_regions(p)
+                    if R.get("cls") in ("figure_title", "table_title"))
+    lines = p.get("lines") or []
+    absorbed = []
+    seen_vf = set()
+    out = []
+    for ub in merged:
+        ux0, uy0, ux1, uy1 = ub
+        ft_below = next((y for y in ft_y0s if y >= uy1 - 0.3 * bh), None)
+        nx0, ny0, nx1, ny1 = ux0, uy0, ux1, uy1
+        for idx_vf, R in enumerate(vf_regs):
+            if idx_vf in seen_vf:
+                continue
+            vb = (float(R["x0"]), float(R["y0"]), float(R["x1"]), float(R["y1"]))
+            if vb[2] < ux0 - 1.5 * bh or vb[0] > ux1 + 1.5 * bh:
+                continue
+            interior = vb[1] >= uy0 - 0.3 * bh and vb[3] <= uy1 + 0.3 * bh
+            imm_below = False
+            if not interior and vb[1] >= uy0 and 0 <= vb[1] - uy1 <= 1.5 * bh:
+                if (ft_below is None or vb[3] <= ft_below + 0.2 * bh) and not _has_intervening_block(
+                        p, uy1, vb[1], bh, [ub]):
+                    if ft_below is not None:
+                        imm_below = True
+                    elif vb[3] - vb[1] <= 2.2 * bh:
+                        # 无 figure_title 锚定时，防止误吞真页底多行脚注
+                        vf_lines = [L for L in lines if L.get("region") == "vision_footnote"
+                                    and vb[0] - 8 <= (L["x0"] + L["x1"]) / 2.0 <= vb[2] + 8
+                                    and vb[1] - 8 <= (L["y0"] + L["y1"]) / 2.0 <= vb[3] + 8]
+                        if not any(split_note_head(L["t"].strip())[1] for L in vf_lines):
+                            imm_below = True
+            if interior or imm_below:
+                nx0, ny0 = min(nx0, vb[0]), min(ny0, vb[1])
+                nx1, ny1 = max(nx1, vb[2]), max(ny1, vb[3])
+                absorbed.append(vb)
+                seen_vf.add(idx_vf)
+        out.append((nx0, ny0, nx1, ny1))
+    out.sort(key=lambda b: (b[1], b[0]))
+    return out, absorbed
+
+
+def _merge_figure_boxes(p, boxes, bh):
+    """聚合同页同带复合插图（含纵叠/横排子图与图内 vision_footnote 子标注）。"""
+    return _merge_figure_boxes_with_absorbed(p, boxes, bh)[0]
 
 
 def find_figures(p):
@@ -742,7 +935,7 @@ def plate_bbox(p):
     return (mx, my, W - mx, H - my)
 
 
-def extract_figures(pages, cleaned=None):
+def extract_figures(pages, cleaned=None, bh=None):
     """收集全书插图区，并给每个区分配稳定文件名。
 
     返回 [{"page": 0 基页 idx, "name": "fig-p143-1.png", "bbox": (...)}]。
@@ -752,9 +945,11 @@ def extract_figures(pages, cleaned=None):
     cleaned 给出来时，额外把「整页图版」页（见 plate_like）也算成一张插图。
     不给就只认 region 标签——旧调用方不受影响。
     """
+    if bh is None:
+        _, bh = metrics(pages) if pages else (20.0, 30.0)
     out = []
     for p in pages:
-        boxes = find_figures(p)
+        boxes = _merge_figure_boxes(p, find_figures(p), bh)
         rows = (cleaned or {}).get(p["idx"])
         tagged_plate = False
         if rows is not None and plate_like(p, rows):
@@ -995,21 +1190,128 @@ def _rows_of(pairs, cleaned):
     return out
 
 
+def _sanitize_caption(s):
+    """清洗图注/表注，确保可用于 Markdown ![caption](...) 与 HTML 属性。"""
+    t = re.sub(r"[\r\n\t]+", " ", str(s or "")).strip()
+    t = t.replace("[", "［").replace("]", "］")
+    return re.sub(r" {2,}", " ", t)
+
+
+def _caption_rank(L):
+    """图/表注去重择优：标准序号与小数点（表1.2）优于逗号错字（表1,2）与多余空格。"""
+    t = (L.get("t") or "").strip()
+    in_reg = 1 if L.get("region") in ("figure_title", "table_title") else 0
+    has_comma_typo = 1 if (re.search(r"\d,\d", t) or t.endswith((",", "，"))) else 0
+    has_clean_num = 1 if re.match(
+        r"^(?:图|表|插图|附表|附图|Figure|Table)\s*[A-Za-z]?\d+(?:\.\d+)*", t, re.I
+    ) else 0
+    spaces = t.count(" ") + t.count("\u3000")
+    len_pref = -len(t) if has_clean_num else len(t)
+    return (in_reg, has_clean_num, -has_comma_typo, -spaces, L.get("s", 0.0), len_pref)
+
+
+def _same_caption_text(a, b):
+    na, nb = norm(a), norm(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if (na in nb or nb in na) and min(len(na), len(nb)) >= 3:
+        return True
+    return SequenceMatcher(None, na, nb).ratio() >= 0.72
+
+
+def _extract_caption_groups(p, rows, bh):
+    """识别并去重本页图注/表注行，返回 [{"text", "bbox", "idxs", "best_idx"}]。"""
+    cap_regs = [
+        (ri, (float(R["x0"]), float(R["y0"]), float(R["x1"]), float(R["y1"])))
+        for ri, R in enumerate(page_regions(p))
+        if R.get("cls") in ("figure_title", "table_title")
+    ]
+    cands = []
+    for i, L in enumerate(rows):
+        t = (L.get("t") or "").strip()
+        if not t:
+            continue
+        reg = L.get("region")
+        if reg in DROP_REGIONS:
+            continue
+        cx = (L["x0"] + L["x1"]) / 2.0
+        cy = (L["y0"] + L["y1"]) / 2.0
+        reg_id = None
+        for ri, rb in cap_regs:
+            if rb[0] - 6 <= cx <= rb[2] + 6 and rb[1] - 6 <= cy <= rb[3] + 6:
+                reg_id = ri
+                break
+        is_cap_reg = reg in ("figure_title", "table_title") or reg_id is not None
+        cand_t = t
+        if not is_cap_reg:
+            if (L["y1"] - L["y0"]) > 3.0 * bh:
+                continue
+            # 容忍行首粘连的边栏注号（如 p-065「27 表3.1」）与图注框重叠
+            stripped = re.sub(r"^\d{1,3}\s+(?=(?:图|表|插图|附表|附图|Figure|Table))", "", t)
+            if stripped != t and any(
+                rb[0] - 6 <= L["x1"] and L["x0"] <= rb[2] + 6
+                and max(0.0, min(L["y1"], rb[3]) - max(L["y0"], rb[1])) >= 0.5 * max(1.0, L["y1"] - L["y0"])
+                for _, rb in cap_regs
+            ):
+                cand_t = stripped
+            if not CAPTION_RE.match(cand_t):
+                continue
+            if any(c in "。；？！" for c in cand_t):
+                continue
+            if re.match(r"^(?:图|表|插图|附表|附图|Figure|Table)\s*"
+                        r"(?:[A-Za-z]\s*)?[\d一二三四五六七八九十]+(?:[.\-—,:：]\d+)*\s*[）)】\]]", cand_t, re.I):
+                continue
+            if reg == "text" and elen(cand_t) > 16:
+                continue
+        L_cand = L if cand_t == t else dict(L, t=cand_t)
+        cands.append((i, L_cand, reg_id))
+
+    groups = []
+    used = set()
+    for pos_a, (ia, La, ra) in enumerate(cands):
+        if ia in used:
+            continue
+        grp = [(ia, La, ra)]
+        used.add(ia)
+        ha = max(1.0, La["y1"] - La["y0"])
+        for ib, Lb, rb in cands[pos_a + 1:]:
+            if ib in used:
+                continue
+            same_reg = (ra is not None and rb is not None and ra == rb)
+            hb = max(1.0, Lb["y1"] - Lb["y0"])
+            iy = max(0.0, min(La["y1"], Lb["y1"]) - max(La["y0"], Lb["y0"]))
+            ix = max(0.0, min(La["x1"], Lb["x1"]) - max(La["x0"], Lb["x0"]))
+            vert_ov = iy / min(ha, hb)
+            if (same_reg or (vert_ov >= 0.5 and ix > 0)) and _same_caption_text(La["t"], Lb["t"]):
+                grp.append((ib, Lb, rb))
+                used.add(ib)
+        best_i, best_L, _ = max(grp, key=lambda x: _caption_rank(x[1]))
+        bbox = (min(x[1]["x0"] for x in grp), min(x[1]["y0"] for x in grp),
+                max(x[1]["x1"] for x in grp), max(x[1]["y1"] for x in grp))
+        groups.append({
+            "text": _sanitize_caption(best_L["t"]),
+            "bbox": bbox,
+            "idxs": [x[0] for x in grp],
+            "best_idx": best_i,
+        })
+    return groups
+
+
 def plan_regions(pages, cleaned, bw, bh, toc_ids=None):
     """把图 / 表区变成「在原文位置插入的块」，返回 (ins, report)。
 
       ins    {(页idx, 行idx): [块, ...]}，表示「在清洗后的这一行之前插入」。
-             块是 ("fig"|"tbl", 内容, 页idx, [(页idx, 行idx), ...])，最后一项是
-             这个块**取代**了哪些行。为什么把消费行塞进块里而不是单独返回一个
-             集合：裁图可能失败，失败时这些行必须留在正文里（见 build()），
-             调用方要能按块决定丢不丢。
-      report 计数，写进 report.json 供核对。
+             块是 ("fig"|"tbl_img"|"tbl", 内容, 页idx, [(页idx, 行idx), ...], ...)，
+             其中 [(页idx, 行idx), ...] 是这个块取代（消费）的所有行（含图/表注）。
+      report 计数与 items，写进 report.json 供核对与 WebUI 画廊展示。
 
     行索引按 **clean_page 之后** 的行序，因为 assemble 遍历的正是那份行。
     """
     ins = {}
     report = {"figures": 0, "tables": 0, "table_lines": 0, "figure_lines": 0,
-              "plates": 0}
+              "plates": 0, "items": [], "_dedup_gone": []}
 
     def anchor_before(rows, y):
         """第一个 y0 >= y 的清洗行索引；没有就返回 len(rows)（= 插在页末）。"""
@@ -1025,47 +1327,83 @@ def plan_regions(pages, cleaned, bw, bh, toc_ids=None):
         if not rows:
             continue
         # 目录页整页跳过：目录本身是「一串短行 + 行尾页码」，几何上跟表格一模一样
-        # （实测《规训与惩罚》目录页会被判成 2 块表，整个目录被并成两坨文字，
-        # 章节结构直接消失）。这是零成本就能避开的误判——目录页本来就被单独处理。
         if pi in toc_ids:
             continue
         pos = {id(L): i for i, L in enumerate(rows)}
+        tabs = find_tables(p)
+        page_blocks = []  # [{"kind": "fig"|"tbl_img"|"tbl_text", "name": ..., "bbox": ..., ...}]
+        covered_tabs = set()
+        tbl_img_seq = 0
 
-        # ---- 表格：整块聚成一段文字，插在块首行原来的位置
+        # ---- 表格：整块聚成一段文字或按完整表框裁图
         for blk in table_blocks(p, rows, bw, bh):
             idxs = [pos[id(L)] for L in blk if id(L) in pos]
             if not idxs:
                 continue
-            ratio, modal, nvis = table_quality(blk, bw, bh)
+            ys0 = min(L["y0"] for L in blk)
+            ys1 = max(L["y1"] for L in blk)
+            xs0 = min(L["x0"] for L in blk)
+            xs1 = max(L["x1"] for L in blk)
+            bbox = (xs0, ys0, xs1, ys1)
+            for ti, tb in enumerate(tabs):
+                overlaps = (min(xs1, tb[2]) > max(xs0, tb[0])
+                            and min(ys1, tb[3]) > max(ys0, tb[1]))
+                has_line = any(tb[1] <= (L["y0"] + L["y1"]) / 2.0 <= tb[3]
+                               and tb[0] - 0.5 * bw <= L["x0"] <= tb[2] + 0.5 * bw
+                               for L in blk)
+                if overlaps or has_line:
+                    bbox = (min(bbox[0], tb[0]), min(bbox[1], tb[1]),
+                            max(bbox[2], tb[2]), max(bbox[3], tb[3]))
+                    covered_tabs.add(ti)
+
+            ratio, modal, _nvis = table_quality(blk, bw, bh)
             rows_gone = [(pi, i) for i in idxs]
             if ratio >= TABLE_MIN_RATIO and modal >= TABLE_MIN_COLS:
                 text = group_table_text(blk, bw, bh).strip()
                 if not text:
                     continue
-                ins.setdefault((pi, min(idxs)), []).append(("tbl", text, pi, rows_gone))
+                page_blocks.append({
+                    "kind": "tbl_text", "ins_kind": "tbl", "content": text,
+                    "name": "", "bbox": bbox, "anchor": min(idxs),
+                    "rows_gone": rows_gone, "captions": [], "cap_x0s": [],
+                })
                 report["tables"] += 1
                 report["table_lines"] += len(idxs)
             else:
-                # 列数乱跳的表 = 被拆碎或认残了，当文字读出来是**假信息**
-                # （「·F　F 第3行　T」这种行列错位的样子书上并不存在）。
-                # 改成按这块行的包围盒裁图：读者看到的是书上那张表的原样。
-                # 与插图同一条思路——视觉本身就是内容，裁图不丢信息。
-                ys0 = min(L["y0"] for L in blk)
-                ys1 = max(L["y1"] for L in blk)
-                xs0 = min(L["x0"] for L in blk)
-                xs1 = max(L["x1"] for L in blk)
+                tbl_img_seq += 1
+                tname = "tbl-p%03d-%d.png" % (pi + 1, tbl_img_seq)
                 report["garbled_tables"] = report.get("garbled_tables", 0) + 1
-                ins.setdefault((pi, min(idxs)), []).append(
-                    ("fig", "fig-p%03d-%d.png" % (pi + 1, report["figures"] + 1),
-                     pi, rows_gone, (xs0, ys0, xs1, ys1)))
+                page_blocks.append({
+                    "kind": "tbl_img", "ins_kind": "tbl_img", "content": tname,
+                    "name": tname, "bbox": bbox, "anchor": min(idxs),
+                    "rows_gone": rows_gone, "captions": [], "cap_x0s": [],
+                })
                 report["figures"] += 1
                 report["figure_lines"] += len(idxs)
 
-        # ---- 插图：把区域里的 OCR 行换成裁出来的图
-        boxes = find_figures(p)
+        # 未被多行 table_blocks 覆盖的孤立 REG table（0~1 行 OCR）也按完整表框裁图
+        for ti, tb in enumerate(tabs):
+            if ti in covered_tabs:
+                continue
+            tbl_img_seq += 1
+            tname = "tbl-p%03d-%d.png" % (pi + 1, tbl_img_seq)
+            inside = [i for i, L in enumerate(rows)
+                      if tb[1] <= (L["y0"] + L["y1"]) / 2.0 <= tb[3]
+                      and tb[0] - 0.5 * bw <= L["x0"] <= tb[2] + 0.5 * bw
+                      and not _keep_raw(p, L)]
+            a = inside[0] if inside else anchor_before(rows, tb[3])
+            report["garbled_tables"] = report.get("garbled_tables", 0) + 1
+            page_blocks.append({
+                "kind": "tbl_img", "ins_kind": "tbl_img", "content": tname,
+                "name": tname, "bbox": tb, "anchor": a,
+                "rows_gone": [(pi, i) for i in inside], "captions": [], "cap_x0s": [],
+            })
+            report["figures"] += 1
+            report["figure_lines"] += len(inside)
+
+        # ---- 插图：同带聚合并把区域里的 OCR 行换成裁出来的图
+        boxes = _merge_figure_boxes(p, find_figures(p), bh)
         if not boxes and plate_like(p, rows):
-            # 整页图版：版面模型没打 image 标签，但这一页没有任何正文区，
-            # 行全是噪声。整页裁成一张图，比往成书里灌 33 行乱码强。
             boxes = [plate_bbox(p)]
             report["plates"] = report.get("plates", 0) + 1
         for k, b in enumerate(boxes, 1):
@@ -1076,11 +1414,87 @@ def plan_regions(pages, cleaned, bw, bh, toc_ids=None):
                 if b[1] <= cy <= b[3] and b[0] <= cx <= b[2] and not _keep_raw(p, L):
                     inside.append(i)
             a = inside[0] if inside else anchor_before(rows, b[3])
-            ins.setdefault((pi, a), []).append(
-                ("fig", "fig-p%03d-%d.png" % (pi + 1, k), pi,
-                 [(pi, i) for i in inside]))
+            fname = "fig-p%03d-%d.png" % (pi + 1, k)
+            page_blocks.append({
+                "kind": "fig", "ins_kind": "fig", "content": fname,
+                "name": fname, "bbox": b, "anchor": a,
+                "rows_gone": [(pi, i) for i in inside], "captions": [], "cap_x0s": [],
+            })
             report["figures"] += 1
             report["figure_lines"] += len(inside)
+
+        # ---- 图注 / 表注：去重并绑定到对应图/表块，全部命中行加入 gone
+        cap_groups = _extract_caption_groups(p, rows, bh)
+        cap_block_regs = {"text", "content", "paragraph_title", "doc_title"} | FIG_REGIONS | TBL_REGIONS
+        for cg in cap_groups:
+            cb = cg["bbox"]
+            ctext = cg["text"]
+            is_tbl_cap = bool(re.match(r"^(?:表|附表|Table)", ctext, re.I))
+            best_blk, best_score = None, None
+            for blk in page_blocks:
+                bb = blk["bbox"]
+                vgap = max(0.0, cb[1] - bb[3], bb[1] - cb[3])
+                if vgap > 3.0 * bh:
+                    continue
+                if vgap > 0:
+                    g_top, g_bot = min(cb[3], bb[3]), max(cb[1], bb[1])
+                    if _has_intervening_block(
+                            p, g_top, g_bot, bh, [bb, cb],
+                            block_regions=cap_block_regs,
+                            line_block_regions={"text", "content", "paragraph_title", "doc_title"},
+                            allow_unassigned_sublabels=True):
+                        continue
+                blk_is_tbl = blk["kind"] in ("tbl_img", "tbl_text")
+                kind_bonus = 1 if (is_tbl_cap == blk_is_tbl) else 0
+                if is_tbl_cap:
+                    side_bonus = 1 if bb[1] >= cb[1] - 0.5 * bh else 0
+                else:
+                    side_bonus = 1 if bb[3] <= cb[3] + 0.5 * bh else 0
+                sc = (kind_bonus, side_bonus, -vgap)
+                if best_score is None or sc > best_score:
+                    best_blk, best_score = blk, sc
+            if best_blk is not None:
+                best_blk["cap_x0s"].append((cb[0], ctext))
+                existing = {i for _, i in best_blk["rows_gone"]}
+                for ci in cg["idxs"]:
+                    if ci not in existing:
+                        best_blk["rows_gone"].append((pi, ci))
+                        existing.add(ci)
+                # 若图框与图注之间夹着短未归属子标签（如 p-088「思考」），一并消费以免粘连正文
+                bb = best_blk["bbox"]
+                if cb[1] > bb[3]:
+                    for si, sL in enumerate(rows):
+                        if si in existing:
+                            continue
+                        scy = (sL["y0"] + sL["y1"]) / 2.0
+                        if (sL.get("region") in (None, "unassigned")
+                                and bb[3] - 0.1 * bh <= scy <= cb[1] + 0.1 * bh
+                                and _is_short_sublabel(sL["t"])):
+                            best_blk["rows_gone"].append((pi, si))
+                            existing.add(si)
+            else:
+                for ci in cg["idxs"]:
+                    if ci != cg["best_idx"]:
+                        report["_dedup_gone"].append((pi, ci))
+
+        page_blocks.sort(key=lambda b: (b["bbox"][1], b["bbox"][0]))
+        for blk in page_blocks:
+            cap = " ".join(t for _, t in sorted(blk["cap_x0s"], key=lambda x: x[0])).strip()
+            item_bbox = [round(v, 1) for v in blk["bbox"]]
+            if blk["ins_kind"] == "tbl_img":
+                ins_entry = (blk["ins_kind"], blk["content"], pi, blk["rows_gone"],
+                             blk["bbox"], cap)
+            else:
+                ins_entry = (blk["ins_kind"], blk["content"], pi, blk["rows_gone"],
+                             None, cap)
+            ins.setdefault((pi, blk["anchor"]), []).append(ins_entry)
+            report["items"].append({
+                "kind": blk["kind"],
+                "page": pi + 1,
+                "name": blk["name"],
+                "caption": cap,
+                "bbox": item_bbox,
+            })
 
     return ins, report
 
@@ -1708,10 +2122,11 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
             return
         flush()
         for b in items:
-            if b[0] == "fig":
-                blocks.append(("img", b[1], b[2] + 1))
+            cap = b[3] if len(b) > 3 else ""
+            if b[0] in ("fig", "tbl_img"):
+                blocks.append(("img", b[1], b[2] + 1, cap))
             else:
-                blocks.append(("tbl", b[1], b[2] + 1))
+                blocks.append(("tbl", b[1], b[2] + 1, cap))
         placed.add((pi, li))
 
     for (pi, li) in stream[start:]:
@@ -1764,6 +2179,9 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
         ind = L["x0"] - left.get(pi, L["x0"])
         newp = False
         if prev is None:
+            newp = True
+        elif (L.get("region") in ("figure_title", "table_title")
+              or prev[1].get("region") in ("figure_title", "table_title")):
             newp = True
         elif prev[0] != pi:
             # 跨页：排版上续行也可能带缩进，只按上一页末行是否收句来判断
@@ -1850,21 +2268,23 @@ def to_markdown_with_pages(blocks, meta):
             emit("[^%s]: %s" % (b[1], txt))
             emit("")
         elif b[0] == "img":
-            # 图：md 里就是标准的 ![](images/xxx.png)。页码放进 page_map，
-            # 让 audit 也能把插图换算成原书页。
+            # 图：md 里是 ![caption](images/xxx.png) 或 ![](images/xxx.png)。
+            # 页码放进 page_map，让 audit 也能把插图换算成原书页。
             pg = b[2] if len(b) > 2 else None
+            cap = _sanitize_caption(b[3]) if len(b) > 3 and b[3] else ""
             if pg:
                 page_map.append((pos[0], pg))
-            emit("![](images/%s)" % b[1])
+            emit("![%s](images/%s)" % (cap, b[1]))
             emit("")
         elif b[0] == "tbl":
-            # 表：整块文字放进 ```table 围栏。**不假装是 Markdown 表格**——
-            # 我们没有列对齐证据，把单元格用 | 拼起来等于凭空造结构。
-            # 围栏里逐行原样保留（行内全角空格就是列边界），epub3 渲染成
-            # <pre class="table-block">，等宽字体显示。
+            # 表：整块文字放进 ```table 围栏。
             pg = b[2] if len(b) > 2 else None
+            cap = _sanitize_caption(b[3]) if len(b) > 3 and b[3] else ""
             if pg:
                 page_map.append((pos[0], pg))
+            if cap:
+                emit(cap)
+                emit("")
             emit("```table")
             for ln in (b[1] or "").split("\n"):
                 emit(ln)
@@ -2297,41 +2717,50 @@ def build(src=None, meta=None):
     # emit_images 负责真正把插图裁出来落盘。两者都只在页 JSON 带 regions 字段
     # 时有产出——没跑过版面分析的老工作目录，这一步是空操作（硬回归靠这个）。
     ins, reg_report = plan_regions(pages, cleaned, bw, bh, toc_ids)
-    # 「列数乱跳的表格」按包围盒裁图：plan_regions 把它们记成带 bbox 的 fig 块，
-    # 但它们的 bbox 不在页 JSON 的 regions 里，extract_figures 拿不到，
-    # 所以单独摘出来交给 emit_images 的 extra 参数。
+    # 需按包围盒裁图的表格（tbl_img）：bbox 由 REG table 与 OCR 行框求并得来，
+    # extract_figures 只处理 FIG_REGIONS，所以这里走 emit_images 的 extra 参数。
     extra = []
     for key, blks in ins.items():
         for b in blks:
-            if b[0] == "fig" and len(b) > 4 and b[4]:
+            if b[0] in ("fig", "tbl_img") and len(b) > 4 and b[4]:
                 extra.append({"page": b[2], "name": b[1], "bbox": b[4]})
     figs = emit_images(pages, src, meta, reg_report, cleaned, extra=extra)
     made = {f["name"] for f in figs}
-    gone = set()
+    gone = set(reg_report.pop("_dedup_gone", []))
+    fallback_to_tbl = {}
+    dropped_names = set()
     for key in list(ins):
         kept = []
         for b in ins[key]:
-            if b[0] == "fig" and b[1] not in made:
-                # 图没裁出来（缺页面图 / PIL 不可用）。这时有两条烂路：
-                #   ① 仍插 ![](images/xxx.png) → 成书里一串碎图占位符；
-                #   ② 把这些行丢掉 → 图没出来、字也没了，两头落空。
-                # 走第三条：把该区的 OCR 行按表格的方式**聚成一块**，
-                # 既保住文字，又不再散成 30 个独立段落。
+            cap = b[5] if len(b) > 5 else ""
+            if b[0] in ("fig", "tbl_img") and b[1] not in made:
+                # 图/表没裁出来（缺页面图 / PIL 不可用）：退回表格文字聚合，避免死链
                 plate = _rows_of(b[3], cleaned)
                 text = group_table_text(plate, bw, bh).strip() if plate else ""
                 if not text:
+                    dropped_names.add((b[2] + 1, b[1]))
                     continue
-                kept.append(("tbl", text, b[2]))
+                kept.append(("tbl", text, b[2], cap))
+                fallback_to_tbl[(b[2] + 1, b[1])] = True
                 reg_report["uncropped_figures"] = \
                     reg_report.get("uncropped_figures", 0) + 1
                 gone.update(b[3])
                 continue
             gone.update(b[3])
-            kept.append(b[:3])
+            kept.append((b[0], b[1], b[2], cap))
         if kept:
             ins[key] = kept
         else:
             del ins[key]
+    items_out = []
+    for it in reg_report.get("items", []):
+        k_nm = (it["page"], it["name"])
+        if it["kind"] in ("fig", "tbl_img"):
+            if k_nm in dropped_names:
+                continue
+            if k_nm in fallback_to_tbl:
+                it = dict(it, kind="tbl_text", name="")
+        items_out.append(it)
     blocks = assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start,
                       notes=notes, subs=subs, orphan=orphan, ins=ins, gone=gone)
     md, page_map = to_markdown_with_pages(blocks, meta)
@@ -2368,6 +2797,7 @@ def build(src=None, meta=None):
             "tables": reg_report.get("tables", 0),
             "table_lines": reg_report.get("table_lines", 0),
             "images": reg_report.get("images", {}),
+            "items": items_out,
         },
     }
     return md, report, cleaned, pages

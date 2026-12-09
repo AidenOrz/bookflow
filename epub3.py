@@ -28,7 +28,7 @@ HEAD = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 FNDEF = re.compile(r"^\[\^([^\]]+)\]:\s*(.*)$")
 FNREF = re.compile(r"\[\^([^\]]+)\]")
 QUOTE = re.compile(r"^>\s?(.*)$")
-MD_IMG = re.compile(r"^!\[[^\]]*\]\(([^)\s]+)\)\s*$")
+MD_IMG = re.compile(r"^!\[([^\]]*)\]\(([^)\s]+)\)\s*$")
 HTML_IMG = re.compile(r"^<img[^>]*src=\"([^\"]+)\"[^>]*>\s*$", re.I)
 # epub:type 属性在 ElementTree 里是「命名空间 + 本地名」的形式
 OPS_TYPE = "{http://www.idpf.org/2007/ops}type"
@@ -116,10 +116,15 @@ def parse_md(text):
             flush()
             blocks.append(("h", len(m.group(1)), m.group(2).strip()))
             continue
-        m = MD_IMG.match(line) or HTML_IMG.match(line)
+        m = MD_IMG.match(line)
         if m:
             flush()
-            blocks.append(("img", m.group(1)))
+            blocks.append(("img", m.group(2), m.group(1).strip()))
+            continue
+        m = HTML_IMG.match(line)
+        if m:
+            flush()
+            blocks.append(("img", m.group(1), ""))
             continue
         m = QUOTE.match(line)
         if m:
@@ -206,15 +211,35 @@ def render_chapter(ch, fid, lang, toc_depth):
             body.append('<aside class="endnote" epub:type="endnote" role="doc-endnote">'
                         '<p>%s</p></aside>' % inline(b[1], order, used))
         elif k == "img":
-            # src 是属性位；图片名可能含 " 或 &，必须 esc_attr
-            body.append('<figure><img src="%s" alt="插图"/></figure>' % esc_attr(b[1]))
+            # src / alt 是属性位；图片名和图注可能含 " 或 &，必须 esc_attr
+            cap = (b[2] if len(b) > 2 else "").strip()
+            if cap:
+                body.append('<figure class="book-figure"><img src="%s" alt="%s"/>'
+                            '<figcaption>%s</figcaption></figure>'
+                            % (esc_attr(b[1]), esc_attr(cap), esc(cap)))
+            else:
+                body.append('<figure><img src="%s" alt="插图"/></figure>' % esc_attr(b[1]))
         elif k == "tbl":
-            # 表格区：整块原文放进 <pre class="table-block">。
-            # 为什么是 pre 而不是 <table>：我们没有列对齐证据，硬拼成表格等于
-            # 凭空造结构；pre 保留原样的列边界（行内全角空格）且等宽对齐，
-            # 读者能看出这是张表，我们又没伪造任何东西。
-            body.append('<pre class="table-block">%s</pre>'
-                        % esc(b[1].strip("\n")))
+            # 表格区：无内部空行且按全角空格 '　' 能拆出一致 ≥2 列 × ≥2 行时，
+            # 渲染为语义化 <table class="book-table">；否则保留 <pre class="table-block">
+            # 以免破坏行距空行（如 test_table_fence_renders_as_pre）或错位表格。
+            raw_tbl = (b[1] or "").strip("\n")
+            lines_tbl = raw_tbl.split("\n") if raw_tbl else []
+            rows_cells = ([ln.split("　") for ln in lines_tbl]
+                          if lines_tbl and all(ln.strip() for ln in lines_tbl) else [])
+            if (len(rows_cells) >= 2
+                    and all(len(r) >= 2 for r in rows_cells)
+                    and len({len(r) for r in rows_cells}) == 1):
+                head_cells = "".join("<th>%s</th>" % esc(c.strip()) for c in rows_cells[0])
+                body_rows = "".join(
+                    "<tr>%s</tr>" % "".join("<td>%s</td>" % esc(c.strip()) for c in r)
+                    for r in rows_cells[1:]
+                )
+                body.append('<div class="table-wrap"><table class="book-table">'
+                            '<thead><tr>%s</tr></thead><tbody>%s</tbody></table></div>'
+                            % (head_cells, body_rows))
+            else:
+                body.append('<pre class="table-block">%s</pre>' % esc(raw_tbl))
         # def 在文件末尾统一渲染
 
     # 脚注区：只渲染本文件真正引用到的注，且按引用顺序编号
@@ -262,6 +287,13 @@ aside.endnote{display:block;font-size:.86em;color:#333;margin:.3em 0 .3em 1.2em;
 aside.endnote p{text-indent:0;margin:.2em 0;}
 figure{margin:1.2em auto;text-align:center;page-break-inside:avoid;break-inside:avoid;}
 figure img{max-width:100%;height:auto;}
+figure.book-figure{margin:1.2em auto;text-align:center;page-break-inside:avoid;break-inside:avoid;}
+figure.book-figure img{max-width:100%;height:auto;}
+figcaption{font-size:.88em;color:#555;margin-top:.4em;text-indent:0;text-align:center;line-height:1.45;}
+.table-wrap{margin:1em 0;overflow-x:auto;page-break-inside:avoid;break-inside:avoid;}
+table.book-table{border-collapse:collapse;width:100%;font-size:.88em;line-height:1.5;}
+table.book-table th,table.book-table td{border:.6pt solid #666;padding:.35em .5em;vertical-align:top;text-align:left;}
+table.book-table thead th{background:#f2f2f2;font-weight:bold;}
 /* 表格区：不重建结构，只保证「不拆碎」。pre 保留原样列边界，等宽对齐。 */
 pre.table-block{font-family:"Source Han Serif SC","Noto Serif CJK SC","Songti SC",serif;
  font-size:.86em;line-height:1.5;margin:1em 0;padding:.5em .6em;

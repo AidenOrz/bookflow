@@ -81,16 +81,30 @@ def page_regions(engine, img_path):
 
 
 def tag_lines(lines, regions, pad=8):
+    """按交叠面积占行面积比（IoA >= 0.5）打区域标签，兜底退回中心点判定。"""
     for L in lines:
-        cx = (L["x0"] + L["x1"]) / 2
-        cy = (L["y0"] + L["y1"]) / 2
-        best, best_area = None, None
-        for R in regions:
-            if (R["x0"] - pad <= cx <= R["x1"] + pad
-                    and R["y0"] - pad <= cy <= R["y1"] + pad):
-                a = (R["x1"] - R["x0"]) * (R["y1"] - R["y0"])
-                if best_area is None or a < best_area:
-                    best, best_area = R, a
+        la = max(0.0, L["x1"] - L["x0"]) * max(0.0, L["y1"] - L["y0"])
+        best, best_key = None, None
+        if la > 0:
+            for R in regions:
+                ix = max(0.0, min(L["x1"], R["x1"]) - max(L["x0"], R["x0"]))
+                iy = max(0.0, min(L["y1"], R["y1"]) - max(L["y0"], R["y0"]))
+                ioa = (ix * iy) / la
+                if ioa >= 0.5:
+                    a = max(0.0, R["x1"] - R["x0"]) * max(0.0, R["y1"] - R["y0"])
+                    key = (a, -ioa)
+                    if best_key is None or key < best_key:
+                        best, best_key = R, key
+        if best is None:
+            cx = (L["x0"] + L["x1"]) / 2
+            cy = (L["y0"] + L["y1"]) / 2
+            best_area = None
+            for R in regions:
+                if (R["x0"] - pad <= cx <= R["x1"] + pad
+                        and R["y0"] - pad <= cy <= R["y1"] + pad):
+                    a = (R["x1"] - R["x0"]) * (R["y1"] - R["y0"])
+                    if best_area is None or a < best_area:
+                        best, best_area = R, a
         L["region"] = best["cls"] if best else "unassigned"
         if best is not None:
             L["r"] = best["s"]
