@@ -25,6 +25,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "webui"))
 
 import decisions as dec        # noqa: E402
+import epub3                   # noqa: E402
 import jsonio                  # noqa: E402
 import manifest as mf          # noqa: E402
 import paths                   # noqa: E402
@@ -97,6 +98,36 @@ def _in_mem_req(method, path, body=None):
         return code, json.loads(body_bytes.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return code, {"_raw": body_bytes[:200]}
+
+
+def _in_mem_raw(method, path, body=None):
+    """不经 TCP socket 直接调用 ws.Handler._dispatch，返回 (code, headers_dict, raw_bytes)。"""
+    data = b"" if body is None else json.dumps(body).encode("utf-8")
+    h = ws.Handler.__new__(ws.Handler)
+    h.request_version = "HTTP/1.1"
+    h.command = method
+    h.requestline = "%s %s HTTP/1.1" % (method, path)
+    h.path = path
+    h.client_address = ("127.0.0.1", 0)
+    h.close_connection = True
+    h._headers_buffer = []
+    h._cached_body = None
+    h.rfile = io.BytesIO(data)
+    h.wfile = io.BytesIO()
+    h.headers = email.parser.Parser().parsestr(
+        "Host: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(data)
+    )
+    h._dispatch(method)
+    raw = h.wfile.getvalue()
+    head_bytes, _, body_bytes = raw.partition(b"\r\n\r\n")
+    lines = head_bytes.decode("latin-1").split("\r\n")
+    code = int(lines[0].split()[1])
+    hdrs = {}
+    for ln in lines[1:]:
+        if ":" in ln:
+            k, _, v = ln.partition(":")
+            hdrs[k.strip().lower()] = v.strip()
+    return code, hdrs, body_bytes
 
 
 class TestBuildArgvAndHub(unittest.TestCase):
@@ -346,6 +377,110 @@ class TestWebuiShellFast(unittest.TestCase):
         self.assertEqual(st, 200, res)
         self.assertEqual(res["changed"], 2)
         self.assertEqual(res["verdict"], "A")
+
+    def test_epub_context_and_asset_endpoints(self):
+        root = _mk_run(self.tmp, "run-a", lines=1)
+
+        # 0) 尚未生成 EPUB 时返回 200 + found=False + 人话提示
+        st_no, no_ep = _in_mem_req("GET", "/api/runs/run-a/epub/context?name=fig-p002-1.png")
+        self.assertEqual(st_no, 200, no_ep)
+        self.assertFalse(no_ep["found"])
+        self.assertIn("EPUB", no_ep["reason"])
+
+        # 构造含章节标题、前后段落、目标图片、脚注与表格的真实 EPUB3
+        rep_dir = paths.report_dir(root, create=True)
+        img_dir = paths.images_dir(root, create=True)
+        png_bytes = b"\x89PNG\r\n\x1a\nfake-fig-bytes"
+        fig_path = os.path.join(img_dir, "fig-p002-1.png")
+        with open(fig_path, "wb") as f:
+            f.write(png_bytes)
+
+        md_text = "\n".join([
+            "# 第一章 拓扑模型",
+            "",
+            "前文第一段，讨论基础结构。",
+            "",
+            "前文第二段，引入主图[^1]。",
+            "",
+            "![图1.1 拓扑示意](images/fig-p002-1.png)",
+            "",
+            "后文第一段，对图1.1展开说明。",
+            "",
+            "```table",
+            "甲　乙",
+            "1　2",
+            "```",
+            "",
+            "后文第二段，收束本章。",
+            "",
+            "[^1]: 这是测试脚注正文。",
+        ])
+        epub_path = os.path.join(rep_dir, "demo.epub")
+        epub3.build(md_text, epub_path, title="测试书", base_dir=rep_dir)
+
+        # 1) before=1, after=1 精确切片 + 脚注 + 本地 images/ 优先 URL
+        st, d = _in_mem_req(
+            "GET", "/api/runs/run-a/epub/context?name=fig-p002-1.png&before=1&after=1"
+        )
+        self.assertEqual(st, 200, d)
+        self.assertTrue(d["found"])
+        self.assertEqual(d["chapter_file"], "c001.xhtml")
+        self.assertEqual(d["chapter_title"], "第一章 拓扑模型")
+        self.assertEqual(d["total_matches"], 1)
+        self.assertTrue(d["has_more_before"])
+        self.assertTrue(d["has_more_after"])
+        self.assertEqual(len(d["blocks"]), 3)
+        self.assertEqual([b["kind"] for b in d["blocks"]], ["p", "figure", "p"])
+        self.assertTrue(d["blocks"][1]["is_target"])
+        self.assertEqual(d["blocks"][1]["caption"], "图1.1 拓扑示意")
+        self.assertIn("/images?name=fig-p002-1.png", d["blocks"][1]["url"])
+        self.assertEqual(len(d["footnotes"]), 1)
+        self.assertEqual(d["footnotes"][0]["text"], "这是测试脚注正文。")
+
+        # 2) 展开前后文覆盖全章（含 heading 与 table）
+        st_exp, d_exp = _in_mem_req(
+            "GET", "/api/runs/run-a/epub/context?name=fig-p002-1.png&before=10&after=10"
+        )
+        self.assertEqual(st_exp, 200, d_exp)
+        self.assertFalse(d_exp["has_more_before"])
+        self.assertFalse(d_exp["has_more_after"])
+        kinds = [b["kind"] for b in d_exp["blocks"]]
+        self.assertIn("heading", kinds)
+        self.assertIn("table", kinds)
+
+        # 3) 删除本地 images/ 后，上下文图片 URL 自动回退到 /epub/asset 且可正确读取
+        os.remove(fig_path)
+        st_fb, d_fb = _in_mem_req(
+            "GET", "/api/runs/run-a/epub/context?name=fig-p002-1.png&before=0&after=0"
+        )
+        self.assertEqual(st_fb, 200, d_fb)
+        asset_url = d_fb["blocks"][0]["url"]
+        self.assertIn("/epub/asset?path=", asset_url)
+        st_raw, hdrs, raw_bytes = _in_mem_raw("GET", asset_url)
+        self.assertEqual(st_raw, 200)
+        self.assertEqual(hdrs.get("content-type"), "image/png")
+        self.assertEqual(raw_bytes, png_bytes)
+
+        # 4) 未引用的图片返回 found=False
+        st_miss, d_miss = _in_mem_req("GET", "/api/runs/run-a/epub/context?name=fig-p999-1.png")
+        self.assertEqual(st_miss, 200, d_miss)
+        self.assertFalse(d_miss["found"])
+
+        # 5) 路径穿越与非法参数一律 400
+        for bad_ctx in (
+            "/api/runs/run-a/epub/context",
+            "/api/runs/run-a/epub/context?name=../secret.png",
+            "/api/runs/run-a/epub/context?name=a/b.png",
+        ):
+            st_b, _ = _in_mem_req("GET", bad_ctx)
+            self.assertEqual(st_b, 400, bad_ctx)
+        for bad_asset in (
+            "/api/runs/run-a/epub/asset?path=content.opf",
+            "/api/runs/run-a/epub/asset?path=../secret.png",
+            "/api/runs/run-a/epub/asset?path=C:/secret.png",
+        ):
+            st_a, _ = _in_mem_req("GET", bad_asset)
+            self.assertEqual(st_a, 400, bad_asset)
 
 
 @slow("http")

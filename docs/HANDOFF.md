@@ -2,6 +2,19 @@
 
 更新时间：2026-12-09
 
+## 2026-12-09（续 3）：画廊 EPUB 上下文预览与网格快扫大小调节
+
+1. **成品页「图示与表格画廊」EPUB 上下文预览（`webui/views.py` / `webui/server.py` / `webui/API.md` / `webui/static/js/{api,output}.js` / `webui/static/css/view-output.css`）**：
+   - 新增只读接口 `GET /api/runs/{id}/epub/context?name=<image_name>[&before=3&after=3&match=0]` 与 `GET /api/runs/{id}/epub/asset?path=<rel>`：按 OPF spine 顺序扫描当前 run 最新 EPUB 章节 XHTML，按图片文件名精确匹配命中块并返回前后文块投影（`heading|p|figure|table|pre|endnote|blockquote`）及关联脚注；图片优先走本地 `images/`，缺失时自动回退 `/epub/asset` 从 EPUB 包内读取，所有路径参数均做目录穿越与扩展名白名单校验。
+   - 画廊弹窗（`openPageCompareModal`）升级为「三栏对照 / EPUB 上下文 / 原页对照」切换视图，支持自动滚动定位并高亮当前图片、`↑ 展开前文` / `↓ 展开后文`、多处匹配切换以及脚注点击跳转高亮；全程使用 `el()` 安全建树（无 `innerHTML`）。
+2. **校对页「网格快扫」灵活大小调节（`webui/static/js/proofread/evidence.js` / `webui/static/js/proofread.js` / `webui/static/css/view-proofread.css`）**：
+   - 网格工具栏新增快捷大小预设（`紧凑` / `标准` / `大图`）、列数切换（`自动列` / `1~6 列`）与连续尺寸滑块（自动列调卡宽 `180–560px` 并联动图片高度，固定列调图高 `72–280px`）；拖动滑块通过 `applyGridStyle()` 仅原地更新 CSS 变量与 `gridTemplateColumns`，不重建卡片 DOM、不触发切片图重新请求。
+   - 网格顶部分页栏新增每页条数选择（`12/24/36/60/100`），通过 `remapGridPage()` 保持当前浏览条目位置；所有网格偏好持久化到 `localStorage`（`bookflow.proofread.gridPrefs.v1`）。
+3. **测试与验证（本轮实跑）**：
+   - `node --check` 全部改动 JS（`api.js` / `output.js` / `proofread.js` / `proofread/evidence.js`）通过（exit 0）。
+   - `python -X utf8 -m unittest tests.test_webui_shell.TestWebuiShellFast tests.test_webui_shell.TestBuildArgvAndHub tests.test_webui_js -v`：30 passed, 0 failed。
+   - `webui.views.epub_context_view('runs/lacan', 'runs/lacan', 'fig-p033-1.png', before=2, after=2)` 真书实测命中 `c001.xhtml` 并返回前后正文块。
+
 ## 2026-12-09（续 2）：五大单体模块结构拆分
 
 分 6 个独立可验证提交完成仓库内 5 个超千行单体模块的包化/子模块拆分（零新增外部依赖，全部公共 API / CLI 参数 / 测试打桩点兼容）：

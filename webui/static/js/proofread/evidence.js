@@ -3,8 +3,115 @@ import { el, clear, fmt, toast } from "../ui.js";
 import { pageUrl, cropUrl } from "../api.js";
 import { VERDICT_LABEL, renderDiffSide, plainSide, engineCaption } from "./diff.js";
 
+export const GRID_PREFS_KEY = "bookflow.proofread.gridPrefs.v1";
+
+export const GRID_SIZE_PRESETS = [
+  { id: "compact", label: "紧凑", cardWidth: 210, imgHeight: 88 },
+  { id: "normal", label: "标准", cardWidth: 280, imgHeight: 120 },
+  { id: "large", label: "大图", cardWidth: 400, imgHeight: 176 }
+];
+
+export const GRID_PAGE_SIZE_OPTIONS = [12, 24, 36, 60, 100];
+
+export const DEFAULT_GRID_PREFS = {
+  cols: "auto",
+  cardWidth: 280,
+  imgHeight: 120,
+  pageSize: 36
+};
+
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export function normalizeGridPrefs(raw) {
+  const src = (raw && typeof raw === "object") ? raw : {};
+  let cols = "auto";
+  if (src.cols !== undefined && src.cols !== null && src.cols !== "auto" && src.cols !== "") {
+    const n = Number(src.cols);
+    if (Number.isFinite(n) && n >= 1) {
+      cols = clampInt(n, 1, 6, 3);
+    }
+  }
+  const cardWidth = clampInt(src.cardWidth, 180, 560, DEFAULT_GRID_PREFS.cardWidth);
+  const imgHeight = clampInt(src.imgHeight, 72, 280, DEFAULT_GRID_PREFS.imgHeight);
+  const rawPs = Number(src.pageSize);
+  const pageSize = GRID_PAGE_SIZE_OPTIONS.indexOf(rawPs) >= 0 ? rawPs : DEFAULT_GRID_PREFS.pageSize;
+  return { cols: cols, cardWidth: cardWidth, imgHeight: imgHeight, pageSize: pageSize };
+}
+
+export function gridStyleOf(prefs) {
+  const p = normalizeGridPrefs(prefs);
+  if (p.cols === "auto") {
+    const imgH = clampInt(Math.round(p.cardWidth * 0.42), 72, 260, p.imgHeight);
+    const density = p.cardWidth <= 230 ? "compact" : (p.cardWidth >= 360 ? "large" : "normal");
+    return {
+      gridTemplateColumns: "repeat(auto-fill, minmax(" + p.cardWidth + "px, 1fr))",
+      imgMaxHeight: imgH + "px",
+      density: density
+    };
+  }
+  const density = (p.cols >= 5 || p.imgHeight <= 92)
+    ? "compact"
+    : ((p.cols <= 2 || p.imgHeight >= 165) ? "large" : "normal");
+  return {
+    gridTemplateColumns: "repeat(" + p.cols + ", minmax(0, 1fr))",
+    imgMaxHeight: p.imgHeight + "px",
+    density: density
+  };
+}
+
+export function activeGridPresetId(prefs) {
+  const p = normalizeGridPrefs(prefs);
+  if (p.cols !== "auto") return "";
+  for (let i = 0; i < GRID_SIZE_PRESETS.length; i++) {
+    if (GRID_SIZE_PRESETS[i].cardWidth === p.cardWidth) return GRID_SIZE_PRESETS[i].id;
+  }
+  return "";
+}
+
+export function remapGridPage(oldPage, oldPageSize, newPageSize, totalItems) {
+  const oldSz = Math.max(1, Number(oldPageSize) || DEFAULT_GRID_PREFS.pageSize);
+  const newSz = Math.max(1, Number(newPageSize) || DEFAULT_GRID_PREFS.pageSize);
+  const total = Math.max(0, Number(totalItems) || 0);
+  const firstIdx = Math.max(0, Math.floor(Number(oldPage) || 0)) * oldSz;
+  const maxPage = Math.max(0, Math.ceil(total / newSz) - 1);
+  return Math.min(maxPage, Math.floor(firstIdx / newSz));
+}
+
+export function loadGridPrefs() {
+  if (typeof localStorage === "undefined") return normalizeGridPrefs(null);
+  try {
+    const raw = localStorage.getItem(GRID_PREFS_KEY);
+    if (!raw) return normalizeGridPrefs(null);
+    return normalizeGridPrefs(JSON.parse(raw));
+  } catch (e) {
+    return normalizeGridPrefs(null);
+  }
+}
+
+export function saveGridPrefs(prefs) {
+  const clean = normalizeGridPrefs(prefs);
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(GRID_PREFS_KEY, JSON.stringify(clean));
+    } catch (e) { /* 忽略配额或隐私模式异常 */ }
+  }
+  return clean;
+}
+
+export function applyGridStyle(gridEl, prefs) {
+  if (!gridEl) return;
+  const st = gridStyleOf(prefs);
+  gridEl.style.gridTemplateColumns = st.gridTemplateColumns;
+  gridEl.style.setProperty("--pr-grid-img-h", st.imgMaxHeight);
+  gridEl.dataset.density = st.density;
+}
+
 function wireSegs(ctx) {
-  const { viewModeSeg, modeSeg, zoomSeg } = ctx;
+  const { viewModeSeg, modeSeg, zoomSeg, gridSizeCtrl } = ctx;
   const viewMode = ctx.getViewMode();
   const mode = ctx.getMode();
   const zoom = ctx.getZoom();
@@ -21,8 +128,121 @@ function wireSegs(ctx) {
       }
     }, label));
   });
-  modeSeg.hidden = viewMode === "grid";
-  zoomSeg.hidden = viewMode === "grid";
+  const isGrid = viewMode === "grid";
+  modeSeg.hidden = isGrid;
+  zoomSeg.hidden = isGrid;
+  if (gridSizeCtrl) {
+    gridSizeCtrl.hidden = !isGrid;
+    clear(gridSizeCtrl);
+    if (isGrid) {
+      const prefs = normalizeGridPrefs(ctx.getGridPrefs ? ctx.getGridPrefs() : null);
+      const activePreset = activeGridPresetId(prefs);
+      const presetSeg = el("div", { class: "segmented" });
+      const presetBtns = new Map();
+
+      const updatePresetActive = (p) => {
+        const aid = activeGridPresetId(p);
+        presetBtns.forEach((btn, id) => {
+          btn.className = aid === id ? "active" : "";
+        });
+      };
+
+      GRID_SIZE_PRESETS.forEach((pr) => {
+        const btn = el("button", {
+          type: "button",
+          class: activePreset === pr.id ? "active" : "",
+          title: "卡片最小宽 " + pr.cardWidth + "px（自动分列）",
+          onclick: () => {
+            const next = normalizeGridPrefs({
+              cols: "auto",
+              cardWidth: pr.cardWidth,
+              imgHeight: pr.imgHeight,
+              pageSize: prefs.pageSize
+            });
+            if (ctx.setGridPrefs) ctx.setGridPrefs(next);
+            const gridEl = ctx.stage ? ctx.stage.querySelector(".pr-grid") : null;
+            applyGridStyle(gridEl, next);
+            wireSegs(ctx);
+          }
+        }, pr.label);
+        presetBtns.set(pr.id, btn);
+        presetSeg.appendChild(btn);
+      });
+
+      const colSelect = el("select", {
+        class: "select input-sm pr-grid-cols",
+        title: "网格列数",
+        "aria-label": "网格列数",
+        onchange: (ev) => {
+          const v = ev.target.value;
+          const next = normalizeGridPrefs({
+            cols: v === "auto" ? "auto" : Number(v),
+            cardWidth: prefs.cardWidth,
+            imgHeight: prefs.imgHeight,
+            pageSize: prefs.pageSize
+          });
+          if (ctx.setGridPrefs) ctx.setGridPrefs(next);
+          const gridEl = ctx.stage ? ctx.stage.querySelector(".pr-grid") : null;
+          applyGridStyle(gridEl, next);
+          wireSegs(ctx);
+        }
+      },
+        el("option", { value: "auto", selected: prefs.cols === "auto" }, "自动列"),
+        [1, 2, 3, 4, 5, 6].map((n) =>
+          el("option", { value: String(n), selected: prefs.cols === n }, n + " 列")
+        )
+      );
+
+      const isAuto = prefs.cols === "auto";
+      const valSpan = el("span", {
+        class: "mono xs faint pr-grid-val",
+        text: (isAuto ? prefs.cardWidth : prefs.imgHeight) + "px"
+      });
+      const rangeInput = el("input", {
+        type: "range",
+        class: "pr-grid-range",
+        min: isAuto ? "180" : "72",
+        max: isAuto ? "560" : "280",
+        step: isAuto ? "10" : "8",
+        value: String(isAuto ? prefs.cardWidth : prefs.imgHeight),
+        title: isAuto ? "调节卡片最小宽度" : "调节卡片截图高度",
+        "aria-label": isAuto ? "卡片宽度" : "截图高度",
+        oninput: (ev) => {
+          const cur = normalizeGridPrefs(ctx.getGridPrefs ? ctx.getGridPrefs() : prefs);
+          const num = Number(ev.target.value);
+          const next = normalizeGridPrefs(
+            isAuto
+              ? { cols: cur.cols, cardWidth: num, imgHeight: cur.imgHeight, pageSize: cur.pageSize }
+              : { cols: cur.cols, cardWidth: cur.cardWidth, imgHeight: num, pageSize: cur.pageSize }
+          );
+          if (ctx.setGridPrefsLocal) ctx.setGridPrefsLocal(next);
+          else if (ctx.setGridPrefs) ctx.setGridPrefs(next);
+          valSpan.textContent = (isAuto ? next.cardWidth : next.imgHeight) + "px";
+          updatePresetActive(next);
+          const gridEl = ctx.stage ? ctx.stage.querySelector(".pr-grid") : null;
+          applyGridStyle(gridEl, next);
+        },
+        onchange: (ev) => {
+          const cur = normalizeGridPrefs(ctx.getGridPrefs ? ctx.getGridPrefs() : prefs);
+          const num = Number(ev.target.value);
+          const next = normalizeGridPrefs(
+            isAuto
+              ? { cols: cur.cols, cardWidth: num, imgHeight: cur.imgHeight, pageSize: cur.pageSize }
+              : { cols: cur.cols, cardWidth: cur.cardWidth, imgHeight: num, pageSize: cur.pageSize }
+          );
+          if (ctx.setGridPrefs) ctx.setGridPrefs(next);
+        }
+      });
+
+      gridSizeCtrl.appendChild(presetSeg);
+      gridSizeCtrl.appendChild(colSelect);
+      gridSizeCtrl.appendChild(el("label", { class: "pr-grid-slider-wrap" },
+        el("span", { class: "xs faint", text: isAuto ? "宽" : "高" }),
+        rangeInput,
+        valSpan
+      ));
+    }
+  }
   clear(modeSeg);
   [["crop", "单行切片"], ["page", "整页"]].forEach(([m, label]) => {
     modeSeg.appendChild(el("button", {
@@ -43,7 +263,8 @@ export function renderGridEvidence(ctx) {
   const { taskId, stage, evMeta, local } = ctx;
   const currentGroup = ctx.getCurrentGroup();
   const flat = ctx.getFlat();
-  const pageSize = ctx.gridPageSize || 36;
+  const prefs = normalizeGridPrefs(ctx.getGridPrefs ? ctx.getGridPrefs() : { pageSize: ctx.gridPageSize });
+  const pageSize = prefs.pageSize;
 
   stage.className = "pr-stage mode-grid";
   const items = ctx.groupItems();
@@ -68,8 +289,32 @@ export function renderGridEvidence(ctx) {
     + " 条 / 共 " + fmt.num(items.length) + " 条";
 
   const gridWrap = el("div", { class: "pr-grid-wrap" });
-  if (totalPages > 1) {
-    gridWrap.appendChild(el("div", { class: "pr-grid-pager" },
+  const psSelect = el("select", {
+    class: "select input-sm pr-grid-pagesize",
+    title: "每页显示条数",
+    "aria-label": "每页显示条数",
+    onchange: (ev) => {
+      const nextPs = Number(ev.target.value);
+      const nextPrefs = normalizeGridPrefs({
+        cols: prefs.cols,
+        cardWidth: prefs.cardWidth,
+        imgHeight: prefs.imgHeight,
+        pageSize: nextPs
+      });
+      const nextPage = remapGridPage(gridPage, pageSize, nextPrefs.pageSize, items.length);
+      if (ctx.setGridPrefs) ctx.setGridPrefs(nextPrefs);
+      ctx.setGridPage(nextPage);
+      renderEvidence(ctx);
+    }
+  }, GRID_PAGE_SIZE_OPTIONS.map((sz) =>
+    el("option", { value: String(sz), selected: sz === pageSize }, String(sz))
+  ));
+
+  gridWrap.appendChild(el("div", { class: "pr-grid-pager" },
+    el("label", { class: "pr-grid-pagesize-wrap xs muted" },
+      "每页 ", psSelect, " 条"
+    ),
+    el("div", { class: "pr-grid-pager-nav" },
       el("button", {
         class: "btn btn-sm", type: "button", disabled: gridPage <= 0,
         onclick: () => { ctx.setGridPage(gridPage - 1); renderEvidence(ctx); }
@@ -79,10 +324,11 @@ export function renderGridEvidence(ctx) {
         class: "btn btn-sm", type: "button", disabled: gridPage >= totalPages - 1,
         onclick: () => { ctx.setGridPage(gridPage + 1); renderEvidence(ctx); }
       }, "下一页")
-    ));
-  }
+    )
+  ));
 
   const grid = el("div", { class: "pr-grid" });
+  applyGridStyle(grid, prefs);
   slice.forEach((it) => {
     const card = el("article", { class: "pr-grid-card" });
     const badgeHost = el("span");

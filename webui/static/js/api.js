@@ -83,6 +83,15 @@ export function getRunFigures(runId) {
   return request("/api/runs/" + encodeURIComponent(runId) + "/figures");
 }
 
+export function getEpubContext(runId, name, opts) {
+  const o = opts || {};
+  let url = "/api/runs/" + encodeURIComponent(runId) + "/epub/context?name=" + encodeURIComponent(name || "");
+  if (o.before !== undefined && o.before !== null) url += "&before=" + encodeURIComponent(o.before);
+  if (o.after !== undefined && o.after !== null) url += "&after=" + encodeURIComponent(o.after);
+  if (o.match !== undefined && o.match !== null) url += "&match=" + encodeURIComponent(o.match);
+  return request(url);
+}
+
 // 上传 PDF：用 XHR 才能拿到进度，仍是原生 API
 export function uploadPdf(file, onProgress) {
   return new Promise((resolve, reject) => {

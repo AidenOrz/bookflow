@@ -1,11 +1,14 @@
 """webui.views — 裁决/QA/报告/图示投影、PDF 探测与参数/命令行组装。"""
 import argparse
 import os
+import posixpath
 import re
 import shutil
 import subprocess
 import sys
 import urllib.parse
+import xml.etree.ElementTree as ET
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -379,6 +382,472 @@ def figures_view(run_root, run_id):
                 "page_url": page_url,
             })
     return {"items": out}
+
+
+_EPUB_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+}
+_OPS_TYPE = "{http://www.idpf.org/2007/ops}type"
+
+
+def _local_tag(tag):
+    if not tag:
+        return ""
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _epub_spine_xhtmls(z):
+    """按 OPF spine 顺序列出 EPUB 内章节 XHTML 路径（跳过 nav 与 cover）。"""
+    names = set(z.namelist())
+    ordered = []
+    try:
+        opf_path = ""
+        if "META-INF/container.xml" in names:
+            c_root = ET.fromstring(z.read("META-INF/container.xml"))
+            for el in c_root.iter():
+                if _local_tag(el.tag) == "rootfile" and el.get("full-path"):
+                    opf_path = el.get("full-path")
+                    break
+        if opf_path and opf_path in names:
+            opf_root = ET.fromstring(z.read(opf_path))
+            opf_dir = posixpath.dirname(opf_path)
+            manifest_map = {}
+            nav_ids = set()
+            for el in opf_root.iter():
+                if _local_tag(el.tag) == "item":
+                    iid = el.get("id") or ""
+                    href = urllib.parse.unquote((el.get("href") or "").split("#")[0])
+                    if not iid or not href:
+                        continue
+                    rel = posixpath.normpath(posixpath.join(opf_dir, href)) if opf_dir else posixpath.normpath(href)
+                    mtype = (el.get("media-type") or "").lower()
+                    props = (el.get("properties") or "").split()
+                    if "nav" in props:
+                        nav_ids.add(iid)
+                    if mtype in ("application/xhtml+xml", "text/html") or rel.lower().endswith((".xhtml", ".html")):
+                        manifest_map[iid] = rel
+            for el in opf_root.iter():
+                if _local_tag(el.tag) == "itemref":
+                    idref = el.get("idref") or ""
+                    if not idref or idref in nav_ids:
+                        continue
+                    path = manifest_map.get(idref)
+                    if not path or path not in names:
+                        continue
+                    if posixpath.basename(path).lower() in ("nav.xhtml", "cover.xhtml"):
+                        continue
+                    if path not in ordered:
+                        ordered.append(path)
+    except Exception:
+        ordered = []
+
+    if ordered:
+        return ordered
+
+    for n in sorted(names):
+        low = n.lower()
+        if not low.endswith((".xhtml", ".html")):
+            continue
+        if posixpath.basename(low) in ("nav.xhtml", "cover.xhtml"):
+            continue
+        ordered.append(n)
+    return ordered
+
+
+def _collect_footnotes(root):
+    """解析章节内的 <aside epub:type="footnote">，返回 {id: {id, num, text}}。"""
+    notes = {}
+    for el in root.iter():
+        if _local_tag(el.tag) != "aside":
+            continue
+        cls = (el.get("class") or "").split()
+        if el.get(_OPS_TYPE) != "footnote" and "footnote" not in cls:
+            continue
+        fid = (el.get("id") or "").strip()
+        if not fid:
+            continue
+        num = ""
+        buf = [el.text or ""]
+
+        def walk(node):
+            nonlocal num
+            for child in node:
+                ccls = (child.get("class") or "").split()
+                if child.get("role") == "doc-backlink" or "fnback" in ccls:
+                    if not num:
+                        num = "".join(child.itertext()).strip()
+                    if child.tail:
+                        buf.append(child.tail)
+                    continue
+                buf.append(child.text or "")
+                walk(child)
+                if child.tail:
+                    buf.append(child.tail)
+
+        walk(el)
+        txt = re.sub(r"\s+", " ", "".join(buf)).strip()
+        notes[fid] = {"id": fid, "num": num, "text": txt}
+    return notes
+
+
+def _extract_inlines(el, ref_ids):
+    """把 XML 节点转为安全只读行内 token 列表，并记录引用到的脚注 id。"""
+    tokens = []
+
+    def emit(t, text, fid=""):
+        if not text:
+            return
+        if t == "text" and tokens and tokens[-1]["t"] == "text":
+            tokens[-1]["text"] += text
+        else:
+            tok = {"t": t, "text": text}
+            if fid:
+                tok["id"] = fid
+            tokens.append(tok)
+
+    def walk(node, kind="text"):
+        if node.text:
+            emit(kind, node.text)
+        for child in node:
+            ctag = _local_tag(child.tag)
+            href = child.get("href") or ""
+            cls = (child.get("class") or "").split()
+            is_fn = ctag == "a" and (
+                child.get(_OPS_TYPE) == "noteref"
+                or "fnref" in cls
+                or href.startswith("#fn-")
+            )
+            if is_fn:
+                nid = href.partition("#")[2] if "#" in href else href.lstrip("#")
+                txt = "".join(child.itertext()).strip()
+                if nid and nid not in ref_ids:
+                    ref_ids.append(nid)
+                tokens.append({"t": "fnref", "text": txt, "id": nid})
+            elif ctag in ("strong", "b"):
+                walk(child, "strong")
+            elif ctag in ("em", "i"):
+                walk(child, "em")
+            elif ctag == "code":
+                walk(child, "code")
+            elif ctag == "sup":
+                walk(child, "sup")
+            elif ctag == "sub":
+                walk(child, "sub")
+            elif ctag == "br":
+                emit("text", "\n")
+            else:
+                walk(child, kind)
+            if child.tail:
+                emit(kind, child.tail)
+
+    walk(el, "text")
+    return tokens
+
+
+def _img_url_for_epub(run_root, run_id, src, xhtml_path, zip_names):
+    clean = urllib.parse.unquote((src or "").split("#")[0].split("?")[0]).strip()
+    if not clean:
+        return ""
+    basename = posixpath.basename(clean)
+    if basename:
+        local_img = os.path.join(paths.images_dir(run_root), basename)
+        if os.path.isfile(local_img):
+            return "/api/runs/%s/images?name=%s" % (
+                urllib.parse.quote(run_id), urllib.parse.quote(basename))
+    xdir = posixpath.dirname(xhtml_path)
+    member = posixpath.normpath(posixpath.join(xdir, clean)) if xdir else posixpath.normpath(clean)
+    if member in zip_names:
+        return "/api/runs/%s/epub/asset?path=%s" % (
+            urllib.parse.quote(run_id), urllib.parse.quote(member))
+    return ""
+
+
+def _is_footnote_node(el):
+    tag = _local_tag(el.tag)
+    cls = (el.get("class") or "").split()
+    ops = el.get(_OPS_TYPE) or ""
+    if tag == "section" and (ops == "footnotes" or "footnotes" in cls):
+        return True
+    if tag == "aside" and (ops == "footnote" or "footnote" in cls):
+        return True
+    return False
+
+
+def _chapter_blocks(root):
+    """提取章节正文块级节点（排除脚注容器）。"""
+    body = next((e for e in root.iter() if _local_tag(e.tag) == "body"), None)
+    if body is None:
+        return []
+    chapter_sec = None
+    for child in body:
+        if _local_tag(child.tag) == "section" and child.get(_OPS_TYPE) == "chapter":
+            chapter_sec = child
+            break
+    if chapter_sec is None:
+        for el in body.iter():
+            if el is not body and _local_tag(el.tag) == "section" and el.get(_OPS_TYPE) == "chapter":
+                chapter_sec = el
+                break
+    container = chapter_sec if chapter_sec is not None else body
+    return [c for c in container if not _is_footnote_node(c)]
+
+
+def _block_img_names(el):
+    out = []
+    if _local_tag(el.tag) == "img":
+        nodes = [el]
+    else:
+        nodes = [im for im in el.iter() if _local_tag(im.tag) == "img"]
+    for im in nodes:
+        src = (im.get("src") or "").strip()
+        clean = urllib.parse.unquote(src.split("#")[0].split("?")[0])
+        bn = posixpath.basename(clean)
+        if bn:
+            out.append(bn)
+    return out
+
+
+def _serialize_block(el, idx, target_name, is_target, run_root, run_id, xhtml_path, zip_names, ref_ids):
+    tag = _local_tag(el.tag)
+    if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+        return {
+            "index": idx,
+            "kind": "heading",
+            "level": int(tag[1]),
+            "inlines": _extract_inlines(el, ref_ids),
+            "is_target": is_target,
+        }
+
+    imgs = [el] if tag == "img" else [im for im in el.iter() if _local_tag(im.tag) == "img"]
+    if tag in ("figure", "img") or (is_target and imgs):
+        chosen = None
+        for im in imgs:
+            src = (im.get("src") or "").strip()
+            bn = posixpath.basename(urllib.parse.unquote(src.split("#")[0].split("?")[0]))
+            if bn == target_name:
+                chosen = im
+                break
+        if chosen is None and imgs:
+            chosen = imgs[0]
+        src = (chosen.get("src") or "").strip() if chosen is not None else ""
+        alt = (chosen.get("alt") or "").strip() if chosen is not None else ""
+        bn = posixpath.basename(urllib.parse.unquote(src.split("#")[0].split("?")[0])) if src else ""
+        cap_el = next((c for c in el.iter() if _local_tag(c.tag) == "figcaption"), None)
+        caption = re.sub(r"\s+", " ", "".join(cap_el.itertext())).strip() if cap_el is not None else ""
+        url = _img_url_for_epub(run_root, run_id, src, xhtml_path, zip_names) if src else ""
+        return {
+            "index": idx,
+            "kind": "figure",
+            "name": bn,
+            "src": src,
+            "url": url,
+            "alt": alt,
+            "caption": caption,
+            "is_target": is_target,
+        }
+
+    tbl_el = el if tag == "table" else (
+        next((c for c in el if _local_tag(c.tag) == "table"), None) if tag == "div" else None
+    )
+    if tbl_el is not None:
+        headers = []
+        rows = []
+        thead = next((c for c in tbl_el if _local_tag(c.tag) == "thead"), None)
+        if thead is not None:
+            tr = next((c for c in thead if _local_tag(c.tag) == "tr"), None)
+            if tr is not None:
+                headers = [re.sub(r"\s+", " ", "".join(c.itertext())).strip()
+                           for c in tr if _local_tag(c.tag) in ("th", "td")]
+        tbody_containers = [c for c in tbl_el if _local_tag(c.tag) == "tbody"]
+        tr_nodes = []
+        if tbody_containers:
+            for tb in tbody_containers:
+                tr_nodes.extend(c for c in tb if _local_tag(c.tag) == "tr")
+        else:
+            tr_nodes = [c for c in tbl_el if _local_tag(c.tag) == "tr"]
+        raw_rows = []
+        for tr in tr_nodes:
+            cells = [c for c in tr if _local_tag(c.tag) in ("th", "td")]
+            raw_rows.append(([re.sub(r"\s+", " ", "".join(c.itertext())).strip() for c in cells],
+                             all(_local_tag(c.tag) == "th" for c in cells) if cells else False))
+        if not headers and len(raw_rows) > 1 and raw_rows[0][1]:
+            headers = raw_rows[0][0]
+            rows = [r[0] for r in raw_rows[1:]]
+        else:
+            rows = [r[0] for r in raw_rows]
+        return {
+            "index": idx,
+            "kind": "table",
+            "headers": headers,
+            "rows": rows,
+            "is_target": is_target,
+        }
+
+    if tag == "pre":
+        return {
+            "index": idx,
+            "kind": "pre",
+            "text": "".join(el.itertext()),
+            "is_target": is_target,
+        }
+    if tag == "aside":
+        return {
+            "index": idx,
+            "kind": "endnote",
+            "inlines": _extract_inlines(el, ref_ids),
+            "is_target": is_target,
+        }
+    if tag == "blockquote":
+        return {
+            "index": idx,
+            "kind": "blockquote",
+            "inlines": _extract_inlines(el, ref_ids),
+            "is_target": is_target,
+        }
+    return {
+        "index": idx,
+        "kind": "p",
+        "inlines": _extract_inlines(el, ref_ids),
+        "is_target": is_target,
+    }
+
+
+def epub_context_view(run_root, run_id, name, before=3, after=3, match=0):
+    """在当前 run 最新 EPUB 中查找图片所在章节与前后文只读投影。"""
+    target = str(name or "").strip()
+    if not target or "/" in target or "\\" in target or ".." in target or os.path.basename(target) != target:
+        raise ValueError("图片名非法：%r" % (name,))
+    before = max(0, min(20, int(before)))
+    after = max(0, min(20, int(after)))
+    match = max(0, int(match))
+
+    has, epub_path = runs._epub_of(run_root)
+    if not has or not epub_path or not os.path.isfile(epub_path):
+        return {
+            "found": False,
+            "reason": "当前任务还没有生成 EPUB 文件，暂无法预览书中上下文。",
+            "epub_name": "",
+            "target_name": target,
+            "blocks": [],
+            "footnotes": [],
+        }
+
+    epub_name = os.path.basename(epub_path)
+    try:
+        with zipfile.ZipFile(epub_path, "r") as z:
+            zip_names = set(z.namelist())
+            xhtmls = _epub_spine_xhtmls(z)
+            hits = []
+            parsed_cache = {}
+            for xp in xhtmls:
+                try:
+                    root = ET.fromstring(z.read(xp))
+                except Exception:
+                    continue
+                blocks = _chapter_blocks(root)
+                parsed_cache[xp] = (root, blocks)
+                for b_idx, b_el in enumerate(blocks):
+                    if target in _block_img_names(b_el):
+                        hits.append((xp, b_idx))
+    except (zipfile.BadZipFile, OSError) as e:
+        return {
+            "found": False,
+            "reason": "EPUB 文件读取失败：%s" % e,
+            "epub_name": epub_name,
+            "target_name": target,
+            "blocks": [],
+            "footnotes": [],
+        }
+
+    if not hits:
+        return {
+            "found": False,
+            "reason": "当前 EPUB（%s）正文中未引用图片 %s，可能是重跑版面后尚未重新生成 EPUB。" % (epub_name, target),
+            "epub_name": epub_name,
+            "target_name": target,
+            "blocks": [],
+            "footnotes": [],
+        }
+
+    match_idx = min(match, len(hits) - 1)
+    xp, hit_idx = hits[match_idx]
+    root, blocks = parsed_cache[xp]
+
+    chapter_title = ""
+    for b_el in blocks:
+        if _local_tag(b_el.tag) in ("h1", "h2", "h3"):
+            chapter_title = re.sub(r"\s+", " ", "".join(b_el.itertext())).strip()
+            if chapter_title:
+                break
+    if not chapter_title:
+        title_el = next((e for e in root.iter() if _local_tag(e.tag) == "title"), None)
+        if title_el is not None:
+            chapter_title = re.sub(r"\s+", " ", "".join(title_el.itertext())).strip()
+
+    start = max(0, hit_idx - before)
+    end = min(len(blocks) - 1, hit_idx + after)
+    ref_ids = []
+    serialized = []
+    for i in range(start, end + 1):
+        serialized.append(_serialize_block(
+            blocks[i], i, target, i == hit_idx,
+            run_root, run_id, xp, zip_names, ref_ids,
+        ))
+
+    fn_map = _collect_footnotes(root)
+    footnotes = []
+    for fid in ref_ids:
+        note = fn_map.get(fid)
+        if note:
+            footnotes.append(note)
+
+    return {
+        "found": True,
+        "reason": "",
+        "epub_name": epub_name,
+        "chapter_file": xp,
+        "chapter_title": chapter_title,
+        "target_name": target,
+        "match_index": match_idx,
+        "total_matches": len(hits),
+        "block_index": hit_idx,
+        "total_blocks": len(blocks),
+        "range": {"start": start, "end": end},
+        "has_more_before": start > 0,
+        "has_more_after": end < len(blocks) - 1,
+        "blocks": serialized,
+        "footnotes": footnotes,
+    }
+
+
+def epub_asset_bytes(run_root, rel_path):
+    """从当前 run 最新 EPUB 包内读取图片字节（只读兜底）。"""
+    raw = str(rel_path or "").strip().replace("\\", "/")
+    if not raw or raw.startswith("/") or ":" in raw:
+        raise ValueError("非法资源路径")
+    norm = posixpath.normpath(raw)
+    if not norm or norm == "." or norm.startswith("..") or norm.startswith("/"):
+        raise ValueError("非法资源路径")
+    ext = posixpath.splitext(norm)[1].lower()
+    ctype = _EPUB_IMAGE_TYPES.get(ext)
+    if not ctype:
+        raise ValueError("仅支持图片资源扩展名：%s" % ext)
+
+    has, epub_path = runs._epub_of(run_root)
+    if not has or not epub_path or not os.path.isfile(epub_path):
+        return None, None, "当前任务还没有 EPUB 文件"
+    try:
+        with zipfile.ZipFile(epub_path, "r") as z:
+            if norm not in z.namelist():
+                return None, None, "EPUB 中找不到该图片：%s" % norm
+            return z.read(norm), ctype, ""
+    except (zipfile.BadZipFile, OSError, KeyError) as e:
+        return None, None, "读取 EPUB 图片失败：%s" % e
 
 
 def report_view(run_root):

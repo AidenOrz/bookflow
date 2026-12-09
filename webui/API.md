@@ -475,6 +475,39 @@ data: {"job_id":"job-1","status":"done","rc":0}
 ```
 `kind ∈ fig | tbl_img | tbl_text`（`tbl_text` 的 `name` 与 `url` 为空串）。
 
+### GET /api/runs/{id}/epub/context?name=<image_name>[&before=3&after=3&match=0]
+在当前 run 最新的 EPUB 文件中按 spine 顺序查找引用了 `<image_name>`（按 `src` 文件名精确匹配）的章节与块级元素，返回前后各 `before`/`after`（默认 3，钳制 `[0, 20]`）个块的只读结构化投影及本片段引用的脚注。
+
+```json
+{
+  "found": true,
+  "reason": "",
+  "epub_name": "拉康式主体：在语言与享乐之间.epub",
+  "chapter_file": "c001.xhtml",
+  "chapter_title": "第一讲",
+  "target_name": "fig-p033-1.png",
+  "match_index": 0,
+  "total_matches": 1,
+  "block_index": 12,
+  "total_blocks": 48,
+  "range": {"start": 9, "end": 15},
+  "has_more_before": true,
+  "has_more_after": true,
+  "blocks": [
+    {"index": 11, "kind": "p", "inlines": [{"t": "text", "text": "……"}], "is_target": false},
+    {"index": 12, "kind": "figure", "name": "fig-p033-1.png", "src": "images/fig-p033-1.png",
+     "url": "/api/runs/runs/lacan/images?name=fig-p033-1.png", "alt": "图1.1", "caption": "图1.1", "is_target": true}
+  ],
+  "footnotes": [{"id": "fn-1", "num": "1", "text": "注释正文"}]
+}
+```
+
+- `blocks[].kind` ∈ `heading | p | figure | table | pre | endnote | blockquote`。
+- 缺少 `name` 或 `name` 含路径分隔符/`..` 返回 400；无 EPUB 或未找到图片返回 200 + `found: false` + 人话 `reason`。
+
+### GET /api/runs/{id}/epub/asset?path=<rel>
+只读兜底接口：当 EPUB 上下文中的图片不在本地 `images/` 目录时，直接从 EPUB 包内读取图片字节并返回对应 `image/*` MIME 类型。仅允许图片扩展名（`.png/.jpg/.jpeg/.gif/.webp/.svg`），拒绝 `..` 与绝对路径（非法路径返回 400，不存在返回 404）。
+
 ### GET /api/runs/{id}/markdown?path=book.md
 返回纯文本（`text/plain; charset=utf-8`），用于「阅读预览」。
 

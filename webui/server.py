@@ -76,6 +76,8 @@ from webui.views import (                              # noqa: E402
     _suggestion_of,
     build_argv,
     decisions_view,
+    epub_asset_bytes,
+    epub_context_view,
     figures_view,
     plan_view,
     qa_counts,
@@ -597,6 +599,28 @@ class Handler(BaseHTTPRequestHandler):
                 data, "application/epub+zip", 200,
                 {"Content-Disposition": 'attachment; filename="%s"; filename*=UTF-8\'\'%s'
                                         % (_ascii_name(name), urllib.parse.quote(name))})
+
+        if rest == ["epub", "context"] and method == "GET":
+            def _int_q(k, default):
+                v = q.get(k)
+                if v in (None, ""):
+                    return default
+                try:
+                    return int(v)
+                except (TypeError, ValueError):
+                    raise ValueError("参数 %s 必须是整数：%r" % (k, v))
+            return _json(self, epub_context_view(
+                root, rid, q.get("name"),
+                before=_int_q("before", 3),
+                after=_int_q("after", 3),
+                match=_int_q("match", 0),
+            ))
+
+        if rest == ["epub", "asset"] and method == "GET":
+            data, ctype, why = epub_asset_bytes(root, q.get("path"))
+            if data is None:
+                return _err(self, why, 404)
+            return self._send_bytes(data, ctype)
 
         if rest == ["images"] and method == "GET":
             p = _safe_rel(paths.images_dir(root), q.get("name") or "")

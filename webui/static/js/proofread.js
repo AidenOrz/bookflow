@@ -11,7 +11,11 @@ import {
   holdsLease, formatActorBtnLabel, getActiveProfile, loadActorStore,
   saveActorStore, loadLeaseToken, saveLeaseToken, onlyLabel, taskHash
 } from "./proofread/actors.js";
-import { renderEvidence as renderEvidenceView } from "./proofread/evidence.js";
+import {
+  renderEvidence as renderEvidenceView,
+  normalizeGridPrefs, gridStyleOf, activeGridPresetId,
+  remapGridPage, loadGridPrefs, saveGridPrefs
+} from "./proofread/evidence.js";
 import { renderDecide as renderDecideView } from "./proofread/decide.js";
 import {
   openActorModal, openFastAcceptModal, openRuleModal, showPreviewModal
@@ -25,7 +29,13 @@ export {
   actorStringOf,
   holdsLease,
   onlyLabel,
-  taskHash
+  taskHash,
+  normalizeGridPrefs,
+  gridStyleOf,
+  activeGridPresetId,
+  remapGridPage,
+  loadGridPrefs,
+  saveGridPrefs
 };
 
 export function mount(ctx) {
@@ -44,7 +54,7 @@ export function mount(ctx) {
   let mode = "crop";          // crop | page
   let viewMode = "single";    // single | grid
   let gridPage = 0;
-  const GRID_PAGE_SIZE = 36;
+  let gridPrefs = loadGridPrefs();
   let filterText = "";
   let actorStore = loadActorStore();
   let activeProfile = getActiveProfile(actorStore);
@@ -179,12 +189,14 @@ export function mount(ctx) {
   const viewModeSeg = el("div", { class: "segmented" });
   const modeSeg = el("div", { class: "segmented" });
   const zoomSeg = el("div", { class: "segmented" });
+  const gridSizeCtrl = el("div", { class: "pr-grid-ctrl", hidden: true });
   const evidenceBar = el("div", { class: "pr-evidence-bar" },
     evMeta,
     el("span", { class: "spacer" }),
     viewModeSeg,
     modeSeg,
-    zoomSeg
+    zoomSeg,
+    gridSizeCtrl
   );
   const stage = el("div", { class: "pr-stage mode-crop" });
   evidencePane.appendChild(evidenceBar);
@@ -419,9 +431,12 @@ export function mount(ctx) {
     viewModeSeg: viewModeSeg,
     modeSeg: modeSeg,
     zoomSeg: zoomSeg,
+    gridSizeCtrl: gridSizeCtrl,
     decideHost: decideHost,
     local: local,
-    gridPageSize: GRID_PAGE_SIZE,
+    getGridPrefs: () => gridPrefs,
+    setGridPrefsLocal: (next) => { gridPrefs = normalizeGridPrefs(next); },
+    setGridPrefs: (next) => { gridPrefs = saveGridPrefs(next); },
     alive: alive,
     getData: () => data,
     getFlat: () => flat,

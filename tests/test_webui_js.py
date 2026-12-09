@@ -31,7 +31,9 @@ NODE = shutil.which("node")
 # 断言写在 Python 这边：错误信息用 unittest 的格式，比 node 的 assert 好读。
 PROBE = r"""
 import { stripRolePrefixes, cleanActorName, parseLegacyActor,
-         actorStringOf, holdsLease, onlyLabel } from %(mod)s;
+         actorStringOf, holdsLease, onlyLabel,
+         normalizeGridPrefs, gridStyleOf, activeGridPresetId,
+         remapGridPage } from %(mod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
 function roundTrip(name, kind) {
@@ -47,7 +49,11 @@ const out = {
   legacy: %(legacyJs)s.map((s) => parseLegacyActor(s)),
   roundtrip: %(roundTripJs)s.map((pair) => roundTrip(pair[0], pair[1])),
   lease: %(leaseJs)s.map((t) => holdsLease(t[0], t[1], t[2])),
-  onlyLabels: ["eyes", "noise", "all"].map((k) => onlyLabel(k))
+  onlyLabels: ["eyes", "noise", "all"].map((k) => onlyLabel(k)),
+  gridNorm: %(gridNormJs)s.map((x) => normalizeGridPrefs(x)),
+  gridStyle: %(gridStyleJs)s.map((x) => gridStyleOf(x)),
+  gridPreset: %(gridPresetJs)s.map((x) => activeGridPresetId(x)),
+  gridRemap: %(gridRemapJs)s.map((t) => remapGridPage(t[0], t[1], t[2], t[3]))
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -102,6 +108,27 @@ def _probe():
                 [{"active": False, "token": "T", "owner": "人:小王"}, "T", "人:小王"],
                 [{"active": True, "owner": "人:小王"}, "T", "人:小王"],
                 [{"active": True, "owner": "人:小王"}, "T", "人:老王"],
+            ], ensure_ascii=False),
+            "gridNormJs": json.dumps([
+                None,
+                {"cols": "auto", "cardWidth": 999, "imgHeight": 10, "pageSize": 999},
+                {"cols": 99, "cardWidth": 50, "imgHeight": 200, "pageSize": 60},
+                {"cols": "4", "cardWidth": 300, "imgHeight": 150, "pageSize": 12},
+            ], ensure_ascii=False),
+            "gridStyleJs": json.dumps([
+                {"cols": "auto", "cardWidth": 210, "imgHeight": 88, "pageSize": 36},
+                {"cols": "auto", "cardWidth": 400, "imgHeight": 176, "pageSize": 36},
+                {"cols": 4, "cardWidth": 280, "imgHeight": 168, "pageSize": 24},
+            ], ensure_ascii=False),
+            "gridPresetJs": json.dumps([
+                {"cols": "auto", "cardWidth": 210, "imgHeight": 88, "pageSize": 36},
+                {"cols": "auto", "cardWidth": 310, "imgHeight": 120, "pageSize": 36},
+                {"cols": 3, "cardWidth": 280, "imgHeight": 120, "pageSize": 36},
+            ], ensure_ascii=False),
+            "gridRemapJs": json.dumps([
+                [1, 36, 12, 100],
+                [5, 24, 100, 100],
+                [0, 36, 60, 0],
             ], ensure_ascii=False),
         })
     return _PROBE_CACHE["r"]
@@ -247,6 +274,45 @@ class TestOnlyFilterAndEmptyRecovery(unittest.TestCase):
         self.assertIn("showBodyEmpty(", src)
         self.assertIn("seq !== loadSeq", src)
         self.assertIn("const reqOnly = only", src)
+
+
+@unittest.skipUnless(NODE, "node 不在 PATH（前端用例需要它，后端不需要）")
+@unittest.skipUnless(os.path.exists(PROOFREAD_JS), "前端源码不在（只装后端的环境）")
+class TestGridSizePrefs(unittest.TestCase):
+    """网格快扫大小调节：边界钳制、样式映射、预设匹配与分页保持。"""
+
+    def test_normalize_clamps_bounds(self):
+        norm = _probe()["gridNorm"]
+        self.assertEqual(norm[0], {"cols": "auto", "cardWidth": 280, "imgHeight": 120, "pageSize": 36})
+        self.assertEqual(norm[1], {"cols": "auto", "cardWidth": 560, "imgHeight": 72, "pageSize": 36})
+        self.assertEqual(norm[2], {"cols": 6, "cardWidth": 180, "imgHeight": 200, "pageSize": 60})
+        self.assertEqual(norm[3], {"cols": 4, "cardWidth": 300, "imgHeight": 150, "pageSize": 12})
+
+    def test_grid_style_and_presets(self):
+        st = _probe()["gridStyle"]
+        self.assertEqual(st[0]["gridTemplateColumns"], "repeat(auto-fill, minmax(210px, 1fr))")
+        self.assertEqual(st[0]["density"], "compact")
+        self.assertEqual(st[1]["gridTemplateColumns"], "repeat(auto-fill, minmax(400px, 1fr))")
+        self.assertEqual(st[1]["density"], "large")
+        self.assertEqual(st[2]["gridTemplateColumns"], "repeat(4, minmax(0, 1fr))")
+        self.assertEqual(st[2]["imgMaxHeight"], "168px")
+        self.assertEqual(_probe()["gridPreset"], ["compact", "", ""])
+
+    def test_remap_page_preserves_item_position(self):
+        # 原第 1 页（第 36 条起）切到每页 12 条 -> 第 3 页
+        # 原第 5 页（第 120 条起）总 100 条切到每页 100 条 -> 钳制到末页 0
+        self.assertEqual(_probe()["gridRemap"], [3, 0, 0])
+
+    def test_output_and_evidence_safety_guards(self):
+        output_js = os.path.join(ROOT, "webui", "static", "js", "output.js")
+        evidence_js = os.path.join(ROOT, "webui", "static", "js", "proofread", "evidence.js")
+        with open(output_js, encoding="utf-8") as f:
+            out_src = f.read()
+        self.assertIn("getEpubContext", out_src)
+        self.assertNotIn("innerHTML", out_src)
+        with open(evidence_js, encoding="utf-8") as f:
+            ev_src = f.read()
+        self.assertIn("applyGridStyle(", ev_src)
 
 
 if __name__ == "__main__":
