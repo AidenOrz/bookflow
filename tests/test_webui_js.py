@@ -32,6 +32,7 @@ NODE = shutil.which("node")
 PROBE = r"""
 import { stripRolePrefixes, cleanActorName, parseLegacyActor,
          actorStringOf, holdsLease, onlyLabel,
+         resolveEvidenceView,
          normalizeGridPrefs, gridStyleOf, activeGridPresetId,
          remapGridPage } from %(mod)s;
 
@@ -53,7 +54,8 @@ const out = {
   gridNorm: %(gridNormJs)s.map((x) => normalizeGridPrefs(x)),
   gridStyle: %(gridStyleJs)s.map((x) => gridStyleOf(x)),
   gridPreset: %(gridPresetJs)s.map((x) => activeGridPresetId(x)),
-  gridRemap: %(gridRemapJs)s.map((t) => remapGridPage(t[0], t[1], t[2], t[3]))
+  gridRemap: %(gridRemapJs)s.map((t) => remapGridPage(t[0], t[1], t[2], t[3])),
+  evFallback: %(evFallbackJs)s.map((t) => resolveEvidenceView(t[0], t[1]))
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -129,6 +131,13 @@ def _probe():
                 [1, 36, 12, 100],
                 [5, 24, 100, 100],
                 [0, 36, 60, 0],
+            ], ensure_ascii=False),
+            "evFallbackJs": json.dumps([
+                [{"page": "p-088.png", "y0": None}, "crop"],
+                [{"page": "p-088.png", "y0": 100}, "crop"],
+                [{"page": "p-001.png", "y0": 0}, "crop"],
+                [{"page": "", "y0": None}, "crop"],
+                [{"page": "p-088.png", "y0": None}, "page"],
             ], ensure_ascii=False),
         })
     return _PROBE_CACHE["r"]
@@ -313,6 +322,15 @@ class TestGridSizePrefs(unittest.TestCase):
         with open(evidence_js, encoding="utf-8") as f:
             ev_src = f.read()
         self.assertIn("applyGridStyle(", ev_src)
+        self.assertIn("resolveEvidenceView(", ev_src)
+
+    def test_unlocated_item_falls_back_to_page_mode(self):
+        got = _probe()["evFallback"]
+        self.assertEqual(got[0], {"mode": "page", "fallback": True, "hasY0": False, "canCrop": False})
+        self.assertEqual(got[1], {"mode": "crop", "fallback": False, "hasY0": True, "canCrop": True})
+        self.assertEqual(got[2], {"mode": "crop", "fallback": False, "hasY0": True, "canCrop": True})
+        self.assertEqual(got[3], {"mode": "crop", "fallback": False, "hasY0": False, "canCrop": False})
+        self.assertEqual(got[4], {"mode": "page", "fallback": False, "hasY0": False, "canCrop": False})
 
 
 if __name__ == "__main__":

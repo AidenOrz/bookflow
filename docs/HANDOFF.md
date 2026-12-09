@@ -2,6 +2,18 @@
 
 更新时间：2026-12-09
 
+## 2026-12-09（续 4）：未定位条目证据图自动整页回退与 `from_qa` 同行定位修复
+
+1. **校对页未定位条目证据图自动回退整页（`webui/static/js/proofread/evidence.js`、`webui/static/js/proofread.js`）**：
+   - 新增纯函数 `resolveEvidenceView(item, mode)`：当条目缺少 `y0`（如 `y0=null` 的未定位项）但有 `page` 时，在单条精校模式下自动回退为整页原图并禁用「单行切片」按钮（不修改全局 `mode` 偏好，切回已定位条目仍恢复切片模式）；切片加载失败时区分原因并附带「查看整页原图」入口。
+2. **`from_qa()` 同视觉行拼接匹配与 `apply_decisions` 同 `y0` 消歧（`decisions_core/sources.py`、`apply_decisions.py`）**：
+   - 解决脚注编号（如 `[2]`、`[11〕`）与正文在 OCR JSON 中被拆成同视觉行两个文本框时 `from_qa()` 无法匹配 `LOW_SCORE` 片段的问题：单行未命中时调用 `_group_visual_lines()` + `_match_merged_low_score()` 合并同视觉行文本再匹配并定位至对应置信度子框。
+   - `apply_decisions._nearest_line()` 在同一 `y0` 容差内存在多个未占用文本框时，优先选择文本与 `A`（或目标 `want`）匹配的子框，防止同 `y0` 邻框误改。
+3. **实测快照**：
+   - `node --check webui/static/js/proofread.js` / `webui/static/js/proofread/evidence.js` 通过（exit 0）。
+   - `python -X utf8 -m unittest tests.test_webui_js tests.test_decisions tests.test_cli_unify_and_fastfix -v` 全部通过。
+   - 对 `runs/guixun` 只读实跑 `decisions.from_qa('runs/guixun/report/report.json', 'runs/guixun/work/ocr_layout')`：`55` 条全部精准定位，`unlocated` 从 6 条降为 `0`。
+
 ## 2026-12-09（续 3）：画廊 EPUB 上下文预览与网格快扫大小调节
 
 1. **成品页「图示与表格画廊」EPUB 上下文预览（`webui/views.py` / `webui/server.py` / `webui/API.md` / `webui/static/js/{api,output}.js` / `webui/static/css/view-output.css`）**：

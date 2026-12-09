@@ -482,6 +482,91 @@ def from_fix_candidates(report_json_path, ocr_dir=""):
     return _doc(out, queue_from="fix")
 
 
+def _group_visual_lines(plain):
+    """按视觉行（纵坐标相近）对页内文本框分组，组内按 x0 从左到右排列。"""
+    items = []
+    for L in plain:
+        try:
+            y0 = float(L.get("y0") or 0.0)
+            y1 = float(L.get("y1") if L.get("y1") is not None else (y0 + 40.0))
+            x0 = float(L.get("x0") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        h = max(20.0, y1 - y0)
+        yc = (y0 + y1) / 2.0
+        items.append((yc, y0, x0, h, L))
+    items.sort(key=lambda t: (t[0], t[2]))
+
+    groups = []
+    cur = []
+    grp_yc = grp_y0 = grp_h = 0.0
+    for yc, y0, x0, h, L in items:
+        if not cur:
+            cur = [(x0, L)]
+            grp_yc, grp_y0, grp_h = yc, y0, h
+            continue
+        tol_h = max(grp_h, h)
+        if abs(yc - grp_yc) <= 0.5 * tol_h and abs(y0 - grp_y0) <= 0.6 * tol_h:
+            cur.append((x0, L))
+            grp_h = max(grp_h, h)
+        else:
+            cur.sort(key=lambda p: p[0])
+            groups.append([p[1] for p in cur])
+            cur = [(x0, L)]
+            grp_yc, grp_y0, grp_h = yc, y0, h
+    if cur:
+        cur.sort(key=lambda p: p[0])
+        groups.append([p[1] for p in cur])
+    return groups
+
+
+def _match_merged_low_score(plain, snippet, score_val):
+    """当单行文本无法匹配 QA LOW_SCORE 时，按同视觉行合并多框文本后再匹配。"""
+    snip_norm = re.sub(r"\s+", "", snippet or "")
+    if len(snip_norm) < 2:
+        return [], ""
+
+    cand_groups = []
+    for grp in _group_visual_lines(plain):
+        if len(grp) < 2:
+            continue
+        joined = "".join((L.get("t") or "") for L in grp)
+        joined_norm = re.sub(r"\s+", "", joined)
+        if joined_norm.startswith(snip_norm) or snip_norm in joined_norm:
+            cand_groups.append((grp, joined))
+
+    if not cand_groups:
+        return [], ""
+
+    win_grp = win_joined = None
+    if len(cand_groups) == 1:
+        win_grp, win_joined = cand_groups[0]
+    elif score_val is not None:
+        scored = sorted(
+            cand_groups,
+            key=lambda gj: min(abs(float(L.get("s", 1.0)) - score_val) for L in gj[0]),
+        )
+        d0 = min(abs(float(L.get("s", 1.0)) - score_val) for L in scored[0][0])
+        d1 = min(abs(float(L.get("s", 1.0)) - score_val) for L in scored[1][0])
+        if d0 + 0.02 < d1:
+            win_grp, win_joined = scored[0]
+
+    if not win_grp:
+        return [], ""
+
+    if score_val is not None:
+        chosen = min(
+            win_grp,
+            key=lambda L: (abs(float(L.get("s", 1.0)) - score_val), float(L.get("x0") or 0.0)),
+        )
+    else:
+        chosen = min(
+            win_grp,
+            key=lambda L: (float(L.get("s", 1.0)), float(L.get("x0") or 0.0)),
+        )
+    return [chosen], win_joined
+
+
 def from_qa(report_json_path, ocr_dir=""):
     """report.json 的 qa.low_score + qa.short_lines -> decisions。
 
@@ -547,8 +632,15 @@ def from_qa(report_json_path, ocr_dir=""):
                 scored = sorted(cands_l, key=lambda L: abs(float(L.get("s", 1.0)) - score_val))
                 if len(scored) == 1 or abs(float(scored[0].get("s", 1.0)) - score_val) + 0.02 < abs(float(scored[1].get("s", 1.0)) - score_val):
                     cands_l = [scored[0]]
+            merged_text = ""
+            if not cands_l and snippet:
+                cands_l, merged_text = _match_merged_low_score(plain, snippet, score_val)
             matched_lines = cands_l
-            note_desc = "QA 低置信行(%s)：请看图核对，保留选 A 或人工改写选 C" % detail
+            if merged_text:
+                note_desc = "QA 低置信行(%s，同行分段定位：%s)：请看图核对，保留选 A 或人工改写选 C" % (
+                    detail, merged_text[:40])
+            else:
+                note_desc = "QA 低置信行(%s)：请看图核对，保留选 A 或人工改写选 C" % detail
         else:
             snippet = detail.strip()
             matched_lines = [L for L in plain if (L.get("t") or "").strip() == snippet]

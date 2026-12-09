@@ -110,6 +110,22 @@ export function applyGridStyle(gridEl, prefs) {
   gridEl.dataset.density = st.density;
 }
 
+export function resolveEvidenceView(item, mode) {
+  const page = (item && item.page) || "";
+  const y0 = item ? item.y0 : undefined;
+  const hasY0 = y0 !== undefined && y0 !== null && y0 !== "";
+  const wantPage = mode === "page";
+  if (!wantPage && !hasY0 && page) {
+    return { mode: "page", fallback: true, hasY0: false, canCrop: false };
+  }
+  return {
+    mode: wantPage ? "page" : "crop",
+    fallback: false,
+    hasY0: !!hasY0,
+    canCrop: !!(hasY0 && page)
+  };
+}
+
 function wireSegs(ctx) {
   const { viewModeSeg, modeSeg, zoomSeg, gridSizeCtrl } = ctx;
   const viewMode = ctx.getViewMode();
@@ -244,9 +260,16 @@ function wireSegs(ctx) {
     }
   }
   clear(modeSeg);
+  const ev = (!isGrid && typeof ctx.current === "function")
+    ? resolveEvidenceView(ctx.current(), mode)
+    : { mode: mode, fallback: false, hasY0: true, canCrop: true };
   [["crop", "单行切片"], ["page", "整页"]].forEach(([m, label]) => {
+    const dis = m === "crop" && !ev.canCrop;
     modeSeg.appendChild(el("button", {
-      type: "button", class: mode === m ? "active" : "",
+      type: "button",
+      class: ev.mode === m ? "active" : "",
+      disabled: dis,
+      title: dis ? "当前条目未定位到具体行坐标，已自动显示整页" : "",
       onclick: () => { ctx.setMode(m); renderEvidence(ctx); }
     }, label));
   });
@@ -436,7 +459,9 @@ export function renderEvidence(ctx) {
   const item = ctx.current();
   const mode = ctx.getMode();
   const zoom = ctx.getZoom();
-  stage.className = "pr-stage " + (mode === "page" ? "mode-page" : "mode-crop");
+  const ev = resolveEvidenceView(item, mode);
+  const effectiveMode = ev.mode;
+  stage.className = "pr-stage " + (effectiveMode === "page" ? "mode-page" : "mode-crop");
 
   if (!item) {
     evMeta.textContent = "—";
@@ -449,12 +474,24 @@ export function renderEvidence(ctx) {
 
   const page = item.page || "";
   const y0 = item.y0;
-  evMeta.textContent = page + (y0 !== undefined && y0 !== null ? " · y=" + y0 : "");
-
-  const url = mode === "crop" ? cropUrl(taskId, page, y0) : pageUrl(taskId, page);
+  evMeta.textContent = page
+    ? (page + (ev.hasY0 ? " · y=" + y0 : " · 未定位行（自动整页）"))
+    : "缺少页码";
 
   const wrap = el("div", { class: "pr-shot-wrap" });
   const holder = el("div", { class: "pr-shot-holder" });
+
+  if (!page) {
+    holder.appendChild(el("div", { class: "pr-shot-fail" },
+      el("div", { class: "empty-title", text: "证据图不可用" }),
+      el("div", { class: "empty-desc", text: "该条目缺少页码，无法加载原页图。" })
+    ));
+    wrap.appendChild(holder);
+    stage.appendChild(wrap);
+    return;
+  }
+
+  const url = effectiveMode === "crop" ? cropUrl(taskId, page, y0) : pageUrl(taskId, page);
 
   // 缩放：100% 就是「铺满证据区」。切片图本来就窄，再按自然尺寸显示会看不清，
   // 所以 crop 模式 100% = 容器宽度；page 模式 100% = 原始像素宽度（放大后才滚动）。
@@ -462,20 +499,33 @@ export function renderEvidence(ctx) {
     class: "pr-shot",
     src: url,
     alt: page + " 证据图",
-    style: mode === "crop"
+    style: effectiveMode === "crop"
       ? { width: Math.round(zoom * 100) + "%" }
       : { width: Math.round(zoom * 100) + "%" }
   });
   img.addEventListener("error", () => {
     if (!ctx.alive()) return;
     clear(holder);
+    const acts = el("div", { class: "pr-empty-actions" });
+    if (effectiveMode === "crop") {
+      acts.appendChild(el("button", {
+        class: "btn btn-sm btn-primary", type: "button",
+        onclick: () => { ctx.setMode("page"); renderEvidence(ctx); }
+      }, "查看整页原图"));
+    }
+    acts.appendChild(el("button", {
+      class: "btn btn-sm", type: "button",
+      onclick: () => { renderEvidence(ctx); }
+    }, "重试"));
     holder.appendChild(el("div", { class: "pr-shot-fail" },
       el("div", { class: "empty-title", text: "证据图不可用" }),
-      el("div", { class: "empty-desc", text: "这一页的图片可能还没渲染，或该条目缺少页码。" }),
-      el("button", {
-        class: "btn btn-sm", type: "button",
-        onclick: () => { renderEvidence(ctx); }
-      }, "重试")
+      el("div", {
+        class: "empty-desc",
+        text: effectiveMode === "crop"
+          ? "无法裁出该行切片（页图可能未渲染，或该行坐标与当前 OCR 不一致）。"
+          : "这一页的原图可能尚未渲染，或页码文件不存在。"
+      }),
+      acts
     ));
   });
   holder.appendChild(img);
@@ -485,9 +535,11 @@ export function renderEvidence(ctx) {
   // 拿「文字层 vs OCR」当独立 OCR 分歧看，正是上一轮栽过的坑。
   const engines = engineCaption(ctx.getData());
   wrap.appendChild(el("div", { class: "pr-shot-hint" },
-    el("span", { text: mode === "crop"
-      ? "原页局部截图 · 请以原图字形为准"
-      : "原页整页（可拖动查看）· 请以原图字形为准" }),
+    el("span", { text: ev.fallback
+      ? "未定位到具体行坐标，已自动显示整页原图 · 请以原图字形为准"
+      : (effectiveMode === "crop"
+        ? "原页局部截图 · 请以原图字形为准"
+        : "原页整页（可拖动查看）· 请以原图字形为准") }),
     engines ? el("span", { class: "faint", text: " ｜ " + engines }) : null
   ));
   stage.appendChild(wrap);

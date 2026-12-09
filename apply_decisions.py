@@ -214,7 +214,10 @@ def plan(doc, src, y_tol=None, require_single_segment=None):
                               old="", new="", line=None,
                               reason="裁决没有 y0（%s）" % (e.get("note") or "未定位")))
             continue
-        idx, L, dist = _nearest_line(lines, float(y0), y_tol, claimed.setdefault(page, set()))
+        idx, L, dist = _nearest_line(
+            lines, float(y0), y_tol, claimed.setdefault(page, set()),
+            expect_a=(e.get("A") or ""), expect_want=want,
+        )
         if L is None:
             items.append(dict(kind="missing", entry=e, page=page, path=path,
                               old="", new="", line=None,
@@ -246,9 +249,11 @@ def plan(doc, src, y_tol=None, require_single_segment=None):
     return items, pages
 
 
-def _nearest_line(lines, y0, tol, claimed):
-    """在页内按 y0 找最近的一行（未被占用）。返回 (下标, 行, 距离)。"""
+def _nearest_line(lines, y0, tol, claimed, expect_a="", expect_want=""):
+    """在页内按 y0 找最近的一行（未被占用）。同 y0 多框时优先文本匹配。返回 (下标, 行, 距离)。"""
     best = (None, None, None)
+    best_rank = None
+    has_expect = bool(expect_a or expect_want)
     for i, L in enumerate(lines):
         if i in claimed:
             continue
@@ -258,7 +263,14 @@ def _nearest_line(lines, y0, tol, claimed):
             continue
         if d > tol:
             continue
-        if best[2] is None or d < best[2]:
+        if has_expect:
+            t = L.get("t") or ""
+            txt_miss = 0 if (t == expect_a or t == expect_want) else 1
+            rank = (txt_miss, round(d, 4))
+        else:
+            rank = (0, d)
+        if best_rank is None or rank < best_rank:
+            best_rank = rank
             best = (i, L, d)
     if best[1] is None:
         # 一个都没命中时也要给出"最近差多少"，方便人判断是页对错了还是 y0 漂了

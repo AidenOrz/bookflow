@@ -13,6 +13,7 @@ import {
 } from "./proofread/actors.js";
 import {
   renderEvidence as renderEvidenceView,
+  resolveEvidenceView,
   normalizeGridPrefs, gridStyleOf, activeGridPresetId,
   remapGridPage, loadGridPrefs, saveGridPrefs
 } from "./proofread/evidence.js";
@@ -30,6 +31,7 @@ export {
   holdsLease,
   onlyLabel,
   taskHash,
+  resolveEvidenceView,
   normalizeGridPrefs,
   gridStyleOf,
   activeGridPresetId,

@@ -216,6 +216,47 @@ class TestDecisionsExtensions(_Tmp):
         self.assertIn("p-001.png@300", q_by_key)
         self.assertEqual(q_by_key["p-001.png@300"]["A"], "残字")
 
+    def test_from_qa_merged_visual_line_and_apply_same_y0_disambiguation(self):
+        import apply_decisions as ap
+        root = os.path.join(self.d, "qa-merged")
+        ocr_d = os.path.join(root, "work", "ocr_layout")
+        rep_d = os.path.join(root, "report")
+        os.makedirs(ocr_d, exist_ok=True)
+        os.makedirs(rep_d, exist_ok=True)
+        # 模拟《规训与惩罚》真实形态：同 y0 上注号与正文拆成两框，以及 y0 差 3.4px + 全角空格拼接
+        _write_page_json(ocr_d, "p-001.png", [
+            {"x0": 200, "y0": 2775.0, "x1": 270, "y1": 2835.0, "t": "[2]", "s": 0.7957},
+            {"x0": 280, "y0": 2775.0, "x1": 1600, "y1": 2832.0, "t": "在此，我无须再详述本书从吉尔斯·德吕兹", "s": 0.999},
+            {"x0": 200, "y0": 2479.0, "x1": 265, "y1": 2541.0, "t": "(2〕", "s": 0.795},
+            {"x0": 285, "y0": 2482.4, "x1": 1580, "y1": 2538.0, "t": "Masson，139。反对刑罚劳役的理由是", "s": 0.9996},
+        ])
+        rep_p = os.path.join(rep_d, "report.json")
+        jsonio.write(rep_p, {
+            "qa": {
+                "low_score": [
+                    ["LOW_SCORE", 0, "0.80 [2]在此，我无须再详述本书从吉尔斯·德吕兹"],
+                    ["LOW_SCORE", 0, "0.80 (2〕\u3000Masson，139。反对刑罚劳役的理由是"],
+                ]
+            }
+        }, indent=1)
+
+        dqa = dec.from_qa(rep_p, ocr_d)
+        unloc = [e for e in dqa["decisions"] if e.get("y0") is None]
+        self.assertEqual(unloc, [], "同行拆框的 QA LOW_SCORE 不应再落入未定位")
+        by_key = {e["key"]: e for e in dqa["decisions"]}
+        self.assertEqual(by_key["p-001.png@2775"]["A"], "[2]")
+        self.assertEqual(by_key["p-001.png@2479"]["A"], "(2〕")
+        self.assertIn("同行分段定位", by_key["p-001.png@2775"]["note"])
+
+        # 同 y0=2775.0 上有两个框，回填修改 [2] 时不得误改右侧正文框
+        by_key["p-001.png@2775"]["verdict"] = "C"
+        by_key["p-001.png@2775"]["replacement"] = "〔2〕"
+        items, _pages = ap.plan({"decisions": [by_key["p-001.png@2775"]]}, ocr_d)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["kind"], "apply")
+        self.assertEqual(items[0]["old"], "[2]")
+        self.assertEqual(items[0]["new"], "〔2〕")
+
     def test_homoglyph_candidates_prefers_ocr(self):
         tl_dir = os.path.join(self.d, "ocr_text")
         ocr_dir = os.path.join(self.d, "ocr_fix")
