@@ -31,7 +31,7 @@ NODE = shutil.which("node")
 # 断言写在 Python 这边：错误信息用 unittest 的格式，比 node 的 assert 好读。
 PROBE = r"""
 import { stripRolePrefixes, cleanActorName, parseLegacyActor,
-         actorStringOf, holdsLease } from %(mod)s;
+         actorStringOf, holdsLease, onlyLabel } from %(mod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
 function roundTrip(name, kind) {
@@ -46,7 +46,8 @@ const out = {
   strip: %(stripJs)s.map((s) => stripRolePrefixes(s)),
   legacy: %(legacyJs)s.map((s) => parseLegacyActor(s)),
   roundtrip: %(roundTripJs)s.map((pair) => roundTrip(pair[0], pair[1])),
-  lease: %(leaseJs)s.map((t) => holdsLease(t[0], t[1], t[2]))
+  lease: %(leaseJs)s.map((t) => holdsLease(t[0], t[1], t[2])),
+  onlyLabels: ["eyes", "noise", "all"].map((k) => onlyLabel(k))
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -229,6 +230,23 @@ class TestLeaseOwnership(unittest.TestCase):
         """老数据没有 lease.token 字段时按署名兜底，别把人锁在外面。"""
         self.assertTrue(_probe()["lease"][5], "没有 token 字段时，署名一致算自己")
         self.assertFalse(_probe()["lease"][6], "没有 token 字段时，署名不一致算别人")
+
+
+@unittest.skipUnless(NODE, "node 不在 PATH（前端用例需要它，后端不需要）")
+@unittest.skipUnless(os.path.exists(PROOFREAD_JS), "前端源码不在（只装后端的环境）")
+class TestOnlyFilterAndEmptyRecovery(unittest.TestCase):
+    """分类过滤标签与空态切换恢复三栏的防回归断言。"""
+
+    def test_only_label_translates_noise(self):
+        self.assertEqual(_probe()["onlyLabels"], ["字形差异", "标点空白", "全部"])
+
+    def test_load_decisions_restores_panes_and_guards_race(self):
+        with open(PROOFREAD_JS, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("showBodyPanes()", src)
+        self.assertIn("showBodyEmpty(", src)
+        self.assertIn("seq !== loadSeq", src)
+        self.assertIn("const reqOnly = only", src)
 
 
 if __name__ == "__main__":

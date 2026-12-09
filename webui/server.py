@@ -390,6 +390,7 @@ def decisions_view(run_root, run_id, only="eyes"):
     doc, path = _load_decisions(run_root)
     if doc is None:
         return {"total": 0, "pending": 0, "stats": {}, "groups": [], "unlocated": [],
+                "kind_counts": {"eyes": 0, "noise": 0, "unlocated": 0, "all": 0},
                 "revision": 0, "missing": True,
                 # 没有裁决表 = 没有租约（租约只能住在裁决表里）。这里给 state({})
                 # 而不是省掉这个键：契约里它永远存在，前端不必到处判 undefined。
@@ -404,11 +405,13 @@ def decisions_view(run_root, run_id, only="eyes"):
         stats[v] = stats.get(v, 0) + 1
 
     groups, unlocated = {}, []
+    kind_counts = {"eyes": 0, "noise": 0, "unlocated": 0, "all": 0}
     for e in items:
         kind = mt.classify(e)
         if kind == "same":
             continue
         if kind == "unlocated":
+            kind_counts["unlocated"] += 1
             y0 = e.get("y0")
             unlocated.append({
                 "key": e.get("key"), "page": e.get("page"), "y0": y0,
@@ -422,10 +425,13 @@ def decisions_view(run_root, run_id, only="eyes"):
                 "by": e.get("by") or "", "at": e.get("at") or "",
             })
             continue
+        if kind in ("eyes", "noise"):
+            kind_counts[kind] += 1
         if only != "all" and kind != only:
             continue
         g = mt.group_of(e)
         groups.setdefault(g, []).append(e)
+    kind_counts["all"] = kind_counts["eyes"] + kind_counts["noise"] + kind_counts["unlocated"]
 
     out = []
     for g, rows in groups.items():
@@ -436,7 +442,8 @@ def decisions_view(run_root, run_id, only="eyes"):
     # 这里再兜一次底：宁可少显示，也不能让前端把同一行提交两次）
     return {"total": len(items),
             "pending": sum(1 for e in items if (e.get("verdict") or "?") == "?"),
-            "stats": stats, "groups": out, "unlocated": unlocated,
+            "stats": stats, "kind_counts": kind_counts,
+            "groups": out, "unlocated": unlocated,
             # 这份队列是哪两个引擎对出来的。人判之前必须先知道这件事——
             # 拿「文字层 vs OCR」的队列当独立 OCR 分歧看，正是上一轮踩过的坑。
             "source": doc.get("source") or {},

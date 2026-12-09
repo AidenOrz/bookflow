@@ -201,6 +201,12 @@ function plainSide(text) {
   return document.createTextNode(text === null || text === undefined ? "" : String(text));
 }
 
+// 分类过滤标签：导出供测试和空态提示统一使用
+const ONLY_LABELS = { eyes: "字形差异", noise: "标点空白", all: "全部" };
+export function onlyLabel(only) {
+  return ONLY_LABELS[only] || String(only || "全部");
+}
+
 // 任务 id 可能含斜杠，逐段编码
 export function taskHash(id, view) {
   const parts = String(id || "").split("/").map(encodeURIComponent).join("/");
@@ -231,6 +237,7 @@ export function mount(ctx) {
   let leaseToken = loadLeaseToken(taskId);
   let alive = () => ctx.alive();
   let es = null;
+  let loadSeq = 0;            // 递增请求序号：防止慢返回覆盖较新的分类切换
 
   const local = new Map();    // key -> {verdict, replacement}
   const groupDone = new Set(); // 整组已采纳的组名
@@ -276,7 +283,9 @@ export function mount(ctx) {
   const onlySeg = el("div", { class: "segmented" });
   function wireOnlySeg() {
     clear(onlySeg);
+    const counts = (data && data.kind_counts) || null;
     [["eyes", "字形差异"], ["noise", "标点空白"], ["all", "全部"]].forEach(([v, label]) => {
+      const text = counts ? (label + " (" + fmt.num(Number(counts[v] || 0)) + ")") : label;
       onlySeg.appendChild(el("button", {
         type: "button", class: only === v ? "active" : "",
         onclick: () => {
@@ -289,7 +298,7 @@ export function mount(ctx) {
           stage.appendChild(skeleton(5));
           loadDecisions().catch((err) => toast(describeError(err), "error", 9000));
         }
-      }, label));
+      }, text));
     });
   }
   wireOnlySeg();
@@ -315,7 +324,25 @@ export function mount(ctx) {
   const groupsPane = el("div", { class: "pr-pane" });
   const evidencePane = el("div", { class: "pr-pane pr-pane-evidence" });
   const decidePane = el("div", { class: "pr-pane pr-pane-decide" });
+  const emptyWrap = el("div", { class: "pr-emptywrap" });
   const body = el("div", { class: "pr-body" }, groupsPane, evidencePane, decidePane);
+
+  // 空态与三栏切换必须可逆：过去 clear(body) 把三栏卸载后从不重新挂回，
+  // 切到 0 条的「标点空白」再切回「字形差异」时所有条目会永远不可见。
+  function showBodyPanes() {
+    if (groupsPane.parentNode !== body || emptyWrap.parentNode === body) {
+      clear(body);
+      body.appendChild(groupsPane);
+      body.appendChild(evidencePane);
+      body.appendChild(decidePane);
+    }
+  }
+  function showBodyEmpty(card) {
+    clear(emptyWrap);
+    emptyWrap.appendChild(card);
+    clear(body);
+    body.appendChild(emptyWrap);
+  }
 
   root.appendChild(topBar);
   root.appendChild(banner);
@@ -1808,21 +1835,23 @@ export function mount(ctx) {
   }
 
   function loadDecisions() {
-    return getDecisions(taskId, only).then((doc) => {
-      if (!alive()) return;
+    const reqOnly = only;
+    const seq = ++loadSeq;
+    return getDecisions(taskId, reqOnly).then((doc) => {
+      if (!alive() || seq !== loadSeq) return;
       data = doc || {};
       baseRevision = Number((data && data.revision) || 0);
       allFlat = buildFlat(data);
       rebuildFilteredFlat();
       if (index >= flat.length) index = 0;
       currentGroup = "全部";
-      renderAll();
-      showBanner();
+      wireOnlySeg();
       if (!allFlat.length) {
-        // 空态要**跨满三栏**：.pr-body 是 grid，直接 append 一个 div 会落在第一列
-        // （实测被挤进 200px 的分组栏，正文竖排成一行三个字）。
-        clear(body);
+        showBanner();
+        refreshProgress();
         const isMissing = !!(data && (data.missing || !data.total));
+        const counts = (data && data.kind_counts) || {};
+        const lbl = onlyLabel(reqOnly);
         const genBtn = el("button", {
           class: "btn btn-primary", type: "button",
           onclick: async (ev) => {
@@ -1841,25 +1870,43 @@ export function mount(ctx) {
             }
           }
         }, "生成校对清单 (audit/fix)");
-        body.appendChild(el("div", { class: "pr-emptywrap" },
+        const switchTo = (targetOnly) => {
+          only = targetOnly;
+          index = 0;
+          currentGroup = "全部";
+          wireOnlySeg();
+          loadDecisions().catch((err) => toast(describeError(err), "error", 9000));
+        };
+        showBodyEmpty(
           emptyState(
-            isMissing ? "这本书还没有校对清单" : "当前筛选下没有待校对条目",
+            isMissing ? "这本书还没有校对清单" : ("「" + lbl + "」分类下没有条目"),
             isMissing
               ? "纯扫描书没有 PDF 文字层，无需跑「核对」；点击下方按钮即可汇总形近字审核（audit）、修复候选（fix）与质检异常生成校对清单。"
-              : "当前「" + (only === "eyes" ? "字形差异" : only) + "」分类下没有条目，可切换到「全部」查看或重新汇总校对清单。",
+              : "当前「" + lbl + "」分类下没有条目（共 " + fmt.num(Number(data.total || 0))
+                + " 条其他校对项），可切换回有数据的分类查看或重新汇总校对清单。",
             el("div", { class: "pr-empty-actions" },
-              genBtn,
-              !isMissing && only !== "all"
+              !isMissing && reqOnly !== "eyes" && Number(counts.eyes || 0) > 0
+                ? el("button", {
+                    class: "btn btn-primary", type: "button",
+                    onclick: () => switchTo("eyes")
+                  }, "切回字形差异 (" + fmt.num(Number(counts.eyes || 0)) + ")")
+                : null,
+              !isMissing && reqOnly !== "all"
                 ? el("button", {
                     class: "btn", type: "button",
-                    onclick: () => { only = "all"; wireOnlySeg(); loadDecisions(); }
-                  }, "查看全部分类")
+                    onclick: () => switchTo("all")
+                  }, "查看全部 (" + fmt.num(Number(counts.all || data.total || 0)) + ")")
                 : null,
+              genBtn,
               el("a", { class: "btn btn-ghost", href: taskHash(taskId) }, "回到处理进度")
             )
           )
-        ));
+        );
+        return;
       }
+      showBodyPanes();
+      renderAll();
+      showBanner();
     });
   }
 

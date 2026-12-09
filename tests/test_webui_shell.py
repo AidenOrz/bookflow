@@ -268,6 +268,18 @@ class TestWebuiShellFast(unittest.TestCase):
         self.assertEqual(f2["items"][1]["kind"], "tbl_text")
         self.assertEqual(f2["items"][1]["url"], "")
 
+    def test_decisions_view_kind_counts_and_empty_noise(self):
+        _mk_run(self.tmp, "run-a", lines=2)
+        st_eyes, d_eyes = _in_mem_req("GET", "/api/runs/run-a/decisions?only=eyes")
+        self.assertEqual(st_eyes, 200, d_eyes)
+        self.assertEqual(d_eyes["kind_counts"], {"eyes": 2, "noise": 0, "unlocated": 0, "all": 2})
+        self.assertEqual(len(d_eyes["groups"]), 1)
+
+        st_noise, d_noise = _in_mem_req("GET", "/api/runs/run-a/decisions?only=noise")
+        self.assertEqual(st_noise, 200, d_noise)
+        self.assertEqual(d_noise["kind_counts"], {"eyes": 2, "noise": 0, "unlocated": 0, "all": 2})
+        self.assertEqual(d_noise["groups"], [])
+
     def test_decisions_batch_and_rule_scope_book(self):
         root = _mk_run(self.tmp, "run-a", lines=2)
         _, got = _in_mem_req("GET", "/api/runs/run-a/decisions")
