@@ -2,6 +2,18 @@
 
 更新时间：2026-12-09
 
+## 2026-12-09（续 2）：五大单体模块结构拆分
+
+分 6 个独立可验证提交完成仓库内 5 个超千行单体模块的包化/子模块拆分（零新增外部依赖，全部公共 API / CLI 参数 / 测试打桩点兼容）：
+
+- **过期文档断链清理（`b23b3d7`）**：清理 `AGENTS.md` / `README.md` / `docs/` / `make_table.py` 中对 6 份已删除旧文档的引用。
+- **`layout` 子包化（`3864ea0`）**：删除原 `layout.py`（2803 行），拆为 `layout/{__init__,text,heads,figures,notes,toc,assemble}.py` 无环 DAG 子包，`__init__.py` 全量 re-export。
+- **`decisions` 核与门面分离（`840353e`）**：将 `decisions.py`（2531 行）核心迁入 `decisions_core/{__init__,schema,store,sources,collab,rules}.py`，`decisions.py` 保留 CLI、`stdio.utf8_stdio()` 与 patch 透传门面。
+- **`bookflow` CLI 与阶段逻辑分离（`b10feb9`）**：将 `bookflow.py`（2671 行）内部逻辑迁入 `bookflow_lib/{__init__,_facade,env,textlayer_ops,sources,stages,agent_cli}.py`，`bookflow.py` 保留 CLI `main()` 与全量门面。
+- **`webui/server.py` 服务子模块拆分（`a942486`）**：按职责拆出 `webui/jobs.py`、`webui/crops.py` 与 `webui/views.py`，`webui/server.py`（775 行）收敛为 HTTP 路由/SSE 分发与门面，统一 `webui.server`/`server` 双路径共享状态。
+- **`proofread.js` 原生 ES 子模块拆分（`0be7bdb`）**：将 `webui/static/js/proofread.js`（1976 行）拆出 `webui/static/js/proofread/{actors,diff,evidence,decide,modals}.js`，`proofread.js` 收敛为 824 行并保持顶层纯函数对 Node 零 DOM 依赖导出。
+- **全仓收敛状态与验证**：全仓生产代码已无 >1000 行单体文件（最大前五：`status.py` 926 行、`run_ocr2.py` 852 行、`proofread.js` 824 行、`bookflow_lib/stages.py` 804 行、`webui/server.py` 775 行）；`bench.py --fixture --json` 成书双 SHA256 与拆前完全一致且 `epub.validate_errors == 0`，`bookflow.py doctor`、`node --check`（递归全部 JS）与 `tests/run.py --all`（611 passed）全绿。
+
 ## 2026-12-09（续）：接入 Windows 原生 WinRT 第二 OCR、修复校对空分类切换 Bug 与精简 `MEMORY.md`
 
 - **Windows 原生第二 OCR（`run_ocr2.py` / `pagedoc.py` / `bookflow.py` / `status.py` / `runs.py` / `webui/` / `tests/test_winocr.py`）**：

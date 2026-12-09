@@ -63,28 +63,28 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 
 | 文件 | 职责 | 关键点 |
 |---|---|---|
-| `bookflow.py` | CLI 编排 | 阶段入口（含 `apply` 串联、`ocr2`、`disagree`/`decisions --from fix\|qa\|all`、`all` 后置受保护 `decisions` 收敛、`judge` 快采/整组裁决）、**按阶段**依赖自检、OCR 源新鲜度告警、`guard_disagree_source()` 源守卫（按**正文重合率**而非目录名判「这份 OCR 其实来自文字层」，见 §5 第 172 行；`stage_verify` 是**故意**用文字层当 A 侧的，不受此守卫影响） |
+| `bookflow.py` / `bookflow_lib/` | CLI 编排 | 阶段入口与兼容门面（子模块 `env` / `textlayer_ops` / `sources` / `stages` / `agent_cli` / `_facade`，`bookflow.py` 保留 CLI `main()` 与全量 re-export），含 `apply` 串联、`ocr2`、`disagree`/`decisions --from fix\|qa\|all`、`all` 后置受保护 `decisions` 收敛、`judge` 快采/整组裁决、**按阶段**依赖自检、OCR 源新鲜度告警、`guard_disagree_source()` 源守卫（按**正文重合率**而非目录名判「这份 OCR 其实来自文字层」；`stage_verify` 除外） |
 | `run_ocr.py` | 全量 OCR | 多进程；每进程一份引擎实例；GPU 自动用 DirectML |
 | `run_ocr2.py` | **第二 OCR（独立实现）** | 支持 `--engine auto\|winocr\|tesseract`：Windows 默认优先走原生 WinRT `OcrEngine`（`winocr`，零额外安装、持久 PowerShell 会话），不可用或显式指定时走 `tesseract` 5.4 LSTM，均与 rapidocr 的 PP-OCRv6 完全不同实现。词级结果按汉字及双中文标点去空格、拉丁与混排插空格规则聚行，产物走 `pagedoc` 契约，`producer` 记 `winocr`/`tesseract` + `engine` 参数。单页失败不中断整批，但失败比例超 20% 或全失败时非 0 退出。**换引擎重跑（small→medium）不算第二 OCR**：共享字形先验，共同犯的错完全隐形 |
 | `repair.py` | 补识别 | 按「认出字数 ÷ 应有字数 < 0.62」找可疑行，同时对低置信行（`s < 0.85` 且 `elen >= 2`）加 12px 边距单行重识别（`new_score > old_score + 0.08` 且长度合理才采纳） |
 | `run_layout.py` | 版面分析 | PP-DocLayoutV3，给每行加 `region` 字段，并写 `regions[]`（图/表/脚注区），可选增强；`tag_lines(lines, regions, pad=8)` 采用交并比 IoA ≥ 0.5（最小面积优先）+ 中心点兜底 |
 | `textlayer.py` | 文字层抽取 | `pdftotext -bbox` → 页级 JSON；按 **yMax** 聚行、行内空格判据、重复框去重；**叠字图层按字高拆行再合并**（`split_mixed_height_row` + `collapse_duplicate_rows`）；stdout 末尾的 `SUMMARY` 行是 CLI 契约 |
 | `outline.py` | **PDF 书签当目录** | `pypdf` 读 `/Outlines` → `{title, pdf_page, level}`。数字文本（标题不会错、页码精确、层级就是嵌套深度），本地 111 个 PDF 实测 59 个带书签。**只在书签比目录页更详细时才用**——大量书的书签只是「封面/正文」跳板（僧官制度史书签 3 条 vs 目录页 103 条）。不走自写解析器：书签常在 ObjStm 里，读不到时不会报错、只会安静返回空目录 |
-| `layout.py` | 版面与结构 | 去页眉/页码/书脊、同行合并、目录解析（**书签优先、目录页兜底**）、顺序匹配/书签锚行、合段；多框图元合并（`_merge_figure_boxes` 吸收内部/紧邻 `vision_footnote` 子标签并从脚注提取排除）、图题/表题去重绑定与 `gone` 消费、表格与插图命名隔离（`tbl-p%03d-%d.png` vs `fig-p%03d-%d.png`）与 REG+OCR 并集裁框、表格可读性判定，并在 `report.layout.regions.items` 输出画廊索引 |
+| `layout/` | 版面与结构 | 包根 `__init__.py` 对外 API 零改动，内部按流水线切为无环子模块（`text` / `heads` / `figures` / `notes` / `toc` / `assemble`）：去页眉/页码/书脊、同行合并、目录解析（**书签优先、目录页兜底**）、顺序匹配/书签锚行、合段；多框图元合并（`_merge_figure_boxes` 吸收内部/紧邻 `vision_footnote` 子标签并从脚注提取排除）、图题/表题去重绑定与 `gone` 消费、表格与插图命名隔离（`tbl-p%03d-%d.png` vs `fig-p%03d-%d.png`）与 REG+OCR 并集裁框、表格可读性判定，并在 `report.layout.regions.items` 输出画廊索引 |
 | `fix.py` | 形近字修正 | `AUTO_RULES`（整词级，错写法本身不是词）+ `CAND_RULES`（单字级，带排除表，非 `conservative` 时会落笔）；统计净改动；`--conservative-fix` 可让单字级只出候选。另有 `dash_candidates()`：破折号被认成「一一」的候选，**单独一组、任何模式都不落笔**（「一一」本身是合法词，误改风险高） |
 | `qa.py` | 质检闸门 | 空缺页、短行、低置信、段落异常、跨页断裂；`check_dashes()` 做破折号比例体检（「一一」反超「——」一个量级时标 `DASH_SUSPECT`，只告警不改正文）。合法搭配按**位置**扣除、每个「一一」至多扣一次（按词逐个 `count` 会让「一一数出」被扣两次，把真破折号一起吞掉） |
 | `audit.py` | 替换型错字候选 | 词表归属 + 形近字置换（`CONFUSE` 已去重并扩充高频形近字对）+ 边界判据 + 全书高频否决 |
 | `make_review.py` | 候选图 | 把可疑行从原图裁出拼成对照图，供人工/VLM 裁决 |
 | `disagree.py` | **双引擎**分歧 | 两版 OCR 交叉比对（`_align_lines_by_y` 先做几何行对齐再走序列匹配降噪），词频强弱比判胜负。跑完**内置分桶**（复用 `split_disagree.classify`）：`.han` 进人工队列、`.symbol`/`.align` 只作诊断。输出 `{"source":..., "candidates":[...]}`，source 记两侧目录/引擎身份/命令行，`load_any` 会带进裁决表；两侧同引擎时 `warn_if_not_two_engines()` 告警 |
 | `apply_decisions.py` | 裁决回填 | 读 `decisions.json`，`key=page@y0` 稳定主键；**默认 dry-run**；整行覆盖支持多差异段；时间戳备份目录；三态判定（apply/already/missing）保证幂等 |
-| `decisions.py` | 裁决表适配与协同内核 | `from_disagree`/`from_audit`/`from_fix_candidates`/`from_qa`/`from_queue`/`homoglyph_candidates`/`merge`，把候选统一成 `decisions.json`；`find_cross_line()` 与 `_pick_instance()` 定位具体行与实例；`locked()` 跨进程锁文件 + 线程互斥；`submit()`、`accept_confident()`、`apply_group_verdict()` 执行 revision/lease 并发检查、`history` 记录与两次改判自动升 `L3`/`conflict_locked`、停止条件遥测；`preview_rule()`/`apply_rule()`（支持 `scope="decisions"\|"book"` 并持久化至 `book_rules.json`）与 `collab_stats()` |
+| `decisions.py` / `decisions_core/` | 裁决表适配与协同内核 | `decisions.py` 保留 CLI 入口（含 `stdio.utf8_stdio()` 与门面 patch 透传）及 re-export，`decisions_core/` 按职责拆为 `schema` / `store` / `sources` / `collab` / `rules`：`from_disagree`/`from_audit`/`from_fix_candidates`/`from_qa`/`from_queue`/`homoglyph_candidates`/`merge`，把候选统一成 `decisions.json`；`find_cross_line()` 与 `_pick_instance()` 定位具体行与实例；`locked()` 跨进程锁文件 + 线程互斥；`submit()`、`accept_confident()`、`apply_group_verdict()` 执行 revision/lease 并发检查、`history` 记录与两次改判自动升 `L3`/`conflict_locked`、停止条件遥测；`preview_rule()`/`apply_rule()`（支持 `scope="decisions"\|"book"` 并持久化至 `book_rules.json`）与 `collab_stats()` |
 | `make_table.py` | 裁决表 ⇄ 人填表格 | `decisions.json` → Markdown 表格（按词对分组、组头一次定一组），回读只认「行 y0／判定／替换整行」三列；`--import` 校验失败整份不写 |
 | `paths.py` | **布局解析** | 三种布局判定 + 角色到路径的映射。`is_tiered()` **不看 manifest**（见 §2.1）；`backup_dir()` 把备份从被备份目录内部搬到 `work/.backup/` |
 | `manifest.py` | **本次运行的事实源** | `manifest.json` 读写：`input.sha256` 是唯一输入身份、`stages[*].status` 取 ok/degraded/failed/skipped、`params` 供 WebUI 重跑时恢复。缺失/损坏一律返回空骨架，**绝不抛** |
 | `stage_manifest.py` | 阶段记录层 | 把阶段包一层：跑前记 running、跑完按结果记 ok/failed。记录失败只告警，不挡路。换书检测已移到 `bookflow.guard_pdf_identity()`（会 `sys.exit`，不适合放在这一层） |
 | `runs.py` | run 发现与进度 | run id 白名单校验（拒绝绝对路径与路径穿越）、9 阶段状态（manifest 权威 / 旧书推断且标 `inferred`）、进度计算（**failed 不算做完**）、`stage_runnable()`（含 `ocr2`/`disagree`/`decisions`）算「这一阶段现在点运行会不会当场失败」（纯文件系统检查、绝不抛，结果进 `stages[*].can_run/why_not`） |
-| `webui/server.py` | **本地 Web 薄转发壳** | 纯标准库 `http.server` + 手写路由 + SSE。`/api/doctor`、`/api/probe-local`、`/api/runs/{id}/status`、`/api/runs/{id}/figures`、`/api/runs/{id}/decisions/batch`、`POST /apply` 转调 `bookflow.py apply --then ...`、`build_argv` 转发 `--limit-pages`；作业调度与 `kill_tree` 中断；`restore_params()`/`restore_input()`、`record_command()`。契约见 `webui/API.md` |
-| `webui/static/` | **本地 Web 前端** | 原生 ES module，零构建零依赖，浅色主题。五页：任务列表（含顶栏环境自检胶囊）/ 新建任务（支持上传与本机路径探测）/ 处理进度（顶部 `status` 建议卡 + `ocr2`/`disagree`/`decisions` 工具）/ 校对（租约锁定接管、`by`/`at`/`history`/`L3`、整组采用 A/B、高置信快采、全书 L2 规则、网格快扫）/ 成品（图示与表格画廊原页比对、QA 页码跳转、Markdown 排版预览/源码切换）。规范见 [UI-DESIGN.md](UI-DESIGN.md) |
+| `webui/`（`server.py` / `jobs.py` / `crops.py` / `views.py`） | **本地 Web 薄转发壳** | 纯标准库 `http.server` + 手写路由 + SSE；`jobs.py` 承接后台作业队列、`kill_tree`、`build_argv`、`restore_params()`/`restore_input()`、`record_command()`；`crops.py` 承接页面/裁切图响应；`views.py` 承接状态汇总、分歧/裁决视图与批处理转发；`server.py` 保留 HTTP 路由分发与全部 re-export 门面。契约见 `webui/API.md` |
+| `webui/static/` | **本地 Web 前端** | 原生 ES module，零构建零依赖，浅色主题。五页：任务列表（含顶栏环境自检胶囊）/ 新建任务（支持上传与本机路径探测）/ 处理进度（顶部 `status` 建议卡 + `ocr2`/`disagree`/`decisions` 工具）/ 校对（`js/proofread.js` 协调 `js/proofread/{actors,diff,evidence,decide,modals}.js`，租约锁定接管、`by`/`at`/`history`/`L3`、整组采用 A/B、高置信快采、全书 L2 规则、网格快扫）/ 成品（图示与表格画廊原页比对、QA 页码跳转、Markdown 排版预览/源码切换）。规范见 [UI-DESIGN.md](UI-DESIGN.md) |
 | `start-ui.bat` / `bookflow.ps1` | **Windows 一键启动器** | 自动探测 `E:\ocr-venv` / `.venv` / `venv` / `python`，启动 WebUI 或透传 `bookflow.py` CLI 参数 |
 | `tools/migrate_layout.py` | 布局迁移 | 平铺 → 分层，默认预演；`--apply` 写 `.migration-<ts>.json`，`--rollback` 按记录搬回 |
 | `tools/split_disagree.py` | **裁决候选三分类** | 把候选拆成 `han`（汉字差异，进人工队列）/`symbol`（符号、拉丁、数字，词表结构上判不出）/`align`（两版断行错位，不存在「哪个字对」）。判据复用 `make_table.segs`，阈值与 `disagree.judge()` 同口径（>3 跳过）；默认预演，`--prune` 只摘 `status=pending` 且 `verdict='?'` 的条目并先备份 |
@@ -267,44 +267,14 @@ pandoc 3.8 本机可用，实测同一份 `book.md`（556 KB EPUB，0.68 s）它
 - 脚注锚定率受 OCR 制约，不是算法问题：新书 110/243 个有脚注的页面，正文里
   一个圈号都没被识别出来，这些注只能整章排在末尾。
 
-## 8. 模块拆分计划：`layout.py`
+## 8. 大模块拆分架构（已完成）
 
-`layout.py` 现在 **2373 行 / 41 个函数**，是全项目唯一的单体大模块。它已经是结构瓶颈——
-不是不能跑，而是改任何一个阶段都要先在大脑里维护一整本书的上下文。本轮的静态审阅也点了它。
+原 5 个超千行单体文件均已按「对外门面兼容、内部单向无环子模块」原则完成拆分，所有生产代码单文件均收敛至 1000 行以内：
 
-### 拆法：按流水线阶段切，`layout.py` 只留门面
-
-`build()` 本身就是现成的切分线（第 1897 行起，逐段调用各阶段）。按它切：
-
-| 新模块 | 收哪些函数 | 行数约 |
+| 原模块 | 拆分后结构 | 对外门面与兼容约定 |
 |---|---|---|
-| `layout_text.py` | `elen` `norm` `mark_value` `char_width` 与 `CJK` / `PUNCT_END` / `PAGE_NO` 常量（文本口径，被 repair / disagree 反向依赖） | 80 |
-| `layout_heads.py` | `learn_running_heads` `head_band` `clean_page` `detect_toc_pages` `page_regions` `_region_boxes` | 330 |
-| `layout_notes.py` | `split_note_head` `extract_notes` `split_note_blocks` `extract_star_notes` `plan_notes` `apply_subs` 与 `MARK_RE` / `STAR_RE` | 300 |
-| `layout_figures.py` | `find_figures` `find_tables` `plate_bbox` `extract_figures` `plate_like` `table_blocks` `group_table_text` `_visual_rows` `_table_flags` `crop_figure` `emit_images` | 400 |
-| `layout_toc.py` | `parse_toc` `heading_score` `unify_title` `split_marker` `assign_levels` `match_entries` `page_offset` `_looks_entry` `_mk_entry` `_rank` | 450 |
-| `layout_assemble.py` | `assemble` `to_markdown` `to_markdown_with_pages` `plan_regions` | 500 |
-| `layout.py`（保留） | `load_pages` `metrics` `dedupe_pages` `drop_back_cover` `build`，外加各子模块的 re-export | 200 |
-
-### 三条硬规矩
-
-1. **`layout.py` 对外 API 不变**。`from layout import elen`（`repair.py` / `disagree.py`）、
-   `layout.build`（`make_md.py`）、`layout.load_pages`（两个测试文件）都有引用。
-   在 `layout.py` 顶部 `from layout_text import elen, norm  # noqa` 转发即可，**调用方一行都不用改**。
-2. **不拆 `assemble()` 内部**。它 260 行、十几条位置判据交织，「哪条判据先命中」本身就是
-   最关键的信息，硬拆成小函数会把它藏起来。这一轮只挪文件边界，不动函数体。
-3. **每步都用哈希验收**。三本书的 `book.md` 是现成的黄金样本：僧官 `0BA1E017…`、
-   规训 `E5053BDD…`、黑格尔 `320A586E…`（文件字节口径）。拆完三本全部逐字节不变 = 零回归。
-### 分三步走（每步一个提交，各自可回滚）
-
-| 步骤 | 内容 | 验收 |
-|---|---|---|
-| 1 | 抽 `layout_text.py`（纯叶子、零依赖，且被 repair / disagree 反向引用） | 三本哈希不变 + 全量测试绿 |
-| 2 | 抽 `layout_heads.py` / `layout_notes.py` / `layout_figures.py` | 同上 |
-| 3 | 抽 `layout_toc.py` / `layout_assemble.py`，`layout.py` 收敛成门面 | 同上 |
-
-### 为什么现在不做
-
-它**不影响任何当前产出**，属于可读性与可维护性投资。而排在它前面的「注号识别率」是
-**真实质量问题**（僧官 288 条注只能降级成页尾注）。先把收益大的做完。
-另外大面积移动会打断 `git blame` 的连续性——没有明确的重构窗口时，这笔账不划算。
+| `layout.py` | `layout/` 子包：`text` / `heads` / `figures` / `notes` / `toc` / `assemble` / `__init__` | 包根 `__init__.py` 全量 re-export `elen`/`norm`/`build`/`load_pages` 等公共与测试依赖符号，`build()` 默认数据源路径仍指向仓库根目录 |
+| `decisions.py` | `decisions.py`（CLI + 门面）+ `decisions_core/`：`schema` / `store` / `sources` / `collab` / `rules` | 保留顶层 `stdio.utf8_stdio()` 与门面属性代理，确保测试对 `decisions.locked`/`submit` 的 `mock.patch` 与 CLI 入口零改动兼容 |
+| `bookflow.py` | `bookflow.py`（CLI `main()` + 门面）+ `bookflow_lib/`：`env` / `textlayer_ops` / `sources` / `stages` / `agent_cli` / `_facade` | `HERE` 指向仓库根目录；通过 `_facade` 让内部调用透传顶层 `bookflow` 模块上的测试打桩 |
+| `webui/server.py` | `webui/` 包内解耦：`jobs.py` / `crops.py` / `views.py` / `server.py` | `server.py` 保留 HTTP 路由、SSE 与全量 re-export；子模块统一通过 `webui.xxx` 导入并通过动态解析共享 `ROOT`/`PY`/`BOOKFLOW` 与唯一 `HUB` |
+| `webui/static/js/proofread.js` | `proofread.js` + `proofread/` 原生 ES 子模块：`actors` / `diff` / `evidence` / `decide` / `modals` | 顶层零 DOM/存储副作用并持续导出 `holdsLease`/`actorStringOf` 等纯函数（`tests/test_webui_js.py` Node 直测），零构建成本 |
