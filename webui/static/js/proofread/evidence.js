@@ -267,10 +267,10 @@ function wireSegs(ctx) {
     const dis = m === "crop" && !ev.canCrop;
     modeSeg.appendChild(el("button", {
       type: "button",
-      class: ev.mode === m ? "active" : "",
-      disabled: dis,
+      class: (ev.mode === m ? "active" : "") + (dis ? " is-disabled" : ""),
+      "aria-disabled": dis ? "true" : null,
       title: dis ? "当前条目未定位到具体行坐标，已自动显示整页" : "",
-      onclick: () => { ctx.setMode(m); renderEvidence(ctx); }
+      onclick: () => { if (dis) return; ctx.setMode(m); renderEvidence(ctx); }
     }, label));
   });
   clear(zoomSeg);

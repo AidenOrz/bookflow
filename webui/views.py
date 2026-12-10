@@ -717,13 +717,16 @@ def _serialize_block(el, idx, target_name, is_target, run_root, run_id, xhtml_pa
     }
 
 
+EPUB_CONTEXT_MAX = 60
+
+
 def epub_context_view(run_root, run_id, name, before=3, after=3, match=0):
     """在当前 run 最新 EPUB 中查找图片所在章节与前后文只读投影。"""
     target = str(name or "").strip()
     if not target or "/" in target or "\\" in target or ".." in target or os.path.basename(target) != target:
         raise ValueError("图片名非法：%r" % (name,))
-    before = max(0, min(20, int(before)))
-    after = max(0, min(20, int(after)))
+    before = max(0, min(EPUB_CONTEXT_MAX, int(before)))
+    after = max(0, min(EPUB_CONTEXT_MAX, int(after)))
     match = max(0, int(match))
 
     has, epub_path = runs._epub_of(run_root)
@@ -806,6 +809,8 @@ def epub_context_view(run_root, run_id, name, before=3, after=3, match=0):
         if note:
             footnotes.append(note)
 
+    remaining_before = start
+    remaining_after = max(0, (len(blocks) - 1) - end)
     return {
         "found": True,
         "reason": "",
@@ -818,8 +823,11 @@ def epub_context_view(run_root, run_id, name, before=3, after=3, match=0):
         "block_index": hit_idx,
         "total_blocks": len(blocks),
         "range": {"start": start, "end": end},
-        "has_more_before": start > 0,
-        "has_more_after": end < len(blocks) - 1,
+        "max_window": EPUB_CONTEXT_MAX,
+        "remaining_before": remaining_before,
+        "remaining_after": remaining_after,
+        "has_more_before": remaining_before > 0 and before < EPUB_CONTEXT_MAX,
+        "has_more_after": remaining_after > 0 and after < EPUB_CONTEXT_MAX,
         "blocks": serialized,
         "footnotes": footnotes,
     }

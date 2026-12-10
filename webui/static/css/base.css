@@ -165,28 +165,29 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; line-height: 1.35; }
   transition: background .12s, border-color .12s, color .12s, box-shadow .12s;
   text-decoration: none;
 }
-.btn:hover { background: var(--surface-hover); text-decoration: none; }
-.btn:active { transform: translateY(.5px); }
+.btn:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-hover); text-decoration: none; }
+.btn:active:not(:disabled):not([aria-disabled="true"]) { transform: translateY(.5px); }
 .btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
-.btn[disabled], .btn:disabled {
-  opacity: .5; cursor: not-allowed; pointer-events: none;
+/* 不写 pointer-events: none：否则 cursor: not-allowed 与原生 title 提示都会一起失效 */
+.btn[disabled], .btn:disabled, .btn[aria-disabled="true"] {
+  opacity: .5; cursor: not-allowed;
 }
 
 .btn-primary {
   background: var(--accent); border-color: var(--accent); color: var(--accent-fg);
 }
-.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--accent-hover); border-color: var(--accent-hover); }
 
 .btn-ghost { background: transparent; border-color: transparent; color: var(--fg-muted); }
-.btn-ghost:hover { background: var(--surface-hover); color: var(--fg); }
+.btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-hover); color: var(--fg); }
 
 .btn-danger { color: var(--danger); border-color: var(--danger); background: var(--surface); }
-.btn-danger:hover { background: var(--danger-soft); }
+.btn-danger:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--danger-soft); }
 
 .btn-danger-solid {
   background: var(--danger); border-color: var(--danger); color: #fff;
 }
-.btn-danger-solid:hover { filter: brightness(.94); }
+.btn-danger-solid:hover:not(:disabled):not([aria-disabled="true"]) { filter: brightness(.94); }
 
 .btn-sm { height: 28px; padding: 0 10px; font-size: var(--fs-xs); }
 .btn-lg { height: 44px; padding: 0 20px; font-size: var(--fs-lg); font-weight: 600; }
@@ -471,7 +472,11 @@ kbd {
   font-family: inherit; font-size: var(--fs-xs); font-weight: 500;
   color: var(--fg-muted); border-radius: 4px; cursor: pointer;
 }
-.segmented button:hover { color: var(--fg); }
+.segmented button:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--fg); }
+.segmented button:disabled,
+.segmented button[aria-disabled="true"] {
+  opacity: .45; cursor: not-allowed;
+}
 .segmented button.active {
   background: var(--surface); color: var(--fg);
   box-shadow: var(--shadow-sm);

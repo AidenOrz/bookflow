@@ -223,12 +223,14 @@ class TestDecisionsExtensions(_Tmp):
         rep_d = os.path.join(root, "report")
         os.makedirs(ocr_d, exist_ok=True)
         os.makedirs(rep_d, exist_ok=True)
-        # 模拟《规训与惩罚》真实形态：同 y0 上注号与正文拆成两框，以及 y0 差 3.4px + 全角空格拼接
+        # 模拟《规训与惩罚》真实形态：故意把右侧正文框放在同 y0=2775.0 的第 0 位、注号框 [2] 放在第 1 位，
+        # 确保旧版只按 y0 顺序取首行的 _nearest_line 会失败，从而真正验出文本消歧能力；
+        # 同时覆盖 y0 差 3.4px + 全角空格拼接的同行拆框。
         _write_page_json(ocr_d, "p-001.png", [
-            {"x0": 200, "y0": 2775.0, "x1": 270, "y1": 2835.0, "t": "[2]", "s": 0.7957},
             {"x0": 280, "y0": 2775.0, "x1": 1600, "y1": 2832.0, "t": "在此，我无须再详述本书从吉尔斯·德吕兹", "s": 0.999},
-            {"x0": 200, "y0": 2479.0, "x1": 265, "y1": 2541.0, "t": "(2〕", "s": 0.795},
+            {"x0": 200, "y0": 2775.0, "x1": 270, "y1": 2835.0, "t": "[2]", "s": 0.7957},
             {"x0": 285, "y0": 2482.4, "x1": 1580, "y1": 2538.0, "t": "Masson，139。反对刑罚劳役的理由是", "s": 0.9996},
+            {"x0": 200, "y0": 2479.0, "x1": 265, "y1": 2541.0, "t": "(2〕", "s": 0.795},
         ])
         rep_p = os.path.join(rep_d, "report.json")
         jsonio.write(rep_p, {
@@ -248,14 +250,26 @@ class TestDecisionsExtensions(_Tmp):
         self.assertEqual(by_key["p-001.png@2479"]["A"], "(2〕")
         self.assertIn("同行分段定位", by_key["p-001.png@2775"]["note"])
 
-        # 同 y0=2775.0 上有两个框，回填修改 [2] 时不得误改右侧正文框
+        # 同 y0=2775.0 上正文框排在第 0 位、注号框 [2] 排在第 1 位；
+        # 回填修改 [2] 必须按 A 消歧命中第 1 位，不能命中第 0 位正文而报 missing
         by_key["p-001.png@2775"]["verdict"] = "C"
         by_key["p-001.png@2775"]["replacement"] = "〔2〕"
         items, _pages = ap.plan({"decisions": [by_key["p-001.png@2775"]]}, ocr_d)
         self.assertEqual(len(items), 1)
-        self.assertEqual(items[0]["kind"], "apply")
+        self.assertEqual(items[0]["kind"], "apply", items[0])
         self.assertEqual(items[0]["old"], "[2]")
         self.assertEqual(items[0]["new"], "〔2〕")
+
+        # 反向验证：若裁决针对第 0 位正文框，同样精确命中正文而非注号框
+        body_dec = dec.make_decision(
+            "p-001.png", 2775.0,
+            A="在此，我无须再详述本书从吉尔斯·德吕兹",
+            B="在此，我无须再详述本书从吉尔·德勒兹",
+            verdict="B",
+        )
+        items_b, _pages_b = ap.plan({"decisions": [body_dec]}, ocr_d)
+        self.assertEqual(items_b[0]["kind"], "apply", items_b[0])
+        self.assertEqual(items_b[0]["old"], "在此，我无须再详述本书从吉尔斯·德吕兹")
 
     def test_homoglyph_candidates_prefers_ocr(self):
         tl_dir = os.path.join(self.d, "ocr_text")

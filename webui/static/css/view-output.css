@@ -270,6 +270,10 @@
   font-size: var(--fs-xs); color: var(--fg-muted); line-height: 1.6;
 }
 .op-epub-more { align-self: center; font-family: var(--sans); }
+.op-epub-limit {
+  align-self: center; text-align: center;
+  font-family: var(--sans); padding: 4px 10px;
+}
 .op-epub-fnref {
   border: none; background: transparent; padding: 0 2px; margin: 0 1px;
   font-family: var(--mono); font-size: 10px; font-weight: 600;

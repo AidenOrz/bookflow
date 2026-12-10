@@ -482,6 +482,39 @@ class TestWebuiShellFast(unittest.TestCase):
             st_a, _ = _in_mem_req("GET", bad_asset)
             self.assertEqual(st_a, 400, bad_asset)
 
+    def test_epub_context_window_limit_stops_has_more(self):
+        """触达 max_window 上限时 has_more_before/after 必须为 False，避免死按钮。"""
+        root = _mk_run(self.tmp, "run-long", lines=1)
+        rep_dir = paths.report_dir(root, create=True)
+        img_dir = paths.images_dir(root, create=True)
+        with open(os.path.join(img_dir, "fig-p010-1.png"), "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\nlong-ch")
+
+        lines = ["# 长章节"]
+        for i in range(65):
+            lines += ["", "前文第 %d 段内容。" % (i + 1)]
+        lines += ["", "![图10.1](images/fig-p010-1.png)"]
+        for i in range(65):
+            lines += ["", "后文第 %d 段内容。" % (i + 1)]
+        epub3.build("\n".join(lines), os.path.join(rep_dir, "long.epub"), title="长书", base_dir=rep_dir)
+
+        st1, d1 = _in_mem_req("GET", "/api/runs/run-long/epub/context?name=fig-p010-1.png&before=3&after=3")
+        self.assertEqual(st1, 200, d1)
+        max_win = d1["max_window"]
+        self.assertEqual(max_win, 60)
+        self.assertTrue(d1["has_more_before"])
+        self.assertTrue(d1["has_more_after"])
+        self.assertEqual(d1["remaining_before"], 63)
+
+        st2, d2 = _in_mem_req(
+            "GET", "/api/runs/run-long/epub/context?name=fig-p010-1.png&before=999&after=999"
+        )
+        self.assertEqual(st2, 200, d2)
+        self.assertFalse(d2["has_more_before"], "触达上限后不应再提示可展开前文")
+        self.assertFalse(d2["has_more_after"], "触达上限后不应再提示可展开后文")
+        self.assertEqual(d2["remaining_before"], 6)
+        self.assertEqual(d2["remaining_after"], 5)
+
 
 @slow("http")
 class TestWebuiShellHttp(unittest.TestCase):

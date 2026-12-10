@@ -476,7 +476,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 `kind ∈ fig | tbl_img | tbl_text`（`tbl_text` 的 `name` 与 `url` 为空串）。
 
 ### GET /api/runs/{id}/epub/context?name=<image_name>[&before=3&after=3&match=0]
-在当前 run 最新的 EPUB 文件中按 spine 顺序查找引用了 `<image_name>`（按 `src` 文件名精确匹配）的章节与块级元素，返回前后各 `before`/`after`（默认 3，钳制 `[0, 20]`）个块的只读结构化投影及本片段引用的脚注。
+在当前 run 最新的 EPUB 文件中按 spine 顺序查找引用了 `<image_name>`（按 `src` 文件名精确匹配）的章节与块级元素，返回前后各 `before`/`after`（默认 3，钳制 `[0, 60]`）个块的只读结构化投影及本片段引用的脚注。
 
 ```json
 {
@@ -491,6 +491,9 @@ data: {"job_id":"job-1","status":"done","rc":0}
   "block_index": 12,
   "total_blocks": 48,
   "range": {"start": 9, "end": 15},
+  "max_window": 60,
+  "remaining_before": 9,
+  "remaining_after": 32,
   "has_more_before": true,
   "has_more_after": true,
   "blocks": [
@@ -503,6 +506,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 ```
 
 - `blocks[].kind` ∈ `heading | p | figure | table | pre | endnote | blockquote`。
+- `has_more_before` / `has_more_after` 仅在「尚有剩余块 **且** 未触达 `max_window` 上限」时为 `true`；触顶时转为 `false` 并通过 `remaining_before` / `remaining_after` 告知仍有几段未展开，避免前端渲染点击无效的按钮。
 - 缺少 `name` 或 `name` 含路径分隔符/`..` 返回 400；无 EPUB 或未找到图片返回 200 + `found: false` + 人话 `reason`。
 
 ### GET /api/runs/{id}/epub/asset?path=<rel>

@@ -602,12 +602,18 @@ export function mount(ctx) {
         return;
       }
 
+      const maxWin = Math.max(1, Number(res.max_window) || 60);
       const reader = el("article", { class: "op-epub-reader" });
       if (res.has_more_before) {
         reader.appendChild(el("button", {
           type: "button", class: "btn btn-sm btn-ghost op-epub-more",
-          onclick: () => { before = Math.min(20, before + 4); fetchContext(false); }
+          onclick: () => { before = Math.min(maxWin, before + 6); fetchContext(false); }
         }, "↑ 展开前文"));
+      } else if (Number(res.remaining_before) > 0) {
+        reader.appendChild(el("div", {
+          class: "op-epub-limit xs faint",
+          text: "前文仍有 " + fmt.num(res.remaining_before) + " 段（已达单次预览上限，完整阅读请下载 EPUB）"
+        }));
       }
 
       const fnNodes = new Map();
@@ -676,8 +682,13 @@ export function mount(ctx) {
       if (res.has_more_after) {
         reader.appendChild(el("button", {
           type: "button", class: "btn btn-sm btn-ghost op-epub-more",
-          onclick: () => { after = Math.min(20, after + 4); fetchContext(false); }
+          onclick: () => { after = Math.min(maxWin, after + 6); fetchContext(false); }
         }, "↓ 展开后文"));
+      } else if (Number(res.remaining_after) > 0) {
+        reader.appendChild(el("div", {
+          class: "op-epub-limit xs faint",
+          text: "后文仍有 " + fmt.num(res.remaining_after) + " 段（已达单次预览上限，完整阅读请下载 EPUB）"
+        }));
       }
 
       const fns = Array.isArray(res.footnotes) ? res.footnotes : [];

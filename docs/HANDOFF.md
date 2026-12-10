@@ -1,6 +1,17 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-09
+更新时间：2026-12-10
+
+## 2026-12-10：代码审阅 3 项缺陷修复
+
+1. **强化同 `y0` 文本消歧测试区分能力（`tests/test_cli_unify_and_fastfix.py`）**：
+   - 将同 `y0=2775.0` 的右侧正文框排在第 0 位、左侧注号框 `[2]` 排在第 1 位，双向验证 `apply_decisions.plan()` 对第 1 位注号与第 0 位正文均能按 `A` 精确命中，确保旧版仅按 `y0` 取首行的逻辑必然失败并被拦截。
+2. **修复 EPUB 上下文「展开前文 / 展开后文」触顶死按钮（`webui/views.py` / `webui/API.md` / `webui/static/js/output.js` / `webui/static/css/view-output.css` / `tests/test_webui_shell.py`）**：
+   - 将单侧上下文上限提升至 `EPUB_CONTEXT_MAX = 60` 并透传 `max_window`、`remaining_before`、`remaining_after`；`has_more_before` / `has_more_after` 严格仅在「尚有剩余块且未触顶」时为 `true`。
+   - 前端按 `res.max_window` 步进展开（每次 `+6` 段），触顶且仍有剩余段落时将按钮替换为静态提示（「前文/后文仍有 N 段（已达单次预览上限，完整阅读请下载 EPUB）」），彻底消除点击无反应的死按钮。
+3. **修复禁用按钮 `title` 提示与禁用样式失效（`webui/static/css/base.css` / `webui/static/js/proofread/evidence.js` / `tests/test_webui_js.py`）**：
+   - 移除 `.btn[disabled], .btn:disabled` 上的 `pointer-events: none`（改用 `:not(:disabled):not([aria-disabled="true"])` 保护悬停样式），使全站禁用按钮正常展示 `cursor: not-allowed` 与原生 `title` 提示。
+   - 为 `.segmented button:disabled` / `[aria-disabled="true"]` 补齐禁用样式，并将「单行切片」不可用态改为 `aria-disabled="true"` + 点击拦截，保障跨浏览器稳定触发提示。
 
 ## 2026-12-09（续 4）：未定位条目证据图自动整页回退与 `from_qa` 同行定位修复
 

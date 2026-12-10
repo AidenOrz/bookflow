@@ -315,14 +315,23 @@ class TestGridSizePrefs(unittest.TestCase):
     def test_output_and_evidence_safety_guards(self):
         output_js = os.path.join(ROOT, "webui", "static", "js", "output.js")
         evidence_js = os.path.join(ROOT, "webui", "static", "js", "proofread", "evidence.js")
+        base_css = os.path.join(ROOT, "webui", "static", "css", "base.css")
         with open(output_js, encoding="utf-8") as f:
             out_src = f.read()
         self.assertIn("getEpubContext", out_src)
         self.assertNotIn("innerHTML", out_src)
+        self.assertNotIn("Math.min(20,", out_src, "前端不应写死 20 上限，应使用后端 max_window")
+        self.assertIn("remaining_before", out_src)
         with open(evidence_js, encoding="utf-8") as f:
             ev_src = f.read()
         self.assertIn("applyGridStyle(", ev_src)
         self.assertIn("resolveEvidenceView(", ev_src)
+        self.assertIn("aria-disabled", ev_src, "禁用态需用 aria-disabled 以保障跨浏览器 title 提示显示")
+        with open(base_css, encoding="utf-8") as f:
+            css_src = f.read()
+        import re as _re
+        css_rules = _re.sub(r"/\*.*?\*/", "", css_src, flags=_re.S)
+        self.assertNotIn("pointer-events: none", css_rules, "pointer-events: none 会吞掉禁用按钮的 title 与 not-allowed 光标")
 
     def test_unlocated_item_falls_back_to_page_mode(self):
         got = _probe()["evFallback"]
