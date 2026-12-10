@@ -274,6 +274,7 @@ class TestDecisionsExtensions(_Tmp):
     def test_stage_decisions_with_dual_chains_and_degrades_gracefully(self):
         import argparse
         import bookflow
+        import manifest as mf
         root, _ocr_d, _rep_p = self._mk_run()
         calls = []
 
@@ -281,6 +282,9 @@ class TestDecisionsExtensions(_Tmp):
             calls.append("ocr2")
             dst = os.path.join(root, "work", "ocr_win")
             os.makedirs(dst, exist_ok=True)
+            _write_page_json(dst, "p-001.png", [
+                {"x0": 10, "y0": 100.0, "x1": 800, "y1": 140.0, "t": "测试行", "s": 0.95}
+            ])
             return dst
 
         def fake_disagree(a):
@@ -296,8 +300,36 @@ class TestDecisionsExtensions(_Tmp):
             bookflow.stage_decisions(a)
         self.assertEqual(calls, ["ocr2", "disagree:ocr_win"])
         self.assertTrue(os.path.exists(os.path.join(root, "review", "decisions.json")))
+        # 必须真的通过 stage_manifest.note() 记入 manifest.stages.ocr2
+        m_ok = mf.read(root).get("stages", {}).get("ocr2") or {}
+        self.assertEqual(m_ok.get("status"), "ok", m_ok)
+        self.assertEqual(m_ok.get("count"), 1, m_ok)
 
-        # 若第二引擎不可用，应降级继续汇总现有来源而不中断
+        # Ctrl-C（sys.exit(130)）必须原样向上抛出，不许被当成引擎不可用吞掉继续写 decisions.json
+        dec_p = os.path.join(root, "review", "decisions.json")
+        os.remove(dec_p)
+        calls_int = []
+
+        def interrupt_ocr2(_a):
+            calls_int.append("ocr2_sigint")
+            raise SystemExit(130)
+
+        a_int = argparse.Namespace(
+            work=root, ocr_src="", ocr_alt="", text_layer="off",
+            from_="all", merge=True, with_dual=True, out="",
+            procs=1, engine="auto", lang="chi_sim", psm=3, tessdata="", dst="", force=False, limit_pages=0,
+        )
+        with mock.patch.object(bookflow, "stage_ocr2", interrupt_ocr2), \
+             mock.patch.object(bookflow, "stage_disagree", lambda _a: calls_int.append("disagree_should_not_run")):
+            with self.assertRaises(SystemExit) as cm:
+                bookflow.stage_decisions(a_int)
+        self.assertEqual(cm.exception.code, 130)
+        self.assertEqual(calls_int, ["ocr2_sigint"])
+        self.assertFalse(os.path.exists(dec_p), "Ctrl-C 中断后不得继续写出 decisions.json")
+        m_fail = mf.read(root).get("stages", {}).get("ocr2") or {}
+        self.assertEqual(m_fail.get("status"), "failed", m_fail)
+
+        # 若第二引擎因环境缺失不可用（字符串提示），应记 skipped 并降级继续汇总现有来源
         calls2 = []
 
         def fail_ocr2(a2):
@@ -313,7 +345,9 @@ class TestDecisionsExtensions(_Tmp):
              mock.patch.object(bookflow, "stage_disagree", lambda _a: calls2.append("disagree_should_not_run")):
             bookflow.stage_decisions(a2)
         self.assertEqual(calls2, ["ocr2_fail"])
-        self.assertTrue(os.path.exists(os.path.join(root, "review", "decisions.json")))
+        self.assertTrue(os.path.exists(dec_p))
+        m_skip = mf.read(root).get("stages", {}).get("ocr2") or {}
+        self.assertEqual(m_skip.get("status"), "skipped", m_skip)
 
     def test_homoglyph_candidates_prefers_ocr(self):
         tl_dir = os.path.join(self.d, "ocr_text")

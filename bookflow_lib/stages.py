@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import jsonio
 import manifest
@@ -568,37 +569,62 @@ def _load_source_for_decisions(out, from_, rep_p, ocr):
     return dec.load_any(p, kind=from_, report=rep_p, ocr=ocr), ""
 
 
+_RE_INTERRUPT_RC = re.compile(r"退出码\s*(130|143|-\d+|3221225786)")
+
+
+def _is_interrupt_exit(exc):
+    """区分用户中断信号（Ctrl-C / SIGTERM）与普通业务降级退出。"""
+    code = getattr(exc, "code", None)
+    if isinstance(code, int):
+        return code in (130, 143, 3221225786, -1073741510) or code < 0
+    if isinstance(code, str):
+        return bool(_RE_INTERRUPT_RC.search(code))
+    return False
+
+
 def stage_decisions(a):
     """把各路候选（disagree / audit / queue / fix / qa / all）统一成 decisions.json。"""
     import decisions as dec
     if getattr(a, "with_dual", False):
-        print("  [1/3] 补跑第二引擎 OCR（已识别页自动跳过）…", flush=True)
+        print("  步骤 1：补跑第二引擎 OCR（已识别页自动跳过）…", flush=True)
         dual_ok = False
+        t0 = time.time()
         try:
             dst_dir = facade("stage_ocr2", stage_ocr2)(a)
-            try:
-                import stage_manifest
-                stage_manifest.record(
-                    a.work, "ocr2", "ok",
-                    count=len(_page_jsons(dst_dir)) if dst_dir else 0,
-                    detail=os.path.basename(os.path.normpath(dst_dir)) if dst_dir else "",
-                )
-            except Exception:
-                pass
+            stage_manifest.note(
+                a.work, "ocr2", "ok",
+                count=len(_page_jsons(dst_dir)) if dst_dir else 0,
+                detail=os.path.basename(os.path.normpath(dst_dir)) if dst_dir else "",
+                elapsed=time.time() - t0,
+            )
             if dst_dir and not getattr(a, "ocr_alt", ""):
                 a.ocr_alt = os.path.basename(os.path.normpath(dst_dir))
             dual_ok = True
         except SystemExit as e:
+            if _is_interrupt_exit(e):
+                stage_manifest.note(
+                    a.work, "ocr2", "failed",
+                    detail="已中断（退出码 %s）" % (e.code,),
+                    elapsed=time.time() - t0,
+                )
+                raise
             msg = e.code if isinstance(e.code, str) else str(e.code)
+            stage_manifest.note(
+                a.work, "ocr2", "skipped",
+                detail=msg[:300],
+                elapsed=time.time() - t0,
+            )
             print("  告警：第二引擎 OCR 跳过（%s），将仅汇总现有候选。" % msg, flush=True)
         if dual_ok:
-            print("  [2/3] 执行双引擎交叉比对…", flush=True)
+            print("  步骤 2：执行双引擎交叉比对…", flush=True)
             try:
                 facade("stage_disagree", stage_disagree)(a)
             except SystemExit as e:
+                if _is_interrupt_exit(e):
+                    raise
                 msg = e.code if isinstance(e.code, str) else str(e.code)
                 print("  告警：双引擎交叉比对跳过（%s），继续汇总其他候选。" % msg, flush=True)
-        print("  [3/3] 汇总并合并校对清单…", flush=True)
+        print("  步骤 3：汇总并合并校对清单…", flush=True)
 
     out = paths.report_dir(a.work, create=True)
     dst = getattr(a, "out", "") or paths.decisions_path(a.work)
@@ -657,6 +683,8 @@ def stage_decisions_guarded(a):
         )
         facade("stage_decisions", stage_decisions)(da)
     except SystemExit as e:
+        if _is_interrupt_exit(e):
+            raise
         msg = e.code if isinstance(e.code, str) else str(e.code)
         print("  警告：自动汇总校对清单跳过（%s），不影响出书。" % msg)
     except Exception as e:        # noqa: BLE001

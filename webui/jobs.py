@@ -56,7 +56,9 @@ _SCRIPT_STAGE_HINTS = (
 RE_STAGE_HINT = re.compile(
     r"\b(apply|render|textlayer|ocr2|ocr|repair|layout|md|verify|audit|epub|table|decisions|disagree)\b"
 )
-RE_PAGE_PROGRESS = re.compile(r"(\d+)\s*/\s*(\d+)")
+# 只匹配行首的页进度行（如 "  12/310  3.4s"、"  12/310"、"  页 1/2"），
+# 避免把 "[1/3]"、日期 "2026/12/10" 或正文里的 "覆盖 10/300 页" 误报为进度条页码。
+RE_PAGE_PROGRESS = re.compile(r"^\s*(?:页\s*)?(\d+)\s*/\s*(\d+)(?:\s|$)")
 
 
 def _server_attr(name, default):

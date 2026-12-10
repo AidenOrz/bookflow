@@ -2,6 +2,17 @@
 
 更新时间：2026-12-10
 
+## 2026-12-10（续 2）：修复 `9dbdc53` 审阅指出的 4 项问题
+
+1. **修复 `decisions --with-dual` 写 `manifest` 的 API 调用（`bookflow_lib/stages.py`）**：
+   - 将不存在且被 `except Exception: pass` 静默吞掉的 `stage_manifest.record(...)` 改为真实接口 `stage_manifest.note(...)`（成功记 `ok` + `count` + `detail` + `elapsed`，环境缺失降级记 `skipped`，中断记 `failed`），移除静默吞异常代码。
+2. **修复 Ctrl-C 中断退出码被降级分支吞掉（`bookflow_lib/stages.py`）**：
+   - 新增 `_is_interrupt_exit()`（覆盖整数退出码 `130`/`143`/`3221225786`/`<0` 及 `sh()` 包装字符串里的中断退出码），在 `stage_decisions --with-dual` 与 `stage_decisions_guarded` 中遇到中断直接 `raise`，绝不继续执行 `disagree` 或写出 `decisions.json`。
+3. **修复 `RE_PAGE_PROGRESS` 误吃 `[1/3]` 分步标签（`webui/jobs.py`、`bookflow_lib/stages.py`）**：
+   - 日志分步前缀改为 `步骤 1：` / `步骤 2：` / `步骤 3：`，并将 `webui/jobs.py` 的 `RE_PAGE_PROGRESS` 收紧为行首锚定 `^\s*(?:页\s*)?(\d+)\s*/\s*(\d+)(?:\s|$)`，避免 `[1/3]`、日期或文案分数污染 SSE 进度条。
+4. **同步架构文档与回归测试（`docs/architecture.md`、`tests/test_cli_unify_and_fastfix.py`、`tests/test_webui_shell.py`）**：
+   - 更新 `docs/architecture.md` 模块清单与设计决策；补充 `manifest.stages.ocr2` 落盘断言、Ctrl-C `SystemExit(130)` 透传断言以及 `RE_PAGE_PROGRESS` 正负样本测试。
+
 ## 2026-12-10（续）：校对与质检工具串联改造与深度自审修复
 
 1. **进度页「校对与质检工具」功能性改造（`bookflow.py` / `bookflow_lib/stages.py` / `webui/{views,server}.py` / `webui/static/js/progress.js` / `webui/static/css/view-progress.css` / `webui/API.md` / `AGENTS.md`）**：

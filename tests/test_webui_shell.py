@@ -182,6 +182,27 @@ class TestBuildArgvAndHub(unittest.TestCase):
         done_stages = [d["stage"] for ev, d in events if ev == "done"]
         self.assertEqual(done_stages, ["apply", "layout", "md", "epub"])
 
+    def test_page_progress_regex_ignores_step_labels_and_prose(self):
+        """RE_PAGE_PROGRESS 只匹配行首真实页进度，不误吃 [1/3]、日期或提示文案里的分数。"""
+        for good, want in (
+            ("  12/310  3.4s  预计剩余 80.2s", ("12", "310")),
+            ("  12/310", ("12", "310")),
+            ("  页 1/2", ("1", "2")),
+            ("页 12/310", ("12", "310")),
+        ):
+            m = ws.RE_PAGE_PROGRESS.search(good)
+            self.assertIsNotNone(m, good)
+            self.assertEqual(m.groups(), want, good)
+
+        for noise in (
+            "  [1/3] 补跑第二引擎 OCR…",
+            "  步骤 1：补跑第二引擎 OCR…",
+            "  提示：ocr_text 覆盖 286/310 页",
+            "  2026/12/10 启动任务",
+            "  $ python run_ocr2.py --dst ocr_win",
+        ):
+            self.assertIsNone(ws.RE_PAGE_PROGRESS.search(noise), noise)
+
 
 class TestWebuiShellFast(unittest.TestCase):
     def setUp(self):
