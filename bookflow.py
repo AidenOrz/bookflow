@@ -171,6 +171,8 @@ def main():
     ap.add_argument("--out", default="", help="decisions 阶段的输出路径")
     ap.add_argument("--merge", action="store_true",
                     help="decisions 阶段合并进已有 decisions.json（按 page@y0 去重）")
+    ap.add_argument("--with-dual", action="store_true",
+                    help="decisions 阶段先补跑 ocr2（跳过已识别页）与 disagree，再汇总生成/合并校对清单")
     ap.add_argument("--import", dest="do_import", nargs="?", const=True, default="",
                     help="table 阶段：把表里填好的判定合回 decisions.json。"
                          "不带路径时读 <work>/out/decisions.md")

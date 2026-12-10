@@ -278,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 return _err(self, "请求体必须是 JSON 对象", 400)
             explicit = dict(body.get("params") or {})
-            for k in ("from_", "from", "merge", "ocr_alt", "ocr_src", "only", "out",
+            for k in ("from_", "from", "merge", "with_dual", "ocr_alt", "ocr_src", "only", "out",
                       "pages", "dst", "lang", "psm", "tessdata", "limit_pages", "force"):
                 if k in body and k not in explicit and body[k] is not None:
                     explicit[k] = body[k]
@@ -291,7 +291,8 @@ class Handler(BaseHTTPRequestHandler):
                               title=body.get("title") or inp["title"],
                               author=body.get("author") or inp["author"],
                               publisher=body.get("publisher") or inp["publisher"])
-            j = HUB.start(rid, argv, [stage])
+            job_stages = ["ocr2", "disagree", "decisions"] if (stage == "decisions" and params.get("with_dual")) else [stage]
+            j = HUB.start(rid, argv, job_stages)
             return _json(self, {"job_id": j.id, "resolved": params,
                                 "argv": argv[2:]})
 

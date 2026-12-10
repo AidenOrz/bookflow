@@ -991,6 +991,8 @@ def build_argv(run_root, stages, params, pdf="", title="", author="", publisher=
             pass
     if params.get("merge"):
         base += ["--merge"]
+    if params.get("with_dual"):
+        base += ["--with-dual"]
     if params.get("conservative_fix"):
         base += ["--conservative-fix"]
     if params.get("no_layout"):

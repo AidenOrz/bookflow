@@ -173,6 +173,7 @@ export function mount(ctx) {
       if (!ctx.alive()) return;
       statusData = st || null;
       renderNextCard();
+      renderToolsCard();
     }).catch(() => {
       /* 状态接口失败时不打断时间线 */
     });
@@ -208,25 +209,41 @@ export function mount(ctx) {
     timeline
   );
 
-  function pickOcrAltDir() {
+  function findOcrAltInfo() {
     const dirs = (statusData && statusData.ocr && Array.isArray(statusData.ocr.dirs))
-      ? statusData.ocr.dirs.map((d) => d && d.name).filter(Boolean)
+      ? statusData.ocr.dirs
       : [];
-    if (dirs.indexOf("ocr_win") >= 0) return "ocr_win";
-    if (dirs.indexOf("ocr_tess") >= 0) return "ocr_tess";
-    if (dirs.indexOf("ocr_alt") >= 0) return "ocr_alt";
-    return "ocr_win";
+    const byName = new Map();
+    dirs.forEach((d) => {
+      if (d && d.name && Number(d.pages || 0) > 0) byName.set(d.name, d);
+    });
+    for (const cand of ["ocr_win", "ocr_tess", "ocr_alt"]) {
+      if (byName.has(cand)) {
+        const hit = byName.get(cand);
+        return { name: cand, pages: Number(hit.pages || 0) };
+      }
+    }
+    return null;
   }
 
   async function runToolStage(stage, title, params, btn) {
-    const msgs = {
-      ocr2: "将优先使用 Windows 原生 OCR（无则自动退回 Tesseract）对全书页面执行第二引擎识别（输出到 ocr_win/ 或 ocr_tess/），用于双引擎交叉比对。确定开始吗？",
-      disagree: "将对比主 OCR 与第二引擎 OCR（" + (params.ocr_alt || "ocr_win") + "）的结果，找出分歧候选。确定开始吗？",
-      decisions: "将汇总现有分歧、形近字审核（audit）、自动修复候选（fix）与质检异常，生成或合并校对清单（保留已有人工裁决与 L3 锁定）。确定继续吗？"
-    };
+    const p = params || {};
+    const alt = findOcrAltInfo();
+    let msg = "确定运行「" + title + "」吗？";
+    if (stage === "ocr2") {
+      msg = "仅运行第二引擎 OCR（Windows 原生优先，无则自动退回 Tesseract），输出到 ocr_win/ 或 ocr_tess/；已识别页会自动跳过，不会执行比对或改动校对清单。确定开始吗？";
+    } else if (stage === "disagree") {
+      msg = "仅将主 OCR 与第二引擎 OCR（" + (p.ocr_alt || (alt ? alt.name : "ocr_win")) + "）做交叉比对并生成分歧明细，不会直接改动校对清单。确定开始吗？";
+    } else if (stage === "decisions" && p.with_dual) {
+      msg = "将依次执行：① 补跑第二引擎 OCR（"
+        + (alt ? ("检测到已有 " + alt.name + " 共 " + fmt.num(alt.pages) + " 页，已识别页自动跳过") : "Windows 原生优先，自动跳过已识别页")
+        + "）→ ② 双引擎交叉比对 → ③ 汇总分歧/审核/修复/质检生成或合并校对清单（保留已有人工裁决与 L3 锁定）。确定开始吗？";
+    } else if (stage === "decisions") {
+      msg = "跳过第二引擎 OCR 与交叉比对，仅汇总当前磁盘上已有的分歧、审核（audit）、修复候选（fix）与质检结果到校对清单（保留已有人工裁决与 L3 锁定）。确定继续吗？";
+    }
     const ok = await confirmDialog({
       title: title,
-      message: msgs[stage] || ("确定运行「" + title + "」吗？"),
+      message: msg,
       confirmText: "开始运行",
       cancelText: "取消"
     });
@@ -234,7 +251,7 @@ export function mount(ctx) {
     const origText = btn ? btn.textContent : "";
     if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
     try {
-      const res = await rerunStage(taskId, stage, { params: params || {} });
+      const res = await rerunStage(taskId, stage, { params: p });
       const jid = res && res.job_id ? String(res.job_id) : "";
       if (!jid) {
         if (btn) { btn.disabled = false; btn.textContent = origText; }
@@ -249,29 +266,85 @@ export function mount(ctx) {
     }
   }
 
+  const toolsBody = el("div", { class: "card-body pg-tools-list" });
   const toolsCard = el("section", { class: "card pg-tools-card" },
     el("div", { class: "card-head" },
       el("h2", { class: "card-title", text: "校对与质检工具" }),
-      el("span", { class: "card-sub", text: "独立辅助流程" })
+      el("span", { class: "card-sub", text: "一键串联或单步运行" })
     ),
-    el("div", { class: "card-body pg-tools-list" },
-      el("button", {
-        class: "btn btn-sm pg-tool-btn", type: "button",
-        title: "运行第二引擎 OCR（Windows 原生优先，输出 ocr_win/）",
-        onclick: (ev) => runToolStage("ocr2", "运行第二引擎 OCR", {}, ev.currentTarget)
-      }, "运行第二引擎 OCR (ocr2)"),
-      el("button", {
-        class: "btn btn-sm pg-tool-btn", type: "button",
-        title: "主 OCR 与第二引擎 OCR 交叉比对",
-        onclick: (ev) => runToolStage("disagree", "双引擎交叉比对", { ocr_alt: pickOcrAltDir() }, ev.currentTarget)
-      }, "双引擎交叉比对 (disagree)"),
-      el("button", {
-        class: "btn btn-sm btn-primary pg-tool-btn", type: "button",
-        title: "汇总 audit / fix / qa / disagree 生成或合并校对清单",
-        onclick: (ev) => runToolStage("decisions", "生成/合并校对清单", { from_: "all", merge: true }, ev.currentTarget)
-      }, "生成/合并校对清单 (decisions --from all)")
-    )
+    toolsBody
   );
+
+  function renderToolsCard() {
+    clear(toolsBody);
+    const alt = findOcrAltInfo();
+    const decInfo = (statusData && statusData.decisions) || null;
+
+    if (statusData) {
+      const statusBar = el("div", { class: "pg-tools-status" },
+        el("span", {
+          class: "badge " + (alt ? "badge-ok" : "badge-neutral"),
+          text: alt ? ("副 OCR：" + alt.name + "（" + fmt.num(alt.pages) + " 页）") : "副 OCR：未生成"
+        }),
+        decInfo && decInfo.present
+          ? el("span", {
+              class: "badge badge-neutral",
+              text: "清单：待校 " + fmt.num(decInfo.pending || 0) + " / 共 " + fmt.num(decInfo.total || 0)
+            })
+          : el("span", { class: "badge badge-neutral", text: "清单：未生成" })
+      );
+      toolsBody.appendChild(statusBar);
+    }
+
+    // 主按钮：串联三步（补跑 ocr2 -> disagree -> decisions --from all --merge）
+    toolsBody.appendChild(el("div", { class: "pg-tool-main" },
+      el("button", {
+        class: "btn btn-primary pg-tool-btn", type: "button",
+        title: "依次执行：第二引擎 OCR → 交叉比对 → 汇总并合并校对清单",
+        onclick: (ev) => runToolStage(
+          "decisions", "生成/合并校对清单",
+          { from_: "all", merge: true, with_dual: true },
+          ev.currentTarget
+        )
+      }, "生成/合并校对清单"),
+      el("div", {
+        class: "pg-tool-desc xs faint",
+        text: "依次执行：第二引擎 OCR → 交叉比对 → 汇总清单（已识别页自动跳过，保留人工裁决）"
+      })
+    ));
+
+    // 分隔区：单步工具统一以「仅…」命名，避免与主按钮混淆
+    const noAlt = !!statusData && !alt;
+    toolsBody.appendChild(el("div", { class: "pg-tools-sep xs faint", text: "或仅执行单步" }));
+    toolsBody.appendChild(el("div", { class: "pg-tools-steps" },
+      el("button", {
+        class: "btn btn-sm pg-tool-btn", type: "button",
+        title: "只生成第二份 OCR（ocr_win/ 或 ocr_tess/），不比对、不改动校对清单",
+        onclick: (ev) => runToolStage("ocr2", "仅运行第二引擎 OCR", {}, ev.currentTarget)
+      }, "仅运行第二引擎 OCR"),
+      el("button", {
+        class: "btn btn-sm pg-tool-btn" + (noAlt ? " is-disabled" : ""),
+        type: "button",
+        "aria-disabled": noAlt ? "true" : null,
+        title: noAlt
+          ? "尚未生成第二引擎 OCR（ocr_win/ 或 ocr_tess/），请先运行「仅运行第二引擎 OCR」或直接点上方「生成/合并校对清单」"
+          : "只对比主 OCR 与第二引擎 OCR（" + (alt ? alt.name : "ocr_win") + "）产出分歧，不改动校对清单",
+        onclick: (ev) => {
+          if (noAlt) {
+            toast("尚未生成第二引擎 OCR，请先运行「仅运行第二引擎 OCR」或直接点击「生成/合并校对清单」", "warn", 6000);
+            return;
+          }
+          runToolStage("disagree", "仅双引擎交叉比对", { ocr_alt: alt ? alt.name : "ocr_win" }, ev.currentTarget);
+        }
+      }, noAlt ? "仅双引擎交叉比对（需先跑副 OCR）" : "仅双引擎交叉比对"),
+      el("button", {
+        class: "btn btn-sm btn-ghost pg-tool-btn", type: "button",
+        title: "跳过第二引擎 OCR 与比对，仅将当前已有的审核/修复/质检/分歧结果合并进校对清单",
+        onclick: (ev) => runToolStage("decisions", "仅汇总已有结果到清单", { from_: "all", merge: true }, ev.currentTarget)
+      }, "仅汇总已有结果到清单")
+    ));
+  }
+  renderToolsCard();
 
   function stageHint(name, rec) {
     const bits = [STAGE_LABELS[name] + " · " + (STATUS_LABELS[rec.status] || rec.status || "")];

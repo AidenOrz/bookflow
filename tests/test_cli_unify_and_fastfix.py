@@ -271,6 +271,50 @@ class TestDecisionsExtensions(_Tmp):
         self.assertEqual(items_b[0]["kind"], "apply", items_b[0])
         self.assertEqual(items_b[0]["old"], "在此，我无须再详述本书从吉尔斯·德吕兹")
 
+    def test_stage_decisions_with_dual_chains_and_degrades_gracefully(self):
+        import argparse
+        import bookflow
+        root, _ocr_d, _rep_p = self._mk_run()
+        calls = []
+
+        def fake_ocr2(a):
+            calls.append("ocr2")
+            dst = os.path.join(root, "work", "ocr_win")
+            os.makedirs(dst, exist_ok=True)
+            return dst
+
+        def fake_disagree(a):
+            calls.append("disagree:" + str(getattr(a, "ocr_alt", "")))
+
+        a = argparse.Namespace(
+            work=root, ocr_src="", ocr_alt="", text_layer="off",
+            from_="all", merge=True, with_dual=True, out="",
+            procs=1, engine="auto", lang="chi_sim", psm=3, tessdata="", dst="", force=False, limit_pages=0,
+        )
+        with mock.patch.object(bookflow, "stage_ocr2", fake_ocr2), \
+             mock.patch.object(bookflow, "stage_disagree", fake_disagree):
+            bookflow.stage_decisions(a)
+        self.assertEqual(calls, ["ocr2", "disagree:ocr_win"])
+        self.assertTrue(os.path.exists(os.path.join(root, "review", "decisions.json")))
+
+        # 若第二引擎不可用，应降级继续汇总现有来源而不中断
+        calls2 = []
+
+        def fail_ocr2(a2):
+            calls2.append("ocr2_fail")
+            raise SystemExit("无可用第二 OCR 引擎")
+
+        a2 = argparse.Namespace(
+            work=root, ocr_src="", ocr_alt="", text_layer="off",
+            from_="all", merge=True, with_dual=True, out="",
+            procs=1, engine="auto", lang="chi_sim", psm=3, tessdata="", dst="", force=False, limit_pages=0,
+        )
+        with mock.patch.object(bookflow, "stage_ocr2", fail_ocr2), \
+             mock.patch.object(bookflow, "stage_disagree", lambda _a: calls2.append("disagree_should_not_run")):
+            bookflow.stage_decisions(a2)
+        self.assertEqual(calls2, ["ocr2_fail"])
+        self.assertTrue(os.path.exists(os.path.join(root, "review", "decisions.json")))
+
     def test_homoglyph_candidates_prefers_ocr(self):
         tl_dir = os.path.join(self.d, "ocr_text")
         ocr_dir = os.path.join(self.d, "ocr_fix")

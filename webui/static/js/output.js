@@ -566,7 +566,12 @@ export function mount(ctx) {
     ));
     modalBody.push(grid);
 
-    function renderEpubContext(res, autoScroll) {
+    function renderEpubContext(res, navOpts) {
+      const nOpts = navOpts || {};
+      const autoScroll = !!nOpts.autoScroll;
+      const keepPos = nOpts.keepPos || "";
+      const prevTop = epubBox.scrollTop;
+      const prevHeight = epubBox.scrollHeight;
       clear(epubBox);
       if (res && (res.chapter_title || res.chapter_file)) {
         const parts = [];
@@ -585,12 +590,12 @@ export function mount(ctx) {
         matchNav.hidden = false;
         matchNav.appendChild(el("button", {
           type: "button", class: "btn btn-sm btn-ghost", disabled: curM <= 0,
-          onclick: () => { match = Math.max(0, curM - 1); fetchContext(true); }
+          onclick: () => { match = Math.max(0, curM - 1); fetchContext({ autoScroll: true }); }
         }, "上一处"));
         matchNav.appendChild(el("span", { class: "mono xs faint", text: (curM + 1) + "/" + totalM }));
         matchNav.appendChild(el("button", {
           type: "button", class: "btn btn-sm btn-ghost", disabled: curM >= totalM - 1,
-          onclick: () => { match = Math.min(totalM - 1, curM + 1); fetchContext(true); }
+          onclick: () => { match = Math.min(totalM - 1, curM + 1); fetchContext({ autoScroll: true }); }
         }, "下一处"));
       } else {
         matchNav.hidden = true;
@@ -607,7 +612,10 @@ export function mount(ctx) {
       if (res.has_more_before) {
         reader.appendChild(el("button", {
           type: "button", class: "btn btn-sm btn-ghost op-epub-more",
-          onclick: () => { before = Math.min(maxWin, before + 6); fetchContext(false); }
+          onclick: (ev) => {
+            before = Math.min(maxWin, before + 6);
+            fetchContext({ autoScroll: false, keepPos: "before", triggerBtn: ev.currentTarget });
+          }
         }, "↑ 展开前文"));
       } else if (Number(res.remaining_before) > 0) {
         reader.appendChild(el("div", {
@@ -682,7 +690,10 @@ export function mount(ctx) {
       if (res.has_more_after) {
         reader.appendChild(el("button", {
           type: "button", class: "btn btn-sm btn-ghost op-epub-more",
-          onclick: () => { after = Math.min(maxWin, after + 6); fetchContext(false); }
+          onclick: (ev) => {
+            after = Math.min(maxWin, after + 6);
+            fetchContext({ autoScroll: false, keepPos: "after", triggerBtn: ev.currentTarget });
+          }
         }, "↓ 展开后文"));
       } else if (Number(res.remaining_after) > 0) {
         reader.appendChild(el("div", {
@@ -715,15 +726,25 @@ export function mount(ctx) {
             try { targetEl.scrollIntoView({ block: "center" }); } catch (e) {}
           }
         });
+      } else if (keepPos === "before") {
+        epubBox.scrollTop = Math.max(0, prevTop + (epubBox.scrollHeight - prevHeight));
+      } else if (keepPos === "after") {
+        epubBox.scrollTop = prevTop;
       }
     }
 
-    function fetchContext(autoScroll) {
+    function fetchContext(navOpts) {
+      const nOpts = (typeof navOpts === "boolean") ? { autoScroll: navOpts } : (navOpts || {});
       const seq = ++reqSeq;
-      clear(epubBox).appendChild(skeleton(4));
+      if (nOpts.triggerBtn) {
+        nOpts.triggerBtn.disabled = true;
+        nOpts.triggerBtn.textContent = "加载中…";
+      } else {
+        clear(epubBox).appendChild(skeleton(4));
+      }
       getEpubContext(taskId, o.imageName, { before: before, after: after, match: match }).then((res) => {
         if (!alive() || closed || seq !== reqSeq) return;
-        renderEpubContext(res, autoScroll);
+        renderEpubContext(res, nOpts);
       }).catch((err) => {
         if (!alive() || closed || seq !== reqSeq) return;
         clear(epubBox);
@@ -731,7 +752,7 @@ export function mount(ctx) {
         epubBox.appendChild(el("div", { class: "op-empty-actions" },
           el("button", {
             type: "button", class: "btn btn-sm",
-            onclick: () => fetchContext(autoScroll)
+            onclick: () => fetchContext({ autoScroll: !!nOpts.autoScroll })
           }, "重试")
         ));
       });
@@ -744,7 +765,7 @@ export function mount(ctx) {
       actions: [{ label: "关闭", kind: "primary" }],
       onClose: () => { closed = true; }
     });
-    fetchContext(true);
+    fetchContext({ autoScroll: true });
   }
 
   // ============ 渲染：图示与表格画廊 ============

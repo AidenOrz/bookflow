@@ -260,11 +260,12 @@ function wireSegs(ctx) {
     }
   }
   clear(modeSeg);
-  const ev = (!isGrid && typeof ctx.current === "function")
-    ? resolveEvidenceView(ctx.current(), mode)
+  const curItem = (!isGrid && typeof ctx.current === "function") ? ctx.current() : null;
+  const ev = curItem
+    ? resolveEvidenceView(curItem, mode)
     : { mode: mode, fallback: false, hasY0: true, canCrop: true };
   [["crop", "单行切片"], ["page", "整页"]].forEach(([m, label]) => {
-    const dis = m === "crop" && !ev.canCrop;
+    const dis = !!curItem && m === "crop" && !ev.canCrop;
     modeSeg.appendChild(el("button", {
       type: "button",
       class: (ev.mode === m ? "active" : "") + (dis ? " is-disabled" : ""),
@@ -385,6 +386,7 @@ export function renderGridEvidence(ctx) {
     const head = el("div", { class: "pr-grid-head" },
       locBtn,
       it.need_line_confirm ? el("span", { class: "badge badge-warn", text: "整行" }) : null,
+      it.conflict_locked ? el("span", { class: "badge badge-danger", text: "L3锁定" }) : null,
       el("span", { class: "spacer" }),
       badgeHost
     );
@@ -399,20 +401,42 @@ export function renderGridEvidence(ctx) {
       );
     }
 
-    const aLine = el("div", { class: "pr-grid-line" },
-      el("span", { class: "pr-grid-side", text: "A" }),
-      el("span", { class: "pr-grid-text" },
-        Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "a", it.A) : plainSide(it.A))
-    );
-    const bLine = el("div", { class: "pr-grid-line" },
-      el("span", { class: "pr-grid-side", text: "B" }),
-      el("span", { class: "pr-grid-text" },
-        Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "b", it.B) : plainSide(it.B))
-    );
+    let bodyLines = [];
+    if (it.unlocated) {
+      bodyLines = [
+        el("div", { class: "pr-grid-line" },
+          el("span", { class: "pr-grid-side", text: "建议" }),
+          el("span", { class: "pr-grid-text", text: it.suggestion || "（未定位）" })
+        ),
+        it.why
+          ? el("div", { class: "pr-grid-line" },
+              el("span", { class: "pr-grid-side", text: "说明" }),
+              el("span", { class: "pr-grid-text muted", text: it.why })
+            )
+          : null
+      ].filter(Boolean);
+    } else {
+      bodyLines = [
+        el("div", { class: "pr-grid-line" },
+          el("span", { class: "pr-grid-side", text: "A" }),
+          el("span", { class: "pr-grid-text" },
+            Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "a", it.A) : plainSide(it.A))
+        ),
+        el("div", { class: "pr-grid-line" },
+          el("span", { class: "pr-grid-side", text: "B" }),
+          el("span", { class: "pr-grid-text" },
+            Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "b", it.B) : plainSide(it.B))
+        )
+      ];
+    }
 
     const lockAB = !!it.need_line_confirm || !!it.unlocated;
     const quickSet = (v) => {
-      if (lockAB) {
+      if (it.unlocated) {
+        toast("未定位条目缺少行坐标，请点「精校」对照整页处理", "warn");
+        return;
+      }
+      if (it.need_line_confirm && (v === "A" || v === "B")) {
         toast("该条目需在单条精校中整行确认", "warn");
         return;
       }
@@ -434,13 +458,12 @@ export function renderGridEvidence(ctx) {
           ctx.setViewMode("single");
           ctx.renderAll();
         }
-      }, "精校")
+      }, it.unlocated ? "看整页" : "精校")
     );
 
     card.appendChild(head);
     if (imgBox) card.appendChild(imgBox);
-    card.appendChild(aLine);
-    card.appendChild(bLine);
+    bodyLines.forEach((ln) => card.appendChild(ln));
     card.appendChild(actRow);
     grid.appendChild(card);
   });

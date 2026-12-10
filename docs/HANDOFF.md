@@ -2,6 +2,16 @@
 
 更新时间：2026-12-10
 
+## 2026-12-10（续）：校对与质检工具串联改造与深度自审修复
+
+1. **进度页「校对与质检工具」功能性改造（`bookflow.py` / `bookflow_lib/stages.py` / `webui/{views,server}.py` / `webui/static/js/progress.js` / `webui/static/css/view-progress.css` / `webui/API.md` / `AGENTS.md`）**：
+   - `bookflow.py decisions` 新增 `--with-dual`（WebUI `POST /api/runs/{id}/stages/decisions` 透传 `with_dual=true` 并以 `["ocr2", "disagree", "decisions"]` 推进多阶段 SSE），依次执行补跑第二引擎 OCR（自动跳过已识别页）→ 双引擎交叉比对 → 汇总并合并校对清单；若环境无第二 OCR 引擎则告警降级继续汇总现有来源。
+   - 进度页卡片改为清晰主/次层级：顶部显示副 OCR 与校对清单现状徽标；主按钮「生成/合并校对清单」一键串联三步；分隔线下单步按钮统一改名为「仅运行第二引擎 OCR」、「仅双引擎交叉比对」（缺副 OCR 时 `aria-disabled="true"` 并给出行内/悬停提示）与「仅汇总已有结果到清单」。
+2. **深度自审发现的 4 处细节缺陷一并修复（`webui/static/js/proofread/evidence.js` / `webui/static/js/output.js`）**：
+   - 网格快扫 `quickSet("?")` 不再误拦 `need_line_confirm: true` 条目的「跳过」操作；网格卡片新增 `L3锁定` 标记，且未定位条目不再渲染空白 A/B 行而是展示 `suggestion` / `why` 与「看整页」按钮。
+   - 校对页无选中条目（`!item`）时不再给「单行切片」误挂「未定位到具体行坐标」提示。
+   - 画廊 EPUB 上下文点击「↑ 展开前文 / ↓ 展开后文」时改为按钮态「加载中…」并原地保持阅读滚动位置，不再整块闪白跳回顶部。
+
 ## 2026-12-10：代码审阅 3 项缺陷修复
 
 1. **强化同 `y0` 文本消歧测试区分能力（`tests/test_cli_unify_and_fastfix.py`）**：

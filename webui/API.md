@@ -114,7 +114,7 @@ start-ui.bat                     # Windows 一键启动（自动探测 E:\ocr-ve
   前端必须在「审批」步骤把这整份原样展示给人看。
 
 ### POST /api/runs/{id}/stages/{stage}
-只跑某个阶段（`stage ∈ render|textlayer|ocr|ocr2|repair|layout|md|verify|audit|disagree|decisions|epub`）。请求体 `{"params": {...}, "pdf": "...", "title": "..."}`（顶层或 `params` 均可带 `from_`/`from`、`merge`、`ocr_alt`、`ocr_src`、`only`、`out`、`pages`、`dst`、`lang`、`psm`、`tessdata`、`limit_pages`、`force`），**可空**。
+只跑某个阶段（`stage ∈ render|textlayer|ocr|ocr2|repair|layout|md|verify|audit|disagree|decisions|epub`）。请求体 `{"params": {...}, "pdf": "...", "title": "..."}`（顶层或 `params` 均可带 `from_`/`from`、`merge`、`with_dual`、`ocr_alt`、`ocr_src`、`only`、`out`、`pages`、`dst`、`lang`、`psm`、`tessdata`、`limit_pages`、`force`），**可空**。其中 `stage=decisions` 带 `with_dual=true` 时透传 `--with-dual`，按 `ocr2 → disagree → decisions` 多阶段串联执行并推进 SSE 进度。
 
 ```json
 {"job_id": "job-7", "resolved": {"text_layer": "off", "dpi": 300},

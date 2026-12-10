@@ -124,7 +124,7 @@ python bookflow.py review --parse --sheet runs/lacan/report/review-0001.json --i
 python bookflow.py judge --work runs/lacan --input parsed.json --actor "agent:claude" --json
 python bookflow.py judge --work runs/lacan --accept-confident --min-ratio 10 --only eyes --dry-run --json
 python bookflow.py judge --work runs/lacan --group-verdict B --group "已→己" --base-revision 2 --json
-python bookflow.py decisions --work runs/lacan --from all --merge
+python bookflow.py decisions --work runs/lacan --from all --merge [--with-dual]
 python bookflow.py apply --work runs/lacan [--src ocr_fix] [--apply] [--then layout,md,epub] [--json]
 python bookflow.py ocr2 --work runs/lacan [--engine auto|winocr|tesseract] [--dst ocr_win|ocr_tess] [--lang chi_sim] [--psm 3] [--procs 5] [--limit-pages 20] [--force]
 python decisions.py rule --work runs/lacan --pattern "已经" --replacement "己经" --exclude "自己" [--scope decisions|book] [--apply --base-revision 2 --json]

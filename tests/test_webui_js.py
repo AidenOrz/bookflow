@@ -332,6 +332,13 @@ class TestGridSizePrefs(unittest.TestCase):
         import re as _re
         css_rules = _re.sub(r"/\*.*?\*/", "", css_src, flags=_re.S)
         self.assertNotIn("pointer-events: none", css_rules, "pointer-events: none 会吞掉禁用按钮的 title 与 not-allowed 光标")
+        progress_js = os.path.join(ROOT, "webui", "static", "js", "progress.js")
+        with open(progress_js, encoding="utf-8") as f:
+            pg_src = f.read()
+        self.assertIn("with_dual: true", pg_src)
+        self.assertIn("仅运行第二引擎 OCR", pg_src)
+        self.assertIn("仅双引擎交叉比对", pg_src)
+        self.assertIn("仅汇总已有结果到清单", pg_src)
 
     def test_unlocated_item_falls_back_to_page_mode(self):
         got = _probe()["evFallback"]

@@ -249,13 +249,19 @@ class TestWebuiShellFast(unittest.TestCase):
             st2, _ = _in_mem_req("POST", "/api/runs/run-a/stages/disagree",
                                  {"params": {"ocr_alt": "ocr_tess"}})
             st3, _ = _in_mem_req("POST", "/api/runs/run-a/stages/ocr2", {})
-        self.assertEqual((st1, st2, st3), (200, 200, 200))
+            st4, _ = _in_mem_req("POST", "/api/runs/run-a/stages/decisions",
+                                 {"params": {"from_": "all", "merge": True, "with_dual": True}})
+        self.assertEqual((st1, st2, st3, st4), (200, 200, 200, 200))
         self.assertIn("--from", jobs[0][0])
         self.assertEqual(jobs[0][0][jobs[0][0].index("--from") + 1], "all")
         self.assertIn("--merge", jobs[0][0])
+        self.assertNotIn("--with-dual", jobs[0][0])
+        self.assertEqual(jobs[0][1], ["decisions"])
         self.assertIn("--ocr-alt", jobs[1][0])
         self.assertEqual(jobs[1][0][jobs[1][0].index("--ocr-alt") + 1], "ocr_tess")
         self.assertEqual(jobs[2][0][2], "ocr2")
+        self.assertIn("--with-dual", jobs[3][0])
+        self.assertEqual(jobs[3][1], ["ocr2", "disagree", "decisions"])
 
     def test_status_and_figures_endpoints(self):
         root = _mk_run(self.tmp, "run-a", lines=1)
