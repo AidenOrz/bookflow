@@ -136,3 +136,28 @@ Get-Command pdftoppm      # E:\misaka\poppler\poppler-26.09.0\Library\bin\pdftop
 - **`ModuleNotFoundError` 的栈里出现 anaconda 路径，不代表跑错了环境。**
   venv 复用 base 解释器的标准库，`sys.prefix` 是 venv、`sys.base_prefix` 是 anaconda 是正常的。
 - **改了依赖要同步这里和 `requirements.txt`**，两处不一致时以 `doctor` 为准并修文档。
+---
+
+## 6. 可选的第三引擎：MinerU（独立环境，不进 bookflow 依赖）
+
+MinerU 4.x 要求 Python `>=3.11,<3.15`，且自带 `onnxruntime-directml` + `llama.cpp`，
+与 `E:\ocr-venv` 的 rapidocr / rapid_layout 会互相顶。所以它**装在仓库之外的独立 venv**，
+bookflow 的 `doctor` / `requirements.txt` 都不包含它——缺失不影响任何阶段。
+
+| 项目 | 路径 |
+|---|---|
+| 环境 | `E:\workspace\mineru\.venv`（Python 3.12.13） |
+| CLI | `E:\workspace\mineru\.venv\Scripts\mineru-kit.exe` |
+| 模型 | `E:\workspace\mineru\models`（1.95 GB，standard 档） |
+
+它的产物经 `mineru\tools\mineru_to_pagedoc.py` 转成 bookflow 的页级 JSON，
+落到 `work\ocr_mineru\`，再用 `bookflow.py md --ocr-src ocr_mineru` 接进来。
+
+**完整安装步骤、镜像选择、三个真实踩过的坑见**
+[`E:\workspace\mineru\README.md`](../../../mineru/README.md)。
+
+三点最容易被误判的：
+
+- **装包必须用清华源**。实测同一台机器：阿里云 0.16 MB/s（装到一半卡死），清华 11.9 MB/s。
+- **`-v true` 会让 MinerU 报 `失败=1`、退出码 1，但产物是好的**（`true` 被当成输入文件）。看产物，不看退出码。
+- **6 GB 显存同时只能跑一本**。实测单本稳定占 3.1~3.3 GB；并行第二本会爆显存。

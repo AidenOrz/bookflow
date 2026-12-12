@@ -1,6 +1,52 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-10
+更新时间：2026-12-12
+
+## 2026-12-12：部署 MinerU 4.4.4 并跑通三本样书
+
+在 `E:\workspace\mineru` 建独立 venv 部署 MinerU 4.4.4（Python 3.12.13，模型 1.95 GB，
+standard 档 = ONNX/DirectML 小模型 + llama.cpp VLM），把三本样书全量解析并接进 bookflow 出书。
+**bookflow 侧零改动**：没有动任何生产代码，只在 `docs/ENVIRONMENT.md` 加了一节说明。
+
+### 做了什么
+
+1. **独立环境** `E:\workspace\mineru\.venv`：与 `E:\ocr-venv` 隔离——MinerU 4.x 要
+   Python `>=3.11,<3.15` 且自带 onnxruntime-directml + llama.cpp，会和 bookflow 的
+   rapidocr/rapid_layout 互相顶。
+2. **转换器** `mineru\tools\mineru_to_pagedoc.py`：MinerU `middle_json`（`docvortex.middle` v2.0，
+   bbox 是 0~1 归一化）→ bookflow 页级 JSON（像素坐标 + `region` 标签 + pagedoc schema 章）。
+3. **三本全量解析**（RTX 3060 Laptop 6 GB，串行，不能并行）：
+   规训与惩罚 383 页 21.6 min ｜ 黑格尔辩证法讲演录 306 页 22.1 min ｜ 中国僧官制度史 350 页 22.5 min
+4. **三本成书**：`bookflow.py md --ocr-src ocr_mineru` + `epub`，三本 EPUB `validate()==0`。
+
+### 实测结果
+
+| 指标 | 规训 | 黑格尔 | 僧官 |
+|---|---|---|---|
+| 页数 | 383 | 305 | 332（原 350，末尾 19 页扫描重复已去重） |
+| 汉字 | 195,608 | 230,690 | 165,190 |
+| 目录 条目/命中 | 16/16 | 40/34 | 102/100 |
+| 层级 | 1:4 2:12 | 1:4 2:15 3:15 | 1:11 2:35 3:54 |
+| 脚注（可弹窗） | 87（54） | 0 | 542（249） |
+| EPUB 校验错误 | 0 | 0 | 0 |
+
+### 三个真实踩过的坑（写进转换器注释与 `mineru\README.md`）
+
+1. **`ref_text` 不能映射成 `footnote`**：参考文献被当脚注后，`learn_running_heads` 把
+   「参考书目」学成页眉，`band_top` 扩到 0.1，整片参考书目被当页眉清掉、残片泄漏到 `book.md` 开头。
+   映射成 `text` 后正常。
+2. **块粒度**：整块当一行 → 章标题与正文粘成「第一章 犯人的肉体 第一部分 酷刑 第二章 断头台的场面」，
+   目录 16 条只命中 5 条、层级全塌；按固定 40 字硬切 → 假行导致相邻块 y 交错、合段全乱。
+   正解是按「块高 / 正文行高」估行数、在句末标点断开（383 页 → 6679 行，与原 ocr_layout 10249 行同量级）。
+3. **目录块 `index` 必须逐条拆**：MinerU 把一个目录页所有条目塞进同一个块的 `content` 数组，
+   一起 flatten 会拼成一整行，`parse_toc` 一条也匹配不到。
+
+### 下一步（可选）
+
+- 黑格尔目录仍有 6/40 条「上一条末行 + 下一条首行」被粘在一条上（如
+  `三、努斯精神的形成 …第二讲 黑格尔哲学的开端`）。这是 bookflow `parse_toc` 对
+  「目录行里出现 `…` 分隔」的折行续接处理，不是 MinerU 的问题。
+- 僧官 542 条脚注里有 293 条孤立，可对照原 ocr_layout 版本评估 MinerU 的注号切分是否更碎。
 
 ## 2026-12-10（续 2）：修复 `9dbdc53` 审阅指出的 4 项问题
 
