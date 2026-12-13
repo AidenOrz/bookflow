@@ -179,7 +179,7 @@ TEXTLAYER_DIR = "ocr_text"
 # （规则是唯一的，只是这份清单不能从 bookflow 里 import，理由同上）。
 # ocr_merged 是回填过的结果，本模块只判断"有没有页"，不需要它的优先级语义，
 # 但顺序照抄可以避免「界面说能跑、md 实际选了另一份」这种分歧。
-OCR_PRIORITY = ("ocr_layout", "ocr_merged", "ocr_text", "ocr_fix", "ocr")
+OCR_PRIORITY = ("ocr_layout", "ocr_merged", "ocr_text", "ocr_fix", "ocr", "ocr_mineru")
 
 
 def _page_jsons(d):
@@ -235,6 +235,8 @@ def _infer_stages(run_root):
 
     for s, d in (("ocr", "ocr"), ("repair", "ocr_fix"), ("layout", "ocr_layout")):
         n = _count_suffix(os.path.join(work, d), ".png.json")
+        if s == "ocr" and not n:
+            n = _count_suffix(os.path.join(work, "ocr_mineru"), ".png.json")
         add(s, "ok" if n else "missing", n)
 
     add("md", "ok" if os.path.exists(os.path.join(rep, "book.md")) else "missing")
@@ -349,6 +351,7 @@ def _stage_runnable(run_root, stage):
 
     if stage == "layout":
         if (_page_jsons(paths.ocr_dir(run_root, "ocr_fix"))
+                or _page_jsons(paths.ocr_dir(run_root, "ocr_mineru"))
                 or _page_jsons(paths.ocr_dir(run_root, "ocr"))):
             return True, ""
         return False, "还没有可打标签的 OCR 结果（ocr_fix / ocr 都是空的）：先跑「修复」"
@@ -372,7 +375,8 @@ def _stage_runnable(run_root, stage):
                                "（%s 里一页 JSON 都没有）：%s" % (TEXTLAYER_DIR, reason))
             return False, ("核对需要文字层与 OCR 两侧逐行对账，%s 里没有页 JSON：先跑「文字层」"
                            % TEXTLAYER_DIR)
-        if not _page_jsons(paths.ocr_dir(run_root, "ocr_fix")):
+        if not (_page_jsons(paths.ocr_dir(run_root, "ocr_fix"))
+                or _page_jsons(paths.ocr_dir(run_root, "ocr_mineru"))):
             return False, "核对要拿 OCR 结果做 B 侧对照，ocr_fix 里没有页 JSON：先跑「修复」"
         return True, ""
 
@@ -395,6 +399,7 @@ def _stage_runnable(run_root, stage):
 
     if stage == "disagree":
         if not (_page_jsons(paths.ocr_dir(run_root, "ocr_fix"))
+                or _page_jsons(paths.ocr_dir(run_root, "ocr_mineru"))
                 or _page_jsons(paths.ocr_dir(run_root, "ocr"))):
             return False, "还没有主 OCR 结果（ocr_fix / ocr 都是空的）：先跑「OCR」"
         for alt in ("ocr_win", "ocr_tess", "ocr_alt", "ocr_medium"):

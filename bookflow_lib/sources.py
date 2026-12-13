@@ -24,7 +24,7 @@ from .textlayer_ops import (
 TEXTLAYER_OVERLAP_MAX = 0.95
 
 # 换书时需要作废的派生产物：全部可从新 PDF 重建，删掉是安全的。
-_PDF_DERIVED_DIRS = ("pages", "ocr", "ocr_fix", "ocr_alt", "ocr_medium",
+_PDF_DERIVED_DIRS = ("pages", "ocr", "ocr_mineru", "ocr_fix", "ocr_alt", "ocr_medium",
                      "ocr_merged", "ocr_layout", "ocr_text", "ocr_text_raw")
 _PDF_DERIVED_REPORTS = ("book.md", "report.json", "qa.txt", "review.png",
                         "audit.json", "audit.txt", "disagree.json", "disagree.txt",

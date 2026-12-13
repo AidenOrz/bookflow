@@ -49,10 +49,35 @@ def _importable(mod):
         return False
 
 
-def check_env(stage, no_layout=False):
+def detect_mineru():
+    """独立环境的 MinerU CLI 与单卡最大显存，不加载模型。"""
+    sibling = os.path.join(os.path.dirname(HERE), "mineru", ".venv", "Scripts", "mineru-kit.exe")
+    kit = next((p for p in (os.getenv("BOOKFLOW_MINERU_KIT"), sibling)
+                if p and os.path.isfile(p)), None) or shutil.which("mineru-kit")
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, check=True, timeout=5)
+        vram = max(map(int, r.stdout.split()), default=0)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        vram = 0
+    gpu_ok = vram >= 6000
+    reason = ""
+    if not kit:
+        reason = "找不到 mineru-kit，请设置 BOOKFLOW_MINERU_KIT"
+    elif not gpu_ok:
+        reason = "MinerU standard 需要至少 6000 MiB 显存（检测到 %d MiB）" % vram
+    return {"available": bool(kit), "kit": kit, "vram_mib": vram, "gpu_ok": gpu_ok, "reason": reason}
+
+
+def check_env(stage, no_layout=False, ocr_engine="rapidocr"):
     """按阶段检查依赖；缺什么就说清楚缺什么、换哪个解释器。"""
     pkgs = list(BASE_PKGS) + list(STAGE_PKGS.get(stage, ()))
-    if stage == "all" and no_layout:
+    if stage in ("ocr", "all") and ocr_engine == "mineru":
+        info = detect_mineru()
+        if not (info["available"] and info["gpu_ok"]):
+            sys.exit(info["reason"])
+        pkgs = BASE_PKGS
+    elif stage == "all" and no_layout:
         pkgs = [p for p in pkgs if p != "rapid_layout"]
     missing = [m for m in pkgs if not _importable(m)]
     if missing:

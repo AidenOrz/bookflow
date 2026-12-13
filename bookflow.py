@@ -38,6 +38,7 @@ from bookflow_lib.env import (
     check_env,
     check_pdftoppm,
     check_pdftotext,
+    detect_mineru,
     kill_tree,
     pdf_page_count,
     sh,
@@ -60,6 +61,7 @@ from bookflow_lib.sources import (
     textlayer_overlap,
 )
 from bookflow_lib.stages import (
+    MINERU_LAYOUT_DETAIL,
     _HUMAN_STATUSES,
     _MERGE_WARN_MAX,
     _clear_page_images,
@@ -71,6 +73,7 @@ from bookflow_lib.stages import (
     _resolve_apply_src,
     _restore_apply_args,
     build_args,
+    resolve_ocr_engine,
     stage_apply,
     stage_audit,
     stage_decisions,
@@ -139,8 +142,11 @@ def main():
     ap.add_argument("--model", default="small", choices=["small", "medium", "server"],
                     help="识别模型档位；中文印刷书 small 实测优于 medium")
     ap.add_argument("--toc-depth", type=int, default=3)
+    ap.add_argument("--ocr-engine", choices=["auto", "mineru", "rapidocr"], default="auto",
+                    help="auto 沿用原书引擎；新书全本在 MinerU standard 可用且显存足够时优先使用它")
+    ap.add_argument("--align", choices=["line", "page"], help="disagree 对齐方式，MinerU 默认按页，其余按行")
     ap.add_argument("--ocr-src", default="",
-                    help="指定 OCR 结果子目录（相对 --work）。留空则按 "
+                    help="指定 OCR 结果子目录（相对 --work）。MinerU 优先 ocr_merged > ocr_mineru，其他按 "
                          "ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr 自动挑"
                          "（ocr_text 是文字层；--text-layer off 时它不参与选源）")
     ap.add_argument("--force", action="store_true",
@@ -295,7 +301,9 @@ def main():
                               pages=pdf_page_count(a.pdf))
     if a.stage == "render":
         check_pdftoppm()
-    check_env(a.stage, no_layout=a.no_layout)
+    if a.stage in ("ocr", "all"):
+        a.ocr_engine = resolve_ocr_engine(a)
+    check_env(a.stage, no_layout=a.no_layout, ocr_engine=a.ocr_engine)
     if a.stage == "all":
         stage_manifest.stage(a.work, "render", lambda: stage_render(a),
                              count_of=lambda _r: len(_rendered_pages(paths.pages_dir(a.work))))
@@ -303,6 +311,7 @@ def main():
         if a.text_layer != "off":
             tl_ok, _st, _why = stage_manifest.stage(a.work, "textlayer",
                                                     lambda: stage_textlayer(a))
+        mineru = a.ocr_engine == "mineru" and a.text_layer != "only"
         if a.text_layer == "only":
             print("  --text-layer only：跳过 ocr / repair（不跑识别）")
             stage_manifest.note(a.work, "ocr", "skipped", detail="--text-layer only")
@@ -311,10 +320,14 @@ def main():
             if a.text_layer == "verify" and not tl_ok:
                 print("  文字层不可用 → 本轮自动退化为跑 OCR（等价于 --text-layer off）")
             stage_manifest.stage(a.work, "ocr", lambda: stage_ocr(a),
-                                 count_of=lambda _r: len(_page_jsons(paths.ocr_dir(a.work, "ocr"))))
-            stage_manifest.stage(a.work, "repair", lambda: stage_repair(a),
-                                 count_of=lambda _r: len(_page_jsons(paths.ocr_dir(a.work, "ocr_fix"))))
-        if not a.no_layout:
+                                 count_of=lambda dst: len(_page_jsons(dst)))
+            if not mineru:
+                stage_manifest.stage(a.work, "repair", lambda: stage_repair(a),
+                                     count_of=lambda _r: len(_page_jsons(paths.ocr_dir(a.work, "ocr_fix"))))
+        if mineru:
+            for stage in ("repair", "layout"):
+                stage_manifest.note(a.work, stage, "skipped", detail=MINERU_LAYOUT_DETAIL)
+        elif not a.no_layout:
             stage_layout_guarded(a)
             _n = len(_page_jsons(paths.ocr_dir(a.work, "ocr_layout")))
             stage_manifest.note(a.work, "layout", "ok" if _n else "skipped", count=_n,

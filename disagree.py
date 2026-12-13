@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from audit import load_dict, DICT_PATH
 import jsonio
 import pagedoc
+from bookflow_lib.textlayer_ops import _CJK
 
 WORD_MIN = 200          # 判定"是常用词"的词频门槛
 RATIO = 3.0             # 两侧词频差多少倍才算分出胜负
@@ -66,6 +67,20 @@ def is_punct_only(ta, tb):
     return True
 
 
+def _judge_segment(ta, tb, i1, i2, j1, j2, dic):
+    ha = best_word(ta, i1, i2, dic)
+    hb = best_word(tb, j1, j2, dic)
+    if ha >= RATIO * max(hb, 1) and ha >= WORD_MIN:
+        verdict = "A"
+    elif hb >= RATIO * max(ha, 1) and hb >= WORD_MIN:
+        verdict = "B"
+    else:
+        verdict = "?"
+    info = ("A「%s」最强词频 %d / B「%s」最强词频 %d"
+            % (ta[i1:i2], ha, tb[j1:j2], hb))
+    return verdict, info
+
+
 def judge(ta, tb, dic):
     sm = SequenceMatcher(None, ta, tb, autojunk=False)
     best = None
@@ -74,16 +89,7 @@ def judge(ta, tb, dic):
             continue
         if (i2 - i1) > 3 or (j2 - j1) > 3:
             continue
-        ha = best_word(ta, i1, i2, dic)
-        hb = best_word(tb, j1, j2, dic)
-        if ha >= RATIO * max(hb, 1) and ha >= WORD_MIN:
-            verdict = "A"
-        elif hb >= RATIO * max(ha, 1) and hb >= WORD_MIN:
-            verdict = "B"
-        else:
-            verdict = "?"
-        info = ("A「%s」最强词频 %d / B「%s」最强词频 %d"
-                % (ta[i1:i2], ha, tb[j1:j2], hb))
+        verdict, info = _judge_segment(ta, tb, i1, i2, j1, j2, dic)
         if best is None or verdict != "?":
             best = (verdict, info)
         if verdict != "?":
@@ -234,6 +240,46 @@ def _align_lines_by_y(la, lb):
     return [(A, B) for _idx, A, B in pairs]
 
 
+def _han_page(lines):
+    chars, positions = [], []
+    for idx, line in enumerate(lines):
+        for m in _CJK.finditer(line["t"]):
+            chars.append(m.group())
+            positions.append((idx, m.start()))
+    return "".join(chars), positions
+
+
+def _page_candidates(la, lb, dic):
+    """按整页汉字对齐，候选只替换当前差异的汉字，保留 A 侧断行与标点。"""
+    ha, pos_a = _han_page(la)
+    hb, pos_b = _han_page(lb)
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, ha, hb, autojunk=False).get_opcodes():
+        if tag != "replace" or not (1 <= i2 - i1 <= 3 and 1 <= j2 - j1 <= 3):
+            continue
+        verdict, why = _judge_segment(ha, hb, i1, i2, j1, j2, dic)
+        # 同一差异跨 A 行时按行落点，不能把第二行的字写进第一行。
+        edits = {}
+        for k, (idx, offset) in enumerate(pos_a[i1:i2]):
+            end = j2 if i1 + k + 1 == i2 else j1 + k + 1
+            edits.setdefault(idx, {})[offset] = hb[j1 + k:min(end, j2)]
+        for idx, changes in edits.items():
+            line = la[idx]
+            text = "".join(changes.get(k, ch) for k, ch in enumerate(line["t"]))
+            yield line, {"t": text, "s": lb[pos_b[j1][0]].get("s")}, verdict, why
+
+
+def _line_candidates(la, lb, dic, max_diff):
+    for A, B in _align_lines_by_y(la, lb):
+        if A["t"] == B["t"]:
+            continue
+        if abs(elen(A["t"]) - elen(B["t"])) > max_diff:
+            continue
+        if is_punct_only(A["t"], B["t"]):
+            continue
+        verdict, why = judge(A["t"], B["t"], dic)
+        yield A, B, verdict, why
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--a", default="ocr_fix", help="主用版本（通常是小模型）")
@@ -241,6 +287,8 @@ def main():
     ap.add_argument("--out", default="out/disagree.json")
     ap.add_argument("--txt", default="out/disagree.txt")
     ap.add_argument("--max-diff", type=int, default=3, help="允许的字数差")
+    ap.add_argument("--align", choices=["line", "page"], default="line",
+                    help="line 按行对齐；page 按整页汉字对齐，适用于块级与行级 OCR 互证")
     ap.add_argument("--apply", default="", help="把词表已判定为 B 对的条目回填到该目录")
     a = ap.parse_args()
 
@@ -267,14 +315,9 @@ def main():
         la, lb = da["lines"], db["lines"]
         if [L["t"] for L in la] == [L["t"] for L in lb]:
             continue
-        for A, B in _align_lines_by_y(la, lb):
-            if A["t"] == B["t"]:
-                continue
-            if abs(elen(A["t"]) - elen(B["t"])) > a.max_diff:
-                continue
-            if is_punct_only(A["t"], B["t"]):
-                continue
-            verdict, why = judge(A["t"], B["t"], dic)
+        pairs = (_page_candidates(la, lb, dic) if a.align == "page"
+                 else _line_candidates(la, lb, dic, a.max_diff))
+        for A, B, verdict, why in pairs:
             cands.append({
                 "page": name.replace(".json", ""),
                 "y0": A["y0"], "y1": A["y1"], "x0": A["x0"], "x1": A["x1"],

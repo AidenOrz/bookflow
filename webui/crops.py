@@ -58,7 +58,7 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
 
     line = None
     lines = []
-    search_dirs = ("ocr_layout", "ocr_merged", "ocr_fix", "ocr_text", "ocr")
+    search_dirs = ("ocr_layout", "ocr_merged", "ocr_fix", "ocr_text", "ocr", "ocr_mineru")
     if prefer_src and os.path.basename(os.path.normpath(str(prefer_src))):
         ps = os.path.basename(os.path.normpath(str(prefer_src)))
         search_dirs = tuple([ps] + [s for s in search_dirs if s != ps])
@@ -121,6 +121,15 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
         bot = max(bot, ordered[hi][1])
 
     im_w, im_h = im.size
+    if (doc.get("producer") or {}).get("name") == "mineru":
+        # 伪行是按块高等分的，目标字可能实际落在块内另一行。
+        cx, cy = (x0 + x1) / 2, (ly0 + ly1) / 2
+        boxes = (r for r in doc.get("regions") or []
+                 if r["x0"] <= cx <= r["x1"] and r["y0"] <= cy <= r["y1"]
+                 and r["y1"] - r["y0"] <= 0.45 * im_h)
+        box = min(boxes, key=lambda r: (r["x1"] - r["x0"]) * (r["y1"] - r["y0"]), default=None)
+        if box:
+            top, bot = min(top, box["y0"]), max(bot, box["y1"])
     top = max(0, int(top) - pad)
     bot = min(im_h, int(bot) + pad)
     if height:

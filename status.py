@@ -72,8 +72,7 @@ import stdio                   # noqa: E402
 # 正文源的候选目录。**这是 runs.OCR_PRIORITY 的超集**：runs 那份只用于「md 能读到
 # 哪一份」的判断，是运行期契约；这里还要报告已经存在但不参与选源的目录
 # （ocr_alt / ocr_tess / ocr_medium / ocr_text_raw），否则人看不到"我明明跑过第二引擎"。
-ALL_OCR_DIRS = ("ocr_layout", "ocr_merged", "ocr_text", "ocr_fix", "ocr",
-                "ocr_win", "ocr_alt", "ocr_tess", "ocr_medium", "ocr_text_raw")
+ALL_OCR_DIRS = runs.OCR_PRIORITY + ("ocr_win", "ocr_alt", "ocr_tess", "ocr_medium", "ocr_text_raw")
 
 # 看 producer 时**逐页读**，不设抽样上限：`ocr_text` 是混血目录（文字层 +
 # OCR 补齐页），抽样会把身份答反，见 _producers() 的 docstring。
@@ -151,7 +150,7 @@ def doctor():
         return shutil.which(name) or ""
 
     items = []
-    # optional=True 的两项：缺了只是功能降级，**不是跑不了**。
+    # optional=True 的项：缺了只是功能降级，**不是跑不了**。
     # pypdf 只影响"PDF 书签优先"与元信息猜测（textlayer 会退回目录页识别）；
     # tesseract 只被 disagree 用，而 disagree 本来就不在出书主干里。
     # 把它们算进 blocked_stages，会让自检在一切正常时说"epub 跑不了"——那正是
@@ -182,6 +181,13 @@ def doctor():
                       "optional": optional, "why": why, "stages": stages,
                       "fix": "" if p else "装 poppler 并加进 PATH" if name.startswith("pdf")
                       else "装 tesseract 并加进 PATH"})
+
+    from bookflow_lib.env import detect_mineru
+    mineru = detect_mineru()
+    items.append({"kind": "external", "name": "mineru", "optional": True,
+                  "ok": mineru["available"] and mineru["gpu_ok"], "path": mineru["kit"] or "",
+                  "why": "MinerU standard 识别与版面（%d MiB）" % mineru["vram_mib"],
+                  "stages": ["ocr"], "fix": mineru["reason"]})
 
     # Windows 原生 WinRT OCR（零安装第二 OCR 引擎，可选）
     if os.name == "nt":

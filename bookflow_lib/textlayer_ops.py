@@ -5,6 +5,7 @@ import re
 import sys
 
 import jsonio
+import manifest
 import paths
 
 TEXTLAYER_MIN_CJK_PER_PAGE = 50
@@ -18,6 +19,7 @@ TEXTLAYER_RAW_DIR = "ocr_text_raw"
 TEXTLAYER_META = "_textlayer.meta"
 
 OCR_DIRS = ("ocr_layout", "ocr_merged", "ocr_text", "ocr_fix", "ocr")
+MINERU_DIRS = ("ocr_merged", "ocr_mineru", "ocr_text", "ocr_layout", "ocr_fix", "ocr")
 
 _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
@@ -64,10 +66,10 @@ def textlayer_stats(d):
             "cjk_per_page": (cjk_total / pages) if pages else 0.0}
 
 
-def page_image_index(work):
+def page_image_index(work=None, *, pages_dir=None):
     """<work>/pages/ 下页图的 页号 -> 文件名 索引。"""
     idx = {}
-    d = os.path.join(work, "pages")
+    d = pages_dir if pages_dir is not None else os.path.join(work, "pages")
     if not os.path.isdir(d):
         return idx
     for f in sorted(os.listdir(d)):
@@ -144,7 +146,7 @@ def complete_textlayer(work, ocr_src):
     missing = sorted(want - have)
     if not missing:
         return 0
-    for name in ("ocr_fix", "ocr_layout", "ocr_merged", "ocr"):
+    for name in (ocr_src, "ocr_layout", "ocr_merged", "ocr"):
         src = paths.ocr_dir(work, name)
         if not (os.path.isdir(src) and _page_jsons(src)):
             continue
@@ -179,7 +181,7 @@ def ensure_textlayer_coverage(a):
     if not ok:
         return
     if os.path.isdir(paths.ocr_dir(a.work, TEXTLAYER_DIR)):
-        complete_textlayer(a.work, "ocr_fix")
+        complete_textlayer(a.work, "ocr_mineru" if uses_mineru(a) else "ocr_fix")
     got, total = textlayer_coverage(a.work)
     if total and got < total:
         sys.exit("ocr_text 只有 %d/%d 页：缺的页既没有文字层也没有 OCR 结果可补。\n"
@@ -228,17 +230,22 @@ def textlayer_state(work):
     return False, "还没有跑过 textlayer 阶段"
 
 
+def uses_mineru(a):
+    engine = getattr(a, "ocr_engine", "")
+    if engine in ("mineru", "rapidocr"):
+        return engine == "mineru"
+    return manifest.read(a.work)["params"].get("ocr_engine") == "mineru"
+
+
 def active_dirs(a):
     """按 --text-layer 过滤选源候选目录。"""
     mode = getattr(a, "text_layer", "verify")
-    if mode == "off":
-        return tuple(d for d in OCR_DIRS if d != TEXTLAYER_DIR)
     if mode == "only":
         return (TEXTLAYER_DIR,)
-    ok, _ = textlayer_state(a.work)
-    if not ok:
-        return tuple(d for d in OCR_DIRS if d != TEXTLAYER_DIR)
-    return OCR_DIRS
+    dirs = MINERU_DIRS if uses_mineru(a) else OCR_DIRS
+    if mode == "off" or not textlayer_state(a.work)[0]:
+        return tuple(d for d in dirs if d != TEXTLAYER_DIR)
+    return dirs
 
 
 def parse_summary(text):

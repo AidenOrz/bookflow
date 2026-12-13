@@ -23,6 +23,7 @@ from .env import (
     _importable,
     check_dict,
     check_pdftotext,
+    detect_mineru,
     pdf_page_count,
     sh,
     sh_capture,
@@ -50,12 +51,14 @@ from .textlayer_ops import (
     textlayer_meta,
     textlayer_stats,
     textlayer_usable,
+    uses_mineru,
 )
 
 # 旧 status 里代表"这条已经被人处理过"的两种取值（apply_decisions 回写的）
 _HUMAN_STATUSES = ("applied", "missing")
 # "原文变了、需要重新核对"的告警里最多列几个 key（再多终端就没法看了）
 _MERGE_WARN_MAX = 10
+MINERU_LAYOUT_DETAIL = "MinerU standard 已内置版面与高精度识别"
 
 
 def build_args(**kw):
@@ -65,7 +68,7 @@ def build_args(**kw):
         "cover": "", "dpi": 300, "procs": 5, "device": "auto", "model": "small",
         "toc_depth": 3, "ocr_src": "", "force": False, "new_run": False, "keep": "",
         "no_layout": False, "text_layer": "verify", "pages": "",
-        "ocr_alt": "", "from_": "disagree", "out": "", "merge": False,
+        "ocr_engine": "", "ocr_alt": "", "from_": "disagree", "out": "", "merge": False,
         "do_import": "", "only": "eyes", "conservative_fix": False,
         "limit_pages": 0, "port": 0, "no_open": False,
         "as_json": False, "all_runs": False, "check": False, "compare": "",
@@ -321,24 +324,27 @@ def stage_verify(a):
     text_dir = paths.ocr_dir(a.work, TEXTLAYER_DIR)
     if not (os.path.isdir(text_dir) and _page_jsons(text_dir)):
         sys.exit("verify 需要先跑 textlayer 阶段：找不到文字层结果 %s" % text_dir)
-    ocr_side = paths.ocr_dir(a.work, "ocr_fix")
+    mineru = uses_mineru(a)
+    ocr_side = paths.ocr_dir(a.work, "ocr_mineru" if mineru else "ocr_fix")
     if not (os.path.isdir(ocr_side) and _page_jsons(ocr_side)):
         sys.exit("verify 需要 OCR 结果做对照：找不到 %s\n"
                  "  纯文字层不想跑 OCR 的话用 --text-layer only。" % ocr_side)
     out = paths.report_dir(a.work, create=True)
     cand = os.path.join(out, "verify.json")
+    # 裁决坐标必须指向正文侧，MinerU 书的文字层只作对照。
+    primary, other = (ocr_side, text_dir) if mineru else (text_dir, ocr_side)
     facade("sh", sh)([
         PY, os.path.join(HERE, "disagree.py"),
-        "--a", text_dir, "--b", ocr_side,
+        "--a", primary, "--b", other,
         "--out", cand,
         "--txt", os.path.join(out, "verify.txt"),
-    ])
+    ] + (["--align", "page"] if mineru else []))
 
     import decisions as dec
     dst = a.out or paths.decisions_path(a.work)
     picked = dec.load_any(cand, kind="disagree",
                           report=os.path.join(out, "report.json"),
-                          ocr=text_dir)
+                          ocr=primary)
     if os.path.exists(dst):
         doc = _merge_keep_status(dec.read(dst), picked)
     else:
@@ -347,22 +353,53 @@ def stage_verify(a):
     n = len(doc["decisions"])
     print("  交叉验证候选 -> %s（共 %d 条：%s）"
           % (dst, n, ", ".join("%s=%d" % kv for kv in sorted(dec.counts(doc).items()))))
-    print("  口径：A 侧 = %s（文字层，没有识别错误）；B 侧 = %s（OCR 识别结果）。"
-          "verdict=A 保留文字层、verdict=B 采用 OCR、? 要人看图"
-          % (TEXTLAYER_DIR, os.path.basename(ocr_side)))
+    print("  口径：A 侧 = %s；B 侧 = %s。verdict=A 保留原文、verdict=B 采用对照、? 要人看图"
+          % (os.path.basename(primary), os.path.basename(other)))
     print("  分歧明细 -> report/verify.json；裁决后回填："
           "python apply_decisions.py --work %s --apply" % a.work)
 
 
+def resolve_ocr_engine(a):
+    """显式选择优先；auto 沿用原书引擎，只为新书全本探测 MinerU。"""
+    engine = getattr(a, "ocr_engine", "") or "rapidocr"
+    if engine != "auto":
+        return engine
+    override = os.getenv("BOOKFLOW_OCR_ENGINE")
+    if override in ("mineru", "rapidocr"):
+        return override
+    saved = manifest.read(a.work)["params"].get("ocr_engine")
+    if saved in ("mineru", "rapidocr"):
+        return saved
+    old = paths.ocr_dir(a.work, "ocr")
+    if os.path.isdir(old) and os.listdir(old):
+        return "rapidocr"
+    if getattr(a, "pdf", "") and not int(getattr(a, "limit_pages", 0) or 0):
+        info = facade("detect_mineru", detect_mineru)()
+        if info["available"] and info["gpu_ok"]:
+            return "mineru"
+    return "rapidocr"
+
+
 def stage_ocr(a):
-    ocr = paths.ocr_dir(a.work, "ocr", create=True)
-    env = dict(os.environ)
-    cmd = [PY, os.path.join(HERE, "run_ocr.py"),
-           "--src", paths.pages_dir(a.work), "--dst", ocr,
-           "--procs", str(a.procs), "--device", a.device, "--model", a.model]
+    engine = resolve_ocr_engine(a)
+    pages = paths.pages_dir(a.work)
+    if engine == "mineru":
+        if not getattr(a, "pdf", ""):
+            sys.exit("MinerU OCR 阶段需要 --pdf")
+        ocr = paths.ocr_dir(a.work, "ocr_mineru", create=True)
+        cmd = [PY, os.path.join(HERE, "run_mineru.py"),
+               "--pdf", a.pdf, "--pages", pages, "--dst", ocr]
+        if getattr(a, "limit_pages", 0):
+            cmd += ["--limit-pages", str(a.limit_pages)]
+    else:
+        ocr = paths.ocr_dir(a.work, "ocr", create=True)
+        cmd = [PY, os.path.join(HERE, "run_ocr.py"), "--src", pages, "--dst", ocr,
+               "--procs", str(a.procs), "--device", a.device, "--model", a.model]
     if a.force:
         cmd.append("--force")
-    facade("sh", sh)(cmd, env=env)
+    facade("sh", sh)(cmd)
+    stage_manifest.params(a.work, ocr_engine=engine)
+    return ocr
 
 
 def stage_repair(a):
@@ -517,6 +554,15 @@ def stage_epub(a):
     print("  成品 %s (%.1f KB)" % (out, os.path.getsize(out) / 1024))
 
 
+def _mineru_source(src):
+    if os.path.basename(os.path.normpath(src)) == "ocr_mineru":
+        return True
+    from status import _producers
+    producers = _producers(src)
+    main = max(producers, key=producers.get, default="")
+    return main.partition(" ")[0] == "mineru"
+
+
 def stage_disagree(a):
     """双模型交叉比对：找出两版 OCR 不一致的地方（分歧点 ≈ 候选错误点）。"""
     facade("check_dict", check_dict)()
@@ -534,12 +580,15 @@ def stage_disagree(a):
     if not alt or not os.path.isdir(alt):
         sys.exit("disagree 需要第二版 OCR 目录：先跑 ocr2，或用 --ocr-alt 指定子目录（相对 --work）。\n"
                  "  现状：%s" % _describe_dirs(a.work))
+    align = getattr(a, "align", "")
+    if not align and (_mineru_source(src) or _mineru_source(alt)):
+        align = "page"
     facade("sh", sh)([
         PY, os.path.join(HERE, "disagree.py"),
         "--a", src, "--b", alt,
         "--out", os.path.join(out, "disagree.json"),
         "--txt", os.path.join(out, "disagree.txt"),
-    ])
+    ] + (["--align", align] if align else []))
     print("  分歧明细 -> out/disagree.json；用 bookflow.py decisions --from disagree 转成裁决表")
 
 
@@ -745,6 +794,7 @@ def _restore_apply_args(work, base_args):
         "procs": mp.get("procs") or getattr(base_args, "procs", 5),
         "device": mp.get("device") or getattr(base_args, "device", "auto"),
         "model": mp.get("model") or getattr(base_args, "model", "small"),
+        "ocr_engine": mp.get("ocr_engine") or getattr(base_args, "ocr_engine", "rapidocr"),
         "text_layer": mp.get("text_layer") or getattr(base_args, "text_layer", "verify"),
         "no_layout": bool(mp.get("no_layout")) or bool(getattr(base_args, "no_layout", False)),
         "conservative_fix": bool(mp.get("conservative_fix")) if "conservative_fix" in mp else bool(getattr(base_args, "conservative_fix", False)),
@@ -764,7 +814,7 @@ def _resolve_apply_src(a):
             return os.path.basename(os.path.normpath(d))
     except SystemExit:
         pass
-    for name in ("ocr_merged", "ocr_fix", "ocr"):
+    for name in ("ocr_merged", "ocr_fix", "ocr", "ocr_mineru"):
         d = paths.ocr_dir(a.work, name)
         if os.path.isdir(d) and _page_jsons(d):
             return name
@@ -815,6 +865,10 @@ def stage_apply(a):
     then_results = []
     if then_stages:
         restored = _restore_apply_args(work, a)
+        mineru = (restored["ocr_engine"] == "mineru"
+                  or _mineru_source(paths.ocr_dir(work, src_arg)))
+        if mineru:
+            restored["ocr_src"] = src_arg
         layout_rebuilt = False
         build_args_fn = facade("build_args", build_args)
 
@@ -822,9 +876,10 @@ def stage_apply(a):
             nonlocal layout_rebuilt
             for st_name in then_stages:
                 if st_name == "layout":
-                    if restored["no_layout"] or not _importable("rapid_layout"):
-                        why = "--no-layout" if restored["no_layout"] else "缺少 rapid_layout 依赖"
-                        print("  警告：跳过 layout（%s），继续执行后续阶段" % why, flush=True)
+                    if mineru or restored["no_layout"] or not _importable("rapid_layout"):
+                        why = (MINERU_LAYOUT_DETAIL if mineru else
+                               "--no-layout" if restored["no_layout"] else "缺少 rapid_layout 依赖")
+                        print("  跳过 layout（%s），继续执行后续阶段" % why, flush=True)
                         stage_manifest.note(work, "layout", "skipped", detail=why)
                         then_results.append({"stage": "layout", "status": "skipped", "detail": why})
                         continue
