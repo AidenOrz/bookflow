@@ -23,6 +23,7 @@ from decisions_core.collab import (
     accept_confident,
     apply_group_verdict,
     collab_stats,
+    relocate,
     submit,
     submit_cli,
 )

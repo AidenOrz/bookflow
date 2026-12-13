@@ -1,6 +1,7 @@
 """decisions_core.collab — 裁决提交、并发检查、历史升级 L3、协同分布统计与快采/整组裁决。"""
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -9,8 +10,8 @@ import time
 import jsonio
 import stdio
 
-from . import facade_attr
-from .schema import LEVELS, VERDICTS
+from . import facade_attr, store
+from .schema import LEVELS, VERDICTS, key_of
 from .store import locked, read, revision_of, validate, write
 
 _HUMAN_PREFIXES = ("人:", "human:", "human/")
@@ -102,7 +103,9 @@ def _apply_updates_in_memory(doc, updates, lease_state, actor="", default_actor=
                 hist_rec["at"] = e["at"]
             hist.append(hist_rec)
             e["history"] = hist
-            if len(hist) >= 2 and not was_locked:
+            # 重绑或失效也留历史；相邻记录的判定未变时不计为改判。
+            choices = [(h["verdict"], h.get("replacement")) for h in hist] + [(v, repl)]
+            if not was_locked and sum(a != b for a, b in zip(choices, choices[1:])) >= 2:
                 e["level"] = "L3"
                 e["conflict_locked"] = True
                 tag = "多次改判（已转 L3 人工确认）"
@@ -233,6 +236,67 @@ def submit(path, updates, base_revision=None, lease_token=None, actor="",
             doc = write(path, doc)
             res["revision"] = revision_of(doc)
         return res
+
+
+def relocate(path, key, action, base_revision, y0=None, lease_token=None,
+             actor="webui", now=None, *, text=None):
+    """人工重绑或失效。text 是点选时看到的整行，保留原 A 供对照。"""
+    import lease
+
+    result = dict(ok=False, revision=None, conflict=None, entry=None, error=None)
+    if type(base_revision) is not int:
+        return dict(result, error="base_revision 必须是整数")
+    if not key or action not in ("rebind", "invalidate"):
+        return dict(result, error="请提供 key 和 rebind 或 invalidate 操作")
+    if action == "rebind":
+        if type(y0) not in (int, float) or not math.isfinite(y0):
+            return dict(result, error="重新指定行需要数值 y0")
+        if text is not None and not isinstance(text, str):
+            return dict(result, error="行文本必须是字符串")
+
+    with locked(path):
+        try:
+            doc = read(path)
+        except (OSError, ValueError) as exc:
+            return dict(result, error="裁决表读不出来：%s" % exc)
+        cur = result["revision"] = revision_of(doc)
+        if cur != base_revision:
+            return dict(result, conflict={"kind": "revision", "expected": base_revision,
+                                         "actual": cur, "reason": "裁决表已更新，请刷新后重新确认"})
+        conflict = lease.check(doc, lease_token)
+        if conflict:
+            return dict(result, conflict=conflict)
+        entries = doc["decisions"]
+        e = next((row for row in entries if row["key"] == key), None)
+        if not e:
+            return dict(result, error="键不存在：%s" % key)
+        state = lease.state(doc)
+        who = state["owner"] if state["active"] else str(actor or "webui").strip()
+        if e.get("conflict_locked") and _is_agent_actor(who, state):
+            return dict(result, error="该条目已锁定为 L3，请交人工确认")
+        previous = {k: e[k] for k in ("verdict", "replacement", "by", "at") if k in e}
+        e.setdefault("history", []).append(previous)
+        e.update(by=who, at=now or time.strftime("%Y-%m-%dT%H:%M:%S"))
+        if action == "invalidate":
+            e["status"] = "invalid"
+        else:
+            if not e.get("page"):
+                return dict(result, error="该条目缺少页码，无法重新指定行")
+            used = {row["key"] for row in entries if row is not e}
+            new_key = base = key_of(e["page"], y0)
+            n = 2
+            while new_key in used:
+                new_key = "%s#%d" % (base, n)
+                n += 1
+            e.update(key=new_key, y0=float(y0), need_line_confirm=False, status="pending")
+            if text is not None and text != e.get("A"):
+                e["bound_text"] = text
+            else:
+                e.pop("bound_text", None)
+        # 同坐标重新确认也改变了绑定；仅比较 key/verdict/status 看不到这类变更。
+        revision = store.bump(doc)
+        jsonio.write(path, doc, indent=1)
+        return dict(result, ok=True, revision=revision, entry=e)
 
 
 def _resolve_decisions_path(work, dpath=""):

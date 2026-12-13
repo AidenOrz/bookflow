@@ -6,7 +6,7 @@ import re
 SCHEMA_VERSION = 1
 VERDICTS = ("A", "B", "C", "?")
 LEVELS = ("L0", "L1", "L2", "L3")
-STATUSES = ("pending", "applied", "missing")
+STATUSES = ("pending", "applied", "missing", "invalid")
 
 # 默认来源标记：a/b 是两版 OCR 的目录名（disagree.py 的 --a/--b 默认值），
 # queue_from 说明这份裁决表最初从哪路候选转来的（disagree / audit / queue）。

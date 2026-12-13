@@ -194,6 +194,28 @@ def _apply_target(run_root):
     return "", "没有可回填的 OCR 目录", False
 
 
+def page_lines_view(run_root, page, src=None):
+    """按回填选源和页码补零规则读取整页行。"""
+    import pagedoc
+    from webui.crops import _safe_rel
+
+    if not re.fullmatch(r"p-\d+\.png", page or ""):
+        raise ValueError("page 必须是 p-NNN.png")
+    if src:
+        directory = _safe_rel(paths.work_dir(run_root), src)
+        if not directory:
+            raise ValueError("src 必须是工作区内的 OCR 目录")
+    else:
+        directory = _apply_target(run_root)[0]
+    path = dec.page_path(directory, page)
+    if not path:
+        return None
+    lines = pagedoc.read(path)["lines"]
+    return {"page": page, "src": os.path.basename(directory),
+            "lines": [{"y0": line.get("y0"), "text": line.get("t") or "",
+                       "region": line.get("region")} for line in lines]}
+
+
 def plan_view(run_root, limit=20):
     """干跑：这一趟要改什么。复用 apply_decisions.plan，**不重写判定逻辑**。"""
     import apply_decisions as ap
@@ -204,19 +226,26 @@ def plan_view(run_root, limit=20):
     if not src:
         return {"error": why}
     items, _pages = ap.plan(doc, src)
-    counts = {"apply": 0, "already": 0, "missing": 0, "skip": 0}
-    for it in items:
-        counts[it["kind"]] = counts.get(it["kind"], 0) + 1
+    counts = {"apply": 0, "already": 0, "missing": 0, "skip": 0, "text_fallback": 0}
     sample = []
     for it in items:
-        if it["kind"] == "skip":
+        kind, e = it["kind"], it["entry"]
+        counts[kind] += 1
+        counts["text_fallback"] += it.get("matched_by") == "text"
+        # 每条未定位项都需要独立处理，不能截在样本上限之外。
+        if kind == "skip" or (kind != "missing" and limit <= 0):
             continue
-        sample.append({"kind": it["kind"], "key": it["entry"].get("key"),
-                       "old": (it["old"] or "")[:200], "new": (it["new"] or "")[:200],
-                       "reason": it.get("reason") or ""})
-        if len(sample) >= limit:
-            break
+        row = {"kind": kind, "key": e.get("key"), "reason": it["reason"],
+               "old": it["old"][:200], "new": it["new"][:200]}
+        if kind == "missing":
+            row.update(page=it["page"], y0=e.get("y0"), A=e.get("A") or "",
+                       want=it["new"], diag=it["diag"])
+        else:
+            row["matched_by"] = it["matched_by"]
+            limit -= 1
+        sample.append(row)
     return {"counts": counts, "items": sample, "src": os.path.basename(src),
+            "revision": dec.revision_of(doc),
             "src_reason": why,
             "needs_layout_rebuild": need_confirm}
 

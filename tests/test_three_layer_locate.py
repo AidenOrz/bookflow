@@ -1,0 +1,162 @@
+"""回填行定位、人工重新指定行与 WebUI 预览。"""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+import apply_decisions as ap
+import decisions as dec
+import jsonio
+import lease
+import paths
+import run_mineru
+from tests.test_webui import ServerCase, _mk_run
+
+
+PAGE = "p-001.png"
+
+
+def page_at(src, rows):
+    jsonio.write(os.path.join(src, PAGE + ".json"), {
+        "name": PAGE, "w": 1000, "h": 1400,
+        "lines": [{"y0": y, "t": text, "region": "text"} for y, text in rows],
+    })
+
+
+class LocateTests(unittest.TestCase):
+    def setUp(self):
+        self.src = self.enterContext(tempfile.TemporaryDirectory())
+
+    def plan(self, *entries):
+        return ap.plan({"decisions": entries, "source": {"a": "ocr_fix"}}, self.src)[0]
+
+    def test_block_idx_survives_sort_and_empty_block(self):
+        page = run_mineru.convert({
+            "extensions": {"docvortex_layout": {"pages": [{"width_pt": 300, "height_pt": 600}]}},
+            "pages": [{"blocks": [
+                {"type": "text", "bbox": [0, .5, 1, .6], "content": "正文"},
+                {"type": "image", "bbox": [0, .7, 1, .8]},
+                {"type": "index", "bbox": [0, .1, 1, .3], "content": [
+                    {"type": "text", "content": "第一章"}, {"type": "text", "content": "第二章"}]},
+            ]}],
+        })[1]
+        self.assertEqual([line["block_idx"] for line in page["lines"]], [2, 2, 0])
+        for line in page["lines"]:
+            region = page["regions"][line["block_idx"]]
+            self.assertEqual(line["region"], region["cls"])
+
+    def test_exact_and_unique_fallback(self):
+        page_at(self.src, [(20, "不相关"), (30, "原文"), (40, "坐标正确"), (50, "新行")])
+        items = self.plan(dec.make_decision(1, 20, "原文", "改后", "B"),
+                          dec.make_decision(1, 40, "坐标正确", "修正", "B"),
+                          dec.make_decision(1, None, "旧行", "新行", "B"))
+        self.assertEqual([(i["kind"], i["matched_by"], i["line"]["y0"]) for i in items],
+                         [("apply", "text", 30), ("apply", "y0", 40), ("already", "text", 50)])
+        self.assertIn("20.0→30.0", items[0]["reason"])
+
+    def test_manual_c_already_present(self):
+        page_at(self.src, [(10, "不同的行"), (80, "已校正")])
+        item, = self.plan(dec.make_decision(1, 10, verdict="C", replacement="已校正"))
+        self.assertEqual((item["kind"], item["matched_by"]), ("already", "text"))
+
+    def test_rebind_not_counted_as_verdict_change(self):
+        path = os.path.join(self.src, "decisions.json")
+        e = dec.make_decision(1, 20, "原文", "目标", "B")
+        rev = dec.write(path, dec.merge([e]))["revision"]
+        res = dec.relocate(path, e["key"], "rebind", rev, y0=80)
+        key = res["entry"]["key"]
+        for verdict, locked in [("A", []), ("B", [key])]:
+            res = dec.submit(path, [{"key": key, "verdict": verdict}], base_revision=res["revision"])
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["escalated_l3"], locked)
+
+    def test_coordinate_wins_over_shifted_entry(self):
+        page_at(self.src, [(80, "同一句")])
+        items = self.plan(dec.make_decision(1, 10, "同一句", "偏移", "B"),
+                          dec.make_decision(1, 80, "同一句", "精确", "B"))
+        self.assertEqual([it["kind"] for it in items], ["missing", "apply"])
+        self.assertEqual(items[0]["diag"]["candidates"], [])
+
+    def test_repeated_and_similar_are_only_suggestions(self):
+        page_at(self.src, [(10, "相同原文"), (20, "其他"), (50, "相同原文"), (90, "相同原句")])
+        for y, text, code, order in [(60, "相同原文", "y0_miss", [50, 10, 90]),
+                                     (20, "相同原句。", "text_mismatch", [90, 10, 50])]:
+            with self.subTest(code=code):
+                it, = self.plan(dec.make_decision(1, y, text, "目标", "B"))
+                self.assertEqual(it["kind"], "missing")
+                diag = it["diag"]
+                self.assertEqual(diag["code"], code)
+                self.assertIn("OCR 源不同", "".join(diag["causes"]))
+                self.assertEqual([c["y0"] for c in diag["candidates"]], order)
+                self.assertEqual(set(diag["candidates"][0]), {"y0", "text", "sim", "dist"})
+
+    def test_absent_coordinates_and_page(self):
+        page_at(self.src, [(100, "新内容")])
+        missing, absent, invalid = self.plan(dec.make_decision(1, None, "原文", "目标", "B"),
+                                             dec.make_decision(2, 10, "原文", "目标", "B"),
+                                             dec.make_decision(3, 10, "原文", "目标", "B", status="invalid"))
+        self.assertEqual(missing["diag"]["code"], "no_y0")
+        self.assertIsNone(missing["diag"]["candidates"][0]["dist"])
+        self.assertEqual(absent["diag"]["code"], "no_page")
+        self.assertEqual((invalid["kind"], invalid["reason"]), ("skip", "已标记为失效"))
+
+    def test_relocate_collision_conflicts_and_invalid_round_trip(self):
+        path = os.path.join(self.src, "decisions.json")
+        e = dec.make_decision(1, 20, "原文", "目标", "B", need_line_confirm=True)
+        rev = dec.write(path, dec.merge([e, dec.make_decision(1, 80)]))["revision"]
+        token = lease.acquire(path, "人:小王")["token"]
+        before = Path(path).read_bytes()
+        for base, kind in [(rev - 1, "revision"), (rev, "lease")]:
+            res = dec.relocate(path, e["key"], "rebind", base, y0=80)
+            self.assertEqual(res["conflict"]["kind"], kind)
+            self.assertEqual(Path(path).read_bytes(), before)
+        res = dec.relocate(path, e["key"], "rebind", rev, y0=80, lease_token=token)
+        self.assertEqual(res["revision"], rev + 1)
+        entry = dec.read(path)["decisions"][0]
+        self.assertEqual((entry["key"], entry["y0"], entry["by"]), (PAGE + "@80#2", 80, "人:小王"))
+        self.assertFalse(entry.get("need_line_confirm"))
+        res = dec.relocate(path, entry["key"], "invalidate", rev + 1, lease_token=token)
+        self.assertEqual(res["revision"], rev + 2)
+        doc = dec.read(path)
+        self.assertEqual(dec.validate(doc), [])
+        self.assertEqual(len(doc["decisions"][0]["history"]), 2)
+        items, _ = ap.plan(doc, self.src)
+        ap.writeback(doc, items, path)
+        self.assertEqual(dec.read(path)["decisions"][0]["status"], "invalid")
+
+
+class LocateRoutes(ServerCase):
+    def test_preview_rebind_and_invalidate(self):
+        root = _mk_run(self.tmp, "run-a", lines=1)
+        src = paths.ocr_dir(root, "ocr_fix")
+        page_at(src, [(y, "第%d行" % y) for y in range(1, 22)] + [(90, "原句。")])
+        entries = [dec.make_decision(1, y, "第%d行" % y, "改%d行" % y, "B") for y in range(1, 21)]
+        entries += [dec.make_decision(1, 40, "第21行", "新行", "B"),
+                    dec.make_decision(1, 90, "原句", "目标", "B")]
+        dec.write(paths.decisions_path(root), dec.merge(entries))
+        base = "/api/runs/run-a/"
+        preview, relocate = base + "apply/preview", base + "decisions/relocate"
+        st, plan = self.jreq("POST", preview, {})
+        self.assertEqual(st, 200)
+        self.assertEqual(plan["counts"]["text_fallback"], 1)
+        self.assertEqual(plan["items"][0]["matched_by"], "y0")
+        miss = plan["items"][-1]
+        self.assertEqual((miss["kind"], miss["page"], miss["want"]), ("missing", PAGE, "目标"))
+        self.assertTrue(miss["diag"]["causes"])
+        candidate = miss["diag"]["candidates"][0]
+        for query in ("", "&src=ocr_fix"):
+            st, data = self.jreq("GET", base + "page-lines?page=" + PAGE + query)
+            self.assertEqual(st, 200, data)
+            self.assertEqual((data["src"], len(data["lines"])), ("ocr_fix", 22))
+            self.assertEqual(data["lines"][-1], {"y0": 90, "text": "原句。", "region": "text"})
+        body = {"key": miss["key"], "action": "rebind", "base_revision": plan["revision"]}
+        self.assertEqual(self.jreq("POST", relocate, body)[0], 400)
+        body.update(y0=candidate["y0"], text=candidate["text"])
+        st, res = self.jreq("POST", relocate, body)
+        self.assertEqual((st, res["revision"]), (200, plan["revision"] + 1))
+        self.assertEqual(self.jreq("POST", relocate, body)[0], 409)
+        counts = self.jreq("POST", preview, {})[1]["counts"]
+        self.assertEqual((counts["apply"], counts["missing"]), (22, 0))
+        body.update(action="invalidate", base_revision=res["revision"])
+        self.assertEqual(self.jreq("POST", relocate, body)[0], 200)
+        self.assertEqual(self.jreq("POST", preview, {})[1]["counts"]["skip"], 1)

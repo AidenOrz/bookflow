@@ -361,6 +361,19 @@ data: {"job_id":"job-1","status":"done","rc":0}
 - `{"action": "group_verdict", "group": "已→己", "verdict": "A|B", "only": "eyes", "confirm": true, "base_revision": 2, "lease_token": "...", "actor": "人:小王"}`：
   必须带 `confirm: true` 与 `base_revision`，跳过 `conflict_locked` / `need_line_confirm` / `L3` 条目。并发/锁冲突均返回 409。
 
+### POST /api/runs/{id}/decisions/relocate
+
+在写回预览中人工指定行或标记失效。请求示例：
+
+```json
+{"key":"p-021.png@1436.3","action":"rebind","y0":1452.5,"text":"当前行原文","base_revision":2,"actor":"人:小王"}
+```
+
+- `rebind` 必须提供数值 `y0`，重算 `page@y0` 主键（冲突时追加 `#2`、`#3` 等），清除 `need_line_confirm`，状态恢复为 `pending`。点选候选行时传入该行的 `text`，若与原始 `A` 不同，记录为 `bound_text` 供坐标命中时整行核对，保留原始 `A`。
+- `invalidate` 只需 `key`、`action` 和 `base_revision`。状态变为 `invalid`，回填计入 `skip`。
+
+两种操作均只写裁决表，记录 `by/at/history` 并递增版本。成功返回 `{ok:true, revision, entry, conflict:null, error:null}`，下一次操作使用新主键和新版本。`actor`、`lease_token` 可选，持锁时按租约署名；参数错误返回 400，版本或租约冲突返回 409，须重新读取预览再确认。
+
 ### POST /api/runs/{id}/rule/preview
 **干跑** L2 正则规则（自动跳过 `need_line_confirm`、`conflict_locked` 与已裁决条目；命中 `exclude` 单独统计）。请求体 `{"pattern":"已经","replacement":"己经","exclude":"自己","group":"已→己","only":"eyes","scope":"decisions|book"}`：
 - `scope="decisions"`（默认）：作用于裁决表 `A` 侧原行；
@@ -379,13 +392,29 @@ data: {"job_id":"job-1","status":"done","rc":0}
 ### GET /api/runs/{id}/page?page=p-021.png
 整页原图，`image/png`。可选 `box=x0,y0,x1,y1` 只取一块。
 
+### GET /api/runs/{id}/page-lines?page=p-021.png[&src=ocr_fix]
+
+只读，按页内原顺序返回全部 OCR 行。默认选源与写回预览一致，`src` 可指定工作区内的 OCR 目录。页名格式错误返回 400，找不到对应页返回 404。
+
+```json
+{"page":"p-021.png","src":"ocr_fix","lines":[{"y0":1452.5,"text":"当前行原文","region":"text"}]}
+```
+
 ### POST /api/runs/{id}/apply/preview
 **干跑**，不写盘。返回回填计划：
 
 ```json
-{"counts": {"apply": 4, "already": 21, "missing": 2, "skip": 233},
- "items": [{"kind":"apply","key":"p-021.png@1436.3","old":"…已…","new":"…己…","reason":""}]}
+{"revision":2,"src":"ocr_fix","counts":{"apply":1,"already":0,"missing":1,"skip":3,"text_fallback":0},
+ "items":[{"kind":"apply","key":"p-020.png@120","old":"…已…","new":"…己…","reason":"","matched_by":"y0"},
+          {"kind":"missing","key":"p-021.png@1436.3","page":"p-021.png","y0":1436.3,
+           "A":"原文","want":"目标","old":"","new":"目标","reason":"原坐标附近无行",
+           "diag":{"code":"y0_miss","causes":["该页可能已重新布局"],
+                   "candidates":[{"y0":1452.5,"text":"当前行原文","sim":0.5714,"dist":16.2}]}}]}
 ```
+
+`items` 包含全部 `missing` 及最多 20 条已定位样本。`matched_by=y0` 表示按坐标命中；`matched_by=text` 表示按同页未占用行中的唯一目标或唯一原文精确命中。`counts.text_fallback` 是后者的总数，已计入 `already` 或 `apply`。
+
+`diag.code` 为 `no_page`（缺页）、`no_y0`（无坐标）、`y0_miss`（坐标附近无可用行）或 `text_mismatch`（原文变化）。`causes` 列出可能原因。`candidates` 最多 3 行，按与 `A` 的相似度 `sim` 降序、坐标距离 `dist` 升序排列，原坐标未知时距离为 `null`。相似度仅用于人工选行。
 
 ### POST /api/runs/{id}/apply
 真正回填并重建成书。请求体：

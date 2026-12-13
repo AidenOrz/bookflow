@@ -96,7 +96,7 @@ def split_lines(text, est_lines=1):
 def _page_doc(name, w, h, blocks, ver):
     line_h = _estimate_line_h(blocks, h)
     lines, regions = [], []
-    for b in blocks:
+    for bi, b in enumerate(blocks):
         cls = REGION_MAP.get(b["type"], "text")
         x0, y0, x1, y1 = (round(v * scale, 1) for v, scale in zip(b["bbox"], (w, h, w, h)))
         regions.append({"x0": x0, "y0": y0, "x1": x1, "y1": y1, "cls": cls, "s": 1.0})
@@ -112,7 +112,7 @@ def _page_doc(name, w, h, blocks, ver):
             top = round(y0 + band * k, 1)
             bottom = top + min(band, line_h) if cls == "toc" else y0 + band * (k + 1)
             row = {"x0": x0, "x1": x1, "y0": top, "y1": round(bottom, 1),
-                   "t": text, "s": 1.0, "region": cls, "r": 1.0}
+                   "t": text, "s": 1.0, "region": cls, "r": 1.0, "block_idx": bi}
             if k == 0 or cls == "toc":
                 row["para_start"] = True
             lines.append(row)

@@ -79,6 +79,7 @@ from webui.views import (                              # noqa: E402
     epub_asset_bytes,
     epub_context_view,
     figures_view,
+    page_lines_view,
     plan_view,
     qa_counts,
     qa_issues,
@@ -340,6 +341,19 @@ class Handler(BaseHTTPRequestHandler):
                 "stop_hints": res["stop_hints"],
             })
 
+        if rest == ["decisions", "relocate"] and method == "POST":
+            body = self._json_body()
+            if not isinstance(body, dict):
+                return _err(self, "请求体必须是 JSON 对象", 400)
+            res = dec.relocate(paths.decisions_path(root), body.get("key"), body.get("action"),
+                               body.get("base_revision"), y0=body.get("y0"), text=body.get("text"),
+                               lease_token=body.get("lease_token"), actor=body.get("actor") or "webui")
+            if res["conflict"]:
+                return _err(self, res["conflict"]["reason"], 409)
+            if not res["ok"]:
+                return _err(self, res["error"] or "操作失败", 400)
+            return _json(self, res)
+
         if rest == ["crop"] and method == "GET":
             ctx_n = q.get("context")
             kw = {}
@@ -358,6 +372,12 @@ class Handler(BaseHTTPRequestHandler):
             if data is None:
                 return _err(self, why, 404)
             return self._send_bytes(data, "image/png")
+
+        if rest == ["page-lines"] and method == "GET":
+            data = page_lines_view(root, q.get("page"), q.get("src"))
+            if data is None:
+                return _err(self, "当前正文源没有该页的 OCR 行", 404)
+            return _json(self, data)
 
         if rest == ["apply", "preview"] and method == "POST":
             return _json(self, plan_view(root))

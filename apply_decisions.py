@@ -124,6 +124,8 @@ def desired_text(entry, require_single_segment=False):
     require_single_segment=True 时才退回旧行为：只替换 A/B 之间的那一个差异段，
     多段的条目报"跳过"而不是悄悄丢掉。
     """
+    if entry.get("status") == "invalid":
+        return None, "已标记为失效"
     v = entry.get("verdict")
     A = entry.get("A") or ""
     B = entry.get("B") or ""
@@ -154,10 +156,34 @@ def desired_text(entry, require_single_segment=False):
 # 计划：算出这一趟要改什么（不写盘）
 # ---------------------------------------------------------------------------
 
+def _missing_diag(code, source, src, A, y0, available, duplicate=False):
+    causes = [{
+        "no_page": "当前正文源缺少对应页，或裁决未记录页码",
+        "no_y0": "裁决未记录原行坐标",
+        "y0_miss": "原坐标附近没有可用行，页面可能已重新布局或该行已被其他裁决占用",
+        "text_mismatch": "原行可能已被合段、修改或删除",
+    }[code]]
+    if duplicate:
+        causes.append("同页有多行文本完全相同，请对照整页指定行")
+    current = os.path.basename(os.path.normpath(src))
+    if source and os.path.basename(os.path.normpath(source)) != current:
+        causes.append("当前正文源与产生裁决的 OCR 源不同（%s → %s）" % (source, current))
+    candidates = []
+    for _, line in available:
+        text, top = line.get("t") or "", line.get("y0")
+        if top is None:
+            continue
+        candidates.append({"y0": top, "text": text,
+                           "sim": round(SequenceMatcher(None, A, text, autojunk=False).ratio(), 4),
+                           "dist": abs(float(top) - float(y0)) if y0 is not None else None})
+    candidates.sort(key=lambda c: (-c["sim"], c["dist"] or 0))
+    return {"code": code, "causes": causes, "candidates": candidates[:3]}
+
+
 def plan(doc, src, y_tol=None, require_single_segment=None):
     """返回 (items, pages)。
 
-    items 每条：{kind, entry, page, path, old, new, reason, line}
+    items 每条：{kind, entry, page, path, old, new, reason, line}，命中带 matched_by，未命中带 diag。
       kind = "apply"   本次要改
              "already" 当前行已经等于目标（此前已应用）
              "missing" 定位不到目标行 / 原文与裁决记录的 A 不符
@@ -176,76 +202,82 @@ def plan(doc, src, y_tol=None, require_single_segment=None):
     entries.sort(key=lambda x: (x.get("page") or "", x.get("y0") is None,
                                 x.get("y0") or 0))
 
-    pages, items = {}, []
-    claimed = {}        # 页名 -> 已被占用的行下标（同一行不能被两条裁决各改一次）
+    pages, items, claimed = {}, [], {}
+    source = (doc.get("source") or {}).get("a")
+    pending = []
+    # 先保留全页坐标和文本都吻合的行，避免漂移条目抢占另一条裁决的精确命中。
     for e in entries:
-        page = e.get("page")
-        # 不能直接拼 page + ".json"：页名可能是 p-1.png / p-0001.png，而磁盘上是
-        # p-001.png.json。decisions.py 生成裁决时走的是 page_path() 的补零容错，
-        # 这里口径必须一致，否则会出现「能生成裁决、回填时全部 missing」。
+        page, y0 = e.get("page"), e.get("y0")
         path = dec.page_path(src, page) if page else None
-
-        # 先判裁决本身要不要动作：verdict=A/? 只是登记，不该再去关心页在不在，
-        # 否则会给"仅登记"的条目刷出误导性的"未定位"。
         want, why = desired_text(e, require_single_segment)
+        item = dict(kind="skip", entry=e, page=page, path=path, old="", new=want or "",
+                    reason=why or "", line=None)
+        items.append(item)
         if want is None:
-            items.append(dict(kind="skip", entry=e, page=page, path=path,
-                              old="", new="", reason=why, line=None))
             continue
-        if not page:
-            items.append(dict(kind="missing", entry=e, page=None, path=None,
-                              old="", new="", line=None, reason="裁决缺 page 字段"))
+        A = e.get("A") or ""
+        if not path:
+            reason = "找不到页文件 %s.json" % page if page else "裁决缺 page 字段"
+            item.update(kind="missing", reason=reason,
+                        diag=_missing_diag("no_page", source, src, A, y0, []))
             continue
         if page not in pages:
-            # page_path 找不到时返回 None，不能直接喂给 os.path.exists（会抛 TypeError）
-            if not path or not os.path.exists(path):
-                items.append(dict(kind="missing", entry=e, page=page, path=path,
-                                  old="", new="", line=None,
-                                  reason="找不到页文件 %s.json" % page))
-                continue
-            # 走 pagedoc：要写回页级 JSON，版本不认识时必须在读的时候就停，
-            # 不能「用 A 版本的坐标去改 B 版本的行」。
             pages[page] = (path, pagedoc.read(path))
-        pd = pages[page][1]
-        lines = pd.get("lines") or []
-        y0 = e.get("y0")
+        lines = pages[page][1].get("lines") or []
+        used = claimed.setdefault(page, set())
         if y0 is None:
-            items.append(dict(kind="missing", entry=e, page=page, path=path,
-                              old="", new="", line=None,
-                              reason="裁决没有 y0（%s）" % (e.get("note") or "未定位")))
+            item["reason"] = "裁决没有 y0（%s）" % (e.get("note") or "未定位")
+            pending.append((item, "no_y0", None))
             continue
-        idx, L, dist = _nearest_line(
-            lines, float(y0), y_tol, claimed.setdefault(page, set()),
-            expect_a=(e.get("A") or ""), expect_want=want,
-        )
-        if L is None:
-            items.append(dict(kind="missing", entry=e, page=page, path=path,
-                              old="", new="", line=None,
-                              reason="页内 y0±%g 范围内没有行（最近差 %.1f）" % (y_tol, dist)))
+        # 人工重绑只认可点选时的整行，不把相似度当作命中依据。
+        expected = e.get("bound_text", A)
+        idx, line, dist = _nearest_line(lines, float(y0), y_tol, used,
+                                        expect_a=expected, expect_want=want)
+        if line is None:
+            item["reason"] = "页内 y0±%g 范围内没有可用行（最近差 %.1f）" % (y_tol, dist)
+            pending.append((item, "y0_miss", None))
             continue
-        claimed[page].add(idx)
-        cur = L.get("t") or ""
+        cur = line.get("t") or ""
+        item.update(line=line, old=cur)
         if cur == want:
-            items.append(dict(kind="already", entry=e, page=page, path=path,
-                              old=cur, new=want, line=L, reason="当前行已是目标文本"))
-        elif cur == (e.get("A") or ""):
-            items.append(dict(kind="apply", entry=e, page=page, path=path,
-                              old=cur, new=want, line=L, reason=""))
-        elif e.get("verdict") == "C" and not (e.get("A") or ""):
-            # verdict=C 且 A 为空：这条裁决是**人看着原书**给出的整行覆盖，
-            # 而 A 为空说明它出自「定位不到」的条目（audit 在页里找不到那个词）。
-            # 此时没有 A 可比对，但 replacement 本身就是权威的整行——
-            # 若照旧判 missing，人工补完 y0+整行之后**仍然回填不上**（实测踩过）。
-            # 只对 C 放宽：A/B 都依赖 A 做「防改错行」的校验，不能放。
-            items.append(dict(kind="apply", entry=e, page=page, path=path,
-                              old=cur, new=want, line=L,
-                              reason="verdict=C 且无 A（人工整行覆盖）"))
+            item.update(kind="already", reason="当前行已是目标文本")
+        elif cur == expected:
+            item.update(kind="apply", reason="人工重新指定行" if expected != A else "")
         else:
-            # 既不是裁决记录的 A、也不是目标：不敢改。旧版把这种情况和"已应用"混成同一句
-            # "未定位到（原文已变？）"，于是一次重跑刷出 6 条假告警；这里两态分开。
-            items.append(dict(kind="missing", entry=e, page=page, path=path,
-                              old=cur, new=want, line=L,
-                              reason="原文与裁决记录的 A 不一致，且不等于目标"))
+            item["reason"] = "原文与裁决记录的 A 不一致，且不等于目标"
+            pending.append((item, "text_mismatch", idx))
+            continue
+        used.add(idx)
+        item["matched_by"] = "y0"
+
+    for item, code, original_idx in pending:
+        e, page, want = item["entry"], item["page"], item["new"]
+        A, y0 = e.get("A") or "", e.get("y0")
+        used = claimed[page]
+        available = [(i, line) for i, line in enumerate(pages[page][1].get("lines") or [])
+                     if i not in used]
+        targets = [(i, line) for i, line in available if line.get("t") == want]
+        originals = [(i, line) for i, line in available if A and line.get("t") == A]
+        if len(targets) == 1:
+            idx, line = targets[0]
+            item.update(kind="already", reason="同页唯一目标行已是目标文本")
+        elif not targets and len(originals) == 1 and "bound_text" not in e:
+            idx, line = originals[0]
+            before = "未知" if y0 is None else "%.1f" % float(y0)
+            item.update(kind="apply", reason="坐标偏移，按同页唯一原文自动定位（y0 %s→%.1f）"
+                        % (before, line["y0"]))
+        elif (not targets and not A and e["verdict"] == "C" and "bound_text" not in e
+              and original_idx is not None and original_idx not in used):
+            # 表格导入的人工整行覆盖只有 y0 和 replacement，没有原文。
+            used.add(original_idx)
+            item.update(kind="apply", matched_by="y0", reason="verdict=C 且无 A（人工整行覆盖）")
+            continue
+        else:
+            item.update(kind="missing", diag=_missing_diag(
+                code, source, src, A, y0, available, len(targets) > 1 or len(originals) > 1))
+            continue
+        used.add(idx)
+        item.update(matched_by="text", line=line, old=line["t"])
     return items, pages
 
 
@@ -366,6 +398,8 @@ def writeback(doc, items, decisions_path):
                 disk = None
         target = disk if isinstance(disk, dict) else doc
         for e in target.get("decisions") or []:
+            if e.get("status") == "invalid":
+                continue
             if e.get("key") in updated:
                 e["status"] = updated[e["key"]]
             elif e.get("verdict") in ("A", "?"):
@@ -555,6 +589,9 @@ def main(argv=None):
         if it["kind"] == "missing":
             e = it["entry"]
             print("未定位 %-28s %s" % (e.get("key", "?"), it["reason"]))
+            if dry_run and it["diag"]["candidates"]:
+                first = it["diag"]["candidates"][0]
+                print("  候选行 y0=%s：%s" % (first["y0"], first["text"]))
     skipped = [(it["entry"], it["reason"]) for it in items if it["kind"] == "skip"]
     if skipped:
         print("跳过 %d 条：" % len(skipped))

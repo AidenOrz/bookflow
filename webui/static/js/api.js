@@ -176,6 +176,17 @@ export function postDecisions(runId, updates, baseRevision, opts) {
     { method: "POST", body: body });
 }
 
+export function relocateDecision(id, body) {
+  return request("/api/runs/" + encodeURIComponent(id) + "/decisions/relocate",
+    { method: "POST", body });
+}
+
+export function fetchPageLines(id, page, src) {
+  const query = new URLSearchParams({ page });
+  if (src) query.set("src", src);
+  return request("/api/runs/" + encodeURIComponent(id) + "/page-lines?" + query);
+}
+
 export function applyPreview(runId) {
   return request("/api/runs/" + encodeURIComponent(runId) + "/apply/preview", { method: "POST", body: {} });
 }

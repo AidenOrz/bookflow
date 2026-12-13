@@ -1,6 +1,7 @@
 // 校对页弹窗集合：校对者管理、高置信快采、L2 批量规则与写回确认预览。
 import { el, clear, fmt, toast, openModal } from "../ui.js";
-import { previewRule, applyRule, batchDecisions, describeError } from "../api.js";
+import { previewRule, applyRule, batchDecisions, describeError,
+         relocateDecision, fetchPageLines, pageUrl } from "../api.js";
 import { normalizeActorKind, cleanActorName, actorKindLabel, genActorId } from "./actors.js";
 
 export function openActorModal(ctx) {
@@ -411,10 +412,78 @@ export function openRuleModal(ctx) {
   });
 }
 
+function missingCard(ctx, plan, item, relocate) {
+  const { page, y0, diag } = item;
+  const actions = el("div", { class: "card-foot", style: { "flex-wrap": "wrap" } });
+  const rows = el("div");
+  function lineRow(line) {
+    const label = line.sim == null ? line.region : "相似度 " + Math.round(line.sim * 100) + "%";
+    return el("div", { style: { display: "flex", gap: "12px", "align-items": "center",
+      padding: "8px 0", "border-top": "1px solid var(--border)" } },
+      el("div", { style: { flex: "1", "min-width": "0" } },
+        el("div", { class: "field-hint", text: "y0 " + line.y0 + (label ? " · " + label : "") }),
+        el("div", { text: line.text })),
+      el("button", { class: "btn btn-sm", type: "button", disabled: line.y0 == null,
+        onclick: () => relocate(item, "rebind", line) }, "绑定此行"));
+  }
+  rows.append(...diag.candidates.map(lineRow));
+  if (page) {
+    actions.appendChild(el("a", { class: "btn btn-sm", href: pageUrl(ctx.taskId, page),
+      target: "_blank", rel: "noopener" }, "查看整页"));
+    if (diag.code !== "no_page") {
+      const all = el("button", { class: "btn btn-sm", type: "button", onclick: async () => {
+        all.disabled = true;
+        try {
+          const data = await fetchPageLines(ctx.taskId, page, plan.src);
+          rows.replaceChildren(...data.lines.map(lineRow));
+          if (!data.lines.length) rows.textContent = "该页没有可绑定的行";
+          all.remove();
+        } catch (err) {
+          toast(describeError(err), "error");
+          all.disabled = false;
+        }
+      } }, "查看全页行");
+      actions.appendChild(all);
+    }
+  }
+  actions.appendChild(el("button", { class: "btn btn-sm btn-ghost", type: "button",
+    style: { "margin-left": "auto" }, onclick: () => relocate(item, "invalidate") }, "标记失效"));
+  return el("section", { class: "card", style: { "margin-bottom": "12px", "overflow-wrap": "anywhere" } },
+    el("div", { class: "card-head", style: { "flex-wrap": "wrap" } },
+      el("strong", { text: (page || "缺页码") + " · 原 y0 " + (y0 ?? "未知") }),
+      el("span", { class: "faint", text: item.reason })),
+    el("div", { class: "card-body" },
+      el("div", { text: "原文：" + (item.A || "未记录") }),
+      el("div", { text: "目标：" + item.want }),
+      el("p", { class: "modal-text", text: "可能原因：" + diag.causes.join("；") }), rows), actions);
+}
+
 export function showPreviewModal(ctx, plan) {
-  const counts = (plan && plan.counts) || {};
-  const items = (plan && plan.items) || [];
+  if (plan.error) { toast(plan.error, "error"); return; }
+  const { counts, items } = plan;
   const body = [];
+  let busy = false;
+
+  async function relocate(item, action, line) {
+    if (busy) return;
+    busy = true;
+    try {
+      const res = await relocateDecision(ctx.taskId, {
+        key: item.key, action, y0: line?.y0, text: line?.text,
+        base_revision: plan.revision, actor: ctx.getActor(), lease_token: ctx.getLeaseToken() || undefined
+      });
+      ctx.setBaseRevision(res.revision);
+    } catch (err) {
+      busy = false;
+      toast(describeError(err), "error", 9000);
+      if (err.status !== 409) return;
+    }
+    if (!ctx.alive()) return;
+    const visible = modal.root.isConnected;
+    modal.close();
+    const refresh = visible ? ctx.refreshThenPreview() : ctx.loadDecisions();
+    refresh.catch((err) => toast(describeError(err), "error", 9000));
+  }
 
   body.push(el("div", { class: "pr-preview-grid" },
     el("div", { class: "pr-preview-cell is-apply" },
@@ -434,8 +503,14 @@ export function showPreviewModal(ctx, plan) {
   body.push(el("p", { class: "modal-text",
     text: "确认后会将这些修改写回识别文本，并重新生成版面、Markdown 与 EPUB 成品。写入前会自动备份原文件。" }));
 
-  if (items.length) {
-    const shown = items.slice(0, 20);
+  if (counts.text_fallback) {
+    body.push(el("p", { class: "modal-text", text: "按同页唯一文本定位 " + counts.text_fallback + " 条" }));
+  }
+  for (const item of items) {
+    if (item.kind === "missing") body.push(missingCard(ctx, plan, item, relocate));
+  }
+  const shown = items.filter((it) => it.kind !== "missing");
+  if (shown.length) {
     const tbl = el("table", { class: "table" },
       el("thead", null, el("tr", null,
         el("th", { text: "位置" }), el("th", { text: "原内容" }), el("th", { text: "改后内容" }), el("th", { text: "说明" }))),
@@ -447,19 +522,21 @@ export function showPreviewModal(ctx, plan) {
       )))
     );
     body.push(el("div", { class: "pr-preview-table" }, tbl));
-    if (items.length > shown.length) {
+    const total = counts.apply + counts.already;
+    if (total > shown.length) {
       body.push(el("p", { class: "field-hint",
-        text: "仅预览前 20 条，共 " + fmt.num(items.length) + " 条。" }));
+        text: "已定位 " + fmt.num(total) + " 条，仅预览前 " + shown.length + " 条。" }));
     }
   }
 
-  openModal({
+  const modal = openModal({
     title: "确认写回并重建成品",
     width: 780,
     body: body,
     actions: [
       { label: "取消", kind: "ghost" },
-      { label: "确认写回并重建成品", kind: "primary", onClick: () => {
+      { label: counts.missing ? "请先处理未定位项" : "确认写回并重建成品",
+        disabled: counts.missing > 0, kind: "primary", onClick: () => {
           ctx.doApply();
           return false;   // 保持弹窗，进度在页面顶部看
         } }

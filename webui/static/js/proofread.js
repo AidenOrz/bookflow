@@ -329,7 +329,8 @@ export function mount(ctx) {
     pendingBadge.textContent = n > 0 ? fmt.num(n) + " 条待提交" : "无待提交";
     pendingBadge.className = "badge " + (n > 0 ? "badge-warn" : "badge-neutral");
     const lockedOther = isLockedByOther();
-    submitBtn.disabled = n === 0 || lockedOther;
+    submitBtn.disabled = lockedOther || !data || data.missing;
+    submitBtn.textContent = n ? "提交校对" : "写回预览";
     submitBtn.title = lockedOther ? "校对清单当前正由他人或 AI 锁定，请等待对方结束或点击「接管编辑」" : "";
     const ls = (data && data.lease) || {};
     if (ls.active && iHoldLease()) {
@@ -469,6 +470,7 @@ export function mount(ctx) {
     judge: judge,
     adoptWholeGroup: adoptWholeGroup,
     loadDecisions: loadDecisions,
+    refreshThenPreview: refreshThenPreview,
     doApply: doApply,
   };
 
@@ -649,7 +651,9 @@ export function mount(ctx) {
         updates.push(u);
       }
     });
-    if (!updates.length) { toast("还没有可提交的校对内容", "warn"); return; }
+    if (!updates.length) {
+      return refreshThenPreview().catch((err) => toast(describeError(err), "error", 9000));
+    }
 
     // 先把本地校对结果写进 decisions.json，再干跑预览——
     // 顺序不能反：预览读的是盘上的校对清单，先预览只会看到旧状态。
