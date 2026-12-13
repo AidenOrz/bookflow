@@ -507,6 +507,8 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
         elif prev[0] != pi:
             # 跨页：排版上续行也可能带缩进，只按上一页末行是否收句来判断
             newp = prev[1]["t"][-1] in "。！？…”』」）)】》!?"
+        elif L.get("para_start"):
+            newp = True
         elif ind > 1.2 * bw:
             newp = True
         if newp:

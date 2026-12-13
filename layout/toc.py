@@ -92,7 +92,7 @@ def parse_toc(pages, cleaned, bw, bh, toc_ids):
         for L in lines:
             if TOC_HEAD.match(L["t"].replace(" ", "")):
                 continue
-            if cur and abs(L["y0"] - cur[0]["y0"]) > 0.6 * bh:
+            if cur and (L.get("para_start") or abs(L["y0"] - cur[0]["y0"]) > 0.6 * bh):
                 rows.append(cur)
                 cur = [L]
             else:

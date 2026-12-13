@@ -82,10 +82,10 @@ def extract_notes(pages, bh=None):
             n, mark, rest = split_note_head(t)
             if mark and rest:
                 items.append({"n": n, "mark": mark, "text": rest})
-            elif items:
+            elif items and not L.get("para_start"):
                 items[-1]["text"] += t
             else:
-                # 首行就没注号：多半是注号被 OCR 吃掉了，仍按一条落盘
+                # 注区或脚注块首行漏了注号，仍按一条落盘
                 items.append({"n": None, "mark": "", "text": t})
         keep = []
         for it in items:
@@ -120,12 +120,36 @@ def split_note_blocks(rows, bw, k=1.0):
     return out
 
 
+_STAR_HEAD = re.compile(r"^\s*\*{1,6}\s*")
+
+
+def _split_star_note_blocks(rows, bw):
+    """按块首标记、行首星号或左缩进切分星号注区。"""
+    has_para = any(L.get("para_start") for L in rows)
+    has_star = any(_STAR_HEAD.match(L["t"]) for L in rows)
+    if not has_para and not has_star:
+        return split_note_blocks(rows, bw)
+
+    ordered = sorted(rows, key=lambda L: (L["y0"], L["x0"]))
+    left = min(L["x0"] for L in ordered)
+    blocks = []
+    for L in ordered:
+        m = _STAR_HEAD.match(L["t"])
+        new_blk = bool(m or L.get("para_start") or (not has_para and L["x0"] > left + bw))
+        if not blocks or new_blk:
+            blocks.append([])
+        if m:
+            L = dict(L, t=L["t"][m.end():])
+        blocks[-1].append(L)
+    return blocks
+
+
 def extract_star_notes(pages, cleaned, bw, bh):
     """抽取星号注（* / ** / ***…），返回 (notes, subs)。
 
     这本书的脚注用星号而不是圈号，且**注区里的星号在 OCR 后大量丢失**
     （168 行注文里只有 6 行残留纯星号），所以不能靠"注文带几个星号"来配对。
-    改成从正文侧数星号、从注区侧按缩进切块，再用两条互相独立的证据校验：
+    从正文侧数星号，注区按行首星号、块首标记或缩进切块，再用两条证据校验：
 
       ① 块数 == 正文星号数；
       ② 每块（除末块）都以句末标点收尾——切错边界时几乎必然切在句中。
@@ -152,7 +176,7 @@ def extract_star_notes(pages, cleaned, bw, bh):
                     spots.append((li, m.start(), m.end(), len(m.group(0))))
         if not spots:
             continue
-        blocks = split_note_blocks(rows, bw)
+        blocks = _split_star_note_blocks(rows, bw)
         texts = ["".join(L["t"] for L in b).strip() for b in blocks]
         texts = [t for t in texts if len(re.sub(r"[^\u4e00-\u9fff0-9]", "", t)) >= 2]
         if not texts:

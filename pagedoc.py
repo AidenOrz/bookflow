@@ -10,6 +10,11 @@ disagree / audit / make_review / apply_decisions）。以前没有任何版本�
 2. 改了字段语义后，旧工作目录里的 JSON 会被新代码静默误读——本项目的头号风险
    就是「静默出错」，这里必须能显式拒绝而不是猜。
 
+块级引擎的可选字段：
+- 行级 `para_start: bool`：自然段、目录条目或脚注块的首条伪行标 `True`，
+  缺失时仍按缩进判断段首。
+- 顶层 `has_confidence: bool`：`False` 表示引擎不提供真实逐行置信度。
+
 设计取舍：
 - **只加字段，不改既有语义**。`schema` / `schema_version` / `producer` 三个新键，
   旧的 `name` / `w` / `h` / `lines` / `regions` 一个都不动。
@@ -35,6 +40,7 @@ REPORT_SCHEMA_VERSION = 1
 # 已知的 producer 名。只用于生成与展示，**不做白名单校验**——新增来源不该被拦。
 KNOWN_PRODUCERS = {
     "rapidocr": "OCR 识别（run_ocr.py）",
+    "mineru": "OCR 与版面联合解析（run_mineru.py，MinerU standard 档）",
     "rapidocr-repair": "单行补识别（repair.py）",
     "pp_doc_layoutv3": "版面分析打 region 标签（run_layout.py）",
     "pdftotext": "PDF 自带文字层（textlayer.py）",
