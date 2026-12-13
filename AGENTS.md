@@ -162,14 +162,13 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 ```powershell
 python bench.py --fixture --json                        # 跑内置 7 页脱敏测试集（输出纯 JSON）
 python bench.py --work runs/lacan --json                # 跑指定工作目录（产物落临时目录，不污染原目录）
-python bench.py --fixture --json --compare base.json    # 对比基线哈希与各项指标差值
+python bench.py --fixture --json --compare base.json    # 对比各项指标差值
 ```
 
 运行 `layout.build` + `fix.apply` + `qa.run` + `epub3.build` + `epub3.validate`，输出 `schema = "bookflow.bench"`：
 含 `elapsed_ms` / `stage_ms`、`pages`、`cjk_chars`、`toc_entries`、`matched`、
 `notes{total,linked,orphan}`、`regions{figures,tables,garbled_tables,plates,images_made,images_failed}`、
-`qa_counts`、`epub{chapters,notes,nav,files,validate_errors}`、`book_md_sha256`、`page_map_sha256`，
-以及可选 `compare{baseline,hashes_match,delta}`。
+`qa_counts`、`epub{chapters,notes,nav,files,validate_errors}`，以及可选 `compare{baseline,delta}`。
 
 ### 2.6 `bookflow.py apply` / `decisions` / `ocr2` / `mineru` — 统一闭环命令
 

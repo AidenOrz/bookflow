@@ -8,7 +8,6 @@
 """
 import argparse
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -93,15 +92,6 @@ def _rel_path(p):
     except ValueError:
         pass
     return p
-
-
-def _sha256_text(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _sha256_json(obj):
-    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=False)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def run_benchmark(work_root, mode="work"):
@@ -203,13 +193,11 @@ def run_benchmark(work_root, mode="work"):
             "files": int(ep_stats.get("files") or 0),
             "validate_errors": int(ep_errs or 0),
         },
-        "book_md_sha256": _sha256_text(md),
-        "page_map_sha256": _sha256_json(rep.get("page_map") or []),
     }
 
 
 def compare_metrics(current, baseline, baseline_path=""):
-    """计算 current 相对于 baseline 的指标差值与哈希一致性。"""
+    """计算 current 相对于 baseline 的指标差值。"""
     def _dict_delta(cur_d, base_d):
         keys = sorted(set(cur_d.keys()) | set(base_d.keys()))
         return {k: int(cur_d.get(k) or 0) - int(base_d.get(k) or 0) for k in keys}
@@ -223,10 +211,6 @@ def compare_metrics(current, baseline, baseline_path=""):
 
     return {
         "baseline": baseline_path,
-        "hashes_match": {
-            "book_md": current.get("book_md_sha256") == baseline.get("book_md_sha256"),
-            "page_map": current.get("page_map_sha256") == baseline.get("page_map_sha256"),
-        },
         "delta": {
             "elapsed_ms": round(float(current.get("elapsed_ms") or 0.0) - float(baseline.get("elapsed_ms") or 0.0), 2),
             "pages": int(current.get("pages") or 0) - int(baseline.get("pages") or 0),
@@ -269,17 +253,11 @@ def format_text(res):
         "EPUB: %d 章 | %d 弹窗注 | 校验错误 %d" % (
             res["epub"]["chapters"], res["epub"]["notes"], res["epub"]["validate_errors"]
         ),
-        "book_md_sha256:  %s" % res["book_md_sha256"],
-        "page_map_sha256: %s" % res["page_map_sha256"],
     ]
     cmp = res.get("compare")
     if cmp:
         d = cmp["delta"]
-        lines.append("对比基准: %s (book_md=%s, page_map=%s)" % (
-            cmp["baseline"],
-            "一致" if cmp["hashes_match"]["book_md"] else "变化",
-            "一致" if cmp["hashes_match"]["page_map"] else "变化",
-        ))
+        lines.append("对比基准: %s" % cmp["baseline"])
         lines.append("差值: 耗时 %+.2f ms | 汉字 %+d | 插图 %+d | 文本表 %+d | 截图表 %+d" % (
             d["elapsed_ms"], d["cjk_chars"],
             d["regions"]["figures"], d["regions"]["tables"], d["regions"]["garbled_tables"],

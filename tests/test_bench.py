@@ -19,7 +19,7 @@ from tests._tiers import slow   # noqa: E402
 
 
 class TestBenchFixtureAndMetrics(unittest.TestCase):
-    """合成脱敏测试集、确定性哈希、--compare 与 stdio 合规检查。"""
+    """合成脱敏测试集、结构指标、--compare 与 stdio 合规检查。"""
 
     def _run_main_json(self, argv):
         buf = io.StringIO()
@@ -48,14 +48,13 @@ class TestBenchFixtureAndMetrics(unittest.TestCase):
                 total_bytes += os.path.getsize(os.path.join(dp, fn))
         self.assertLess(total_bytes, 150 * 1024)
 
-    def test_fixture_json_schema_and_deterministic_hashes(self):
-        """两次跑 --fixture --json 必须返回完整字段且哈希完全一致。"""
+    def test_fixture_json_schema_and_metrics(self):
+        """跑 --fixture --json 必须返回完整结构指标，且不污染 fixture 目录。"""
         r1 = self._run_main_json(["--fixture", "--json"])
-        r2 = self._run_main_json(["--fixture", "--json"])
 
         for key in (
             "elapsed_ms", "pages", "cjk_chars", "toc_entries", "matched",
-            "notes", "regions", "qa_counts", "book_md_sha256", "page_map_sha256",
+            "notes", "regions", "qa_counts", "epub",
         ):
             self.assertIn(key, r1)
 
@@ -75,18 +74,15 @@ class TestBenchFixtureAndMetrics(unittest.TestCase):
         self.assertGreaterEqual(r1["regions"]["tables"], 1)
         self.assertGreaterEqual(r1["regions"]["garbled_tables"], 1)
         self.assertEqual(r1["epub"]["validate_errors"], 0)
-
-        self.assertEqual(len(r1["book_md_sha256"]), 64)
-        self.assertEqual(len(r1["page_map_sha256"]), 64)
-        self.assertEqual(r1["book_md_sha256"], r2["book_md_sha256"])
-        self.assertEqual(r1["page_map_sha256"], r2["page_map_sha256"])
+        self.assertNotIn("book_md_sha256", r1)
+        self.assertNotIn("page_map_sha256", r1)
 
         # 确保 fixture 目录未残留输出物
         for dirty in ("report", "review", "out"):
             self.assertFalse(os.path.exists(os.path.join(bench.FIXTURE_DIR, dirty)))
 
-    def test_compare_delta_and_hash_check(self):
-        """--compare 能正确对比相同基线与变化后的基线。"""
+    def test_compare_delta(self):
+        """--compare 能正确对比相同基线与变化后的基线指标差值。"""
         base = self._run_main_json(["--fixture", "--json"])
         with tempfile.TemporaryDirectory(prefix=".tmp-bench-cmp-") as d:
             bp = os.path.join(d, "baseline.json")
@@ -95,7 +91,7 @@ class TestBenchFixtureAndMetrics(unittest.TestCase):
 
             same = self._run_main_json(["--fixture", "--json", "--compare", bp])
             self.assertIn("compare", same)
-            self.assertEqual(same["compare"]["hashes_match"], {"book_md": True, "page_map": True})
+            self.assertNotIn("hashes_match", same["compare"])
             self.assertEqual(same["compare"]["delta"]["cjk_chars"], 0)
             self.assertEqual(same["compare"]["delta"]["pages"], 0)
             self.assertEqual(same["compare"]["delta"]["regions"], {
@@ -104,14 +100,11 @@ class TestBenchFixtureAndMetrics(unittest.TestCase):
 
             mutated = dict(base)
             mutated["cjk_chars"] = base["cjk_chars"] - 10
-            mutated["book_md_sha256"] = "0" * 64
             mp = os.path.join(d, "mutated.json")
             with open(mp, "w", encoding="utf-8") as f:
                 json.dump(mutated, f, ensure_ascii=False)
 
             diff = self._run_main_json(["--fixture", "--json", "--compare", mp])
-            self.assertFalse(diff["compare"]["hashes_match"]["book_md"])
-            self.assertTrue(diff["compare"]["hashes_match"]["page_map"])
             self.assertEqual(diff["compare"]["delta"]["cjk_chars"], 10)
 
     def test_calls_utf8_stdio_and_error_codes(self):
@@ -147,7 +140,7 @@ class TestBenchCliSubprocess(unittest.TestCase):
             cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         self.assertEqual(p_txt.returncode, 0, msg=p_txt.stderr)
-        self.assertIn("book_md_sha256", p_txt.stdout)
+        self.assertIn("校验错误 0", p_txt.stdout)
 
 
 if __name__ == "__main__":
