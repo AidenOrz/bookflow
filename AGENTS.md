@@ -197,10 +197,12 @@ python bench.py --fixture --json --compare base.json    # 对比各项指标差�
 | 拿全仓或单书状态 | `GET /api/state` 或 `GET /api/runs/{id}/status`（等价于 `status.book_status()`） |
 | 领待裁决清单与协同分布 | `GET /api/runs/{id}/decisions?only=eyes` 或 `GET /api/runs/{id}/collab` |
 | 提交裁决 | `POST /api/runs/{id}/decisions`，**必须带 `base_revision`**（可选 `lease_token` / `actor` / `force_l3`）；不一致 409 且一个字节不写 |
+| 人工重绑 / 标记失效 | `POST /api/runs/{id}/decisions/relocate`（`action="rebind"\|"invalidate"`，需 `base_revision`）与 `GET /api/runs/{id}/page-lines?page=p-021.png[&src=...]` |
 | 批量快采 / 整组裁决 | `POST /api/runs/{id}/decisions/batch`（`action="accept_confident"` 或 `"group_verdict"`，转发至 `decisions.accept_confident` / `apply_group_verdict`） |
 | L2 规则预览 / 应用 | `POST /api/runs/{id}/rule/preview`、`POST /api/runs/{id}/rule/apply`（需 `base_revision` + `confirm: true`，支持 `scope="decisions"\|"book"`） |
-| 干跑回填 | `POST /api/runs/{id}/apply/preview` |
+| 干跑回填 | `POST /api/runs/{id}/apply/preview`（返回全部 `missing` 及结构化 `diag{code,causes,candidates}` 与 `counts.text_fallback`） |
 | 真正回填 | `POST /api/runs/{id}/apply`，**必须 `confirm: true`**，转调 `bookflow.py apply --apply --then layout,md,epub` |
+| 目录覆盖 / 个别脚注绑定 | `POST /api/runs/{id}/toc/override`（写入 `review/toc_overrides.json`）、`POST /api/runs/{id}/notes/bind`（写入 `review/note_bindings.json`），随后重跑 `md` + `epub` 生效 |
 | 图示与表格清单 | `GET /api/runs/{id}/figures`（取 `report.json` 的 `layout.regions.items`，缺省扫 `images/`） |
 
 409 不是"重试就好"：它意味着**另一个人或 agent 在你读完之后改过这张表**。

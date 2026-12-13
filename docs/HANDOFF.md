@@ -2,6 +2,22 @@
 
 更新时间：2026-12-13
 
+## 2026-12-13（续）：校对三层定位、目录未命中任务、脚注四类归因与 WebUI 个别绑定（分支 `feat/mineru-standard-adapter`）
+
+在 MinerU `standard` 一等适配基础上，完成 3 批精准增强（均由 Codex 实现、主控逐行审核修整并提交）：
+
+1. **移除冗余双 SHA256 比对（`853cf4f`）**：清理 `bench.py` 与 `tests/test_bench.py` 中的 `book_md_sha256` / `page_map_sha256` / `hashes_match`，回归追踪回归 Git。
+2. **校对行三层定位与 WebUI 重绑闭环（`db1a470`）**：
+   - `run_mineru.py` 为伪行保留最小整数 `block_idx`（不引入字符串 URI locator）；
+   - `apply_decisions.py` 落地三层定位：① `y0` 精确命中；② 仅当同页 `A` 或目标文本唯一精确匹配时自动定位（重复或相似绝不静默改写）；③ 未命中项产出结构化 `diag{code,causes,candidates}`（Top-3 相似候选）；
+   - `decisions_core/{schema,collab}.py` 正式纳入 `status="invalid"` 并新增 `relocate()`（`rebind` 记录 `bound_text` 保留原 `A`，`invalidate` 标失效，带 `base_revision` + `lease` 守卫）；
+   - `webui/{views,server}.py` 与 `proofread/modals.js` 新增 `GET /api/runs/{id}/page-lines` 与 `POST /api/runs/{id}/decisions/relocate`，在写回预览弹窗直接提供 `[查看整页]`、`[查看全页行]`、`[绑定此行]`、`[标记失效]`。
+3. **目录未命中可操作任务、脚注 4 类客观归因与 WebUI 个别脚注绑定（`c8e588c`）**：
+   - `layout/toc.py`：`heading_score` 对 `doc_title`/`paragraph_title` 加分；新增 `unmatched_entries()`（召回 Top-3 候选及原因）与 `apply_toc_overrides()`，持久化至 `review/toc_overrides.json`；
+   - `layout/notes.py` + `layout/__init__.py`：同步修复星号页接管残留孤立注及混排 `fnN` 编号冲突；新增稳定指纹 `note_key()`、4 类客观孤立原因 `classify_orphans()`（`no_body_mark` / `ambiguous_body_mark` / `missing_note_mark` / `star_page_mismatch`）与 `apply_note_bindings()`，持久化至 `review/note_bindings.json` 并在成书时升级为弹窗脚注；
+   - `webui/{views,server}.py` 与 `output.js` 新增 `POST /api/runs/{id}/toc/override`、`POST /api/runs/{id}/notes/bind`，在成品页提供目录未命中任务卡、脚注 4 类统计与原页对照个别绑定弹窗（复用 `/page-lines`），以及串行重跑 `md → epub` 的「重新生成成品」按钮（监听 SSE `job` 事件消除快任务竞态）。
+4. **全量验证**：全部 JS `node --check` 0 错、`bench.py --fixture --json` `epub.validate_errors == 0`、`tests/run.py --all` **657 passed, 0 failed, 0 errors, 0 skipped**（`fast=531 | slow=126`）。
+
 ## 2026-12-13：MinerU `standard` 一等适配与跨粒度互证（分支 `feat/mineru-standard-adapter`）
 
 在完成 MinerU 4.4.4 全四档（`flash`/`basic`/`standard`/`advanced`）帕累托前沿与算力负荷评估（报告见 `E:\workspace\mineru\REPORT-20261213-MinerU多档位帕累托与算力评估.md`）并经全量 1039 页实测证伪“页级混合模式”后，按**整本级二选一**策略完成了两阶段适配：
