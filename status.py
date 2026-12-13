@@ -351,13 +351,20 @@ def _decisions(root):
     stats = {"A": 0, "B": 0, "C": 0, "?": 0}
     status = collections.Counter()
     locatable = 0
+    unlocatable = 0
+    pending_active = 0
     by = collections.Counter()
     for e in items:
         v = e.get("verdict") or "?"
+        st = e.get("status") or "pending"
         stats[v] = stats.get(v, 0) + 1
-        status[e.get("status") or "pending"] += 1
+        status[st] += 1
         if e.get("page") and e.get("y0") is not None:
             locatable += 1
+        elif st != "invalid":
+            unlocatable += 1
+        if v == "?" and st != "invalid":
+            pending_active += 1
         if e.get("by"):
             by[str(e["by"])] += 1
     src = doc.get("source") or {}
@@ -367,13 +374,12 @@ def _decisions(root):
         "path": mf.rel(root, p),
         "revision": dec.revision_of(doc),
         "total": len(items),
-        "pending": stats.get("?", 0),
+        "pending": pending_active,
         "stats": stats,
         "status": dict(status),
-        # 能切片的条数 = 有 page + y0 的条数。它是「agent 能不能批量看图」的上限，
-        # 也是 apply 能不能落地的上限（缺 y0 的条目回填端只会判 missing）。
+        # 能切片的条数 = 有 page + y0 的条数；unlocatable 仅计仍待处理的未定位项（不含 invalid）。
         "locatable": locatable,
-        "unlocatable": len(items) - locatable,
+        "unlocatable": unlocatable,
         "source": {"a": src.get("a") or "", "b": src.get("b") or "",
                    "queue_from": src.get("queue_from") or "",
                    "a_engine": src.get("a_engine") or {},
@@ -771,11 +777,13 @@ def collect(run_id, repo=None, with_doctor=False):
                    "（清单有上限，别把 %d 当成真实数量）"
                    % (delta["para_report"], delta["para_recount"],
                       delta["para_report"])})
-    notes_qa = ((qa_state.get("stored") or {}).get("notes") or {})
+    recount_qa = qa_state.get("recount") or {}
+    notes_qa = (recount_qa.get("notes") if recount_qa.get("available")
+                else (qa_state.get("stored") or {}).get("notes")) or {}
     if notes_qa.get("issues"):
         # 脚注断链比"漏连"严重得多：阅读器会弹出空白框。
         problems.append({"level": "error", "kind": "note_broken",
-                         "say": "脚注引用/定义不闭合 %d 处（读器会弹出空白框）"
+                         "say": "脚注引用/定义不闭合 %d 处（阅读器会弹出空白框）"
                                 % len(notes_qa["issues"])})
     anchor = (qa_state.get("stored") or {}).get("note_anchor")
     if anchor and anchor["rate"] < 0.8:

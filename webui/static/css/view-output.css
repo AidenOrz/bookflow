@@ -54,12 +54,18 @@
 .op-loading { grid-column: 1 / -1; }
 
 /* ---------- 通用卡片 ---------- */
-.op-card { min-width: 0; }
+.op-card { min-width: 0; scroll-margin-top: calc(var(--topbar-h) + var(--sp-4)); }
+.op-card.is-focused { outline: 2px solid var(--accent); outline-offset: var(--sp-1); }
 .op-card .card-head { padding: var(--sp-3) var(--sp-5); }
 
 /* 目录与脚注任务 */
 .op-task-heading, .op-reasons { padding: var(--sp-3) var(--sp-5); font-size: var(--fs); }
 .op-tasks { max-height: 52vh; overflow: auto; }
+.op-notes-broken {
+  padding: var(--sp-3) var(--sp-5); background: var(--danger-soft);
+  border-left: var(--sp-1) solid var(--danger); font-size: var(--fs-sm);
+}
+.op-notes-broken .op-task-line { margin-top: var(--sp-2); }
 .op-task { padding: var(--sp-3) var(--sp-5); border-top: 1px solid var(--border); }
 .op-task-line, .op-reasons {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm);

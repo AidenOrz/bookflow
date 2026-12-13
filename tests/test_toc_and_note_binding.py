@@ -195,3 +195,37 @@ class TestBindingsApi(ServerCase):
             for body in cases:
                 with self.subTest(body=body):
                     self.assertEqual(self.jreq("POST", self.url + route, body)[0], 400)
+
+    def test_qa_check_notes_colon_after_ref_and_broken_report(self):
+        import qa
+        md_ok = "吉尔·布拉斯（Gil Blas）[^fn52]:卷入骚乱。\n\n[^fn52]: * 吉尔·布拉斯是主人公。\n"
+        self.assertEqual(qa.check_notes(md_ok), [])
+        md_bad = "正文没有引用。\n\n[^fn99]: * 孤立定义文本。\n"
+        self.assertEqual(qa.check_notes(md_bad), [("FN_NO_REF", 0, "fn99")])
+        md_path = os.path.join(paths.report_dir(self.root), "book.md")
+        with open(md_path, "w", encoding="utf-8") as f:
+            f.write(md_bad)
+        st, rep = self.jreq("GET", self.url + "report")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(rep["notes"]["broken"]), 1)
+        self.assertEqual(rep["notes"]["broken"][0]["id"], "fn99")
+        self.assertIn("孤立定义文本", rep["notes"]["broken"][0]["snippet"])
+
+    def test_star_note_continuation_leading_star_only_non_para_start(self):
+        import layout.notes as notes_mod
+        p_cont = {"idx": 0, "w": 1000, "h": 1400, "lines": [
+            dict(line("约瑟夫·德·迈斯特（Joseph de Maistre）", y=100), para_start=True),
+            line("* 认为这种联系包含着专制权力的机制。", y=140),
+            dict(line("* 德·迈斯特，法国思想家。", y=900, region="footnote"), para_start=True),
+        ]}
+        p_list = {"idx": 1, "w": 1000, "h": 1400, "lines": [
+            dict(line("本页引言。", y=100), para_start=True),
+            dict(line("* 第一条项目符号列表。", y=140), para_start=True),
+            dict(line("* 真正的脚注但正文漏了星号。", y=900, region="footnote"), para_start=True),
+        ]}
+        cleaned = {0: p_cont["lines"][:2], 1: p_list["lines"][:2]}
+        star_notes, subs = notes_mod.extract_star_notes([p_cont, p_list], cleaned, 25.0, 30.0)
+        self.assertIn(0, star_notes)
+        self.assertEqual(len(star_notes[0]), 1)
+        self.assertIn((0, 1), subs)
+        self.assertNotIn(1, star_notes)

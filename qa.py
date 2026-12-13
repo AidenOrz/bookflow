@@ -94,26 +94,41 @@ def check_coverage(pages, cleaned, bw=None):
     return out
 
 
-FN_REF = re.compile(r"\[\^([^\]]+)\](?!:)")
+FN_REF = re.compile(r"\[\^([^\]]+)\]")
 FN_DEF = re.compile(r"^\[\^([^\]]+)\]:", re.M)
+
+
+def _note_refs_and_defs(md):
+    """按行区分脚注定义与正文引用，与 epub3.parse_md 保持一致。
+
+    正文里脚注引用后面可能紧跟半角冒号（如 `[^fn52]:卷入骚乱`），
+    只有行首 `[^id]:` 才是脚注定义，行内不应被 `(?!:)` 误杀。
+    """
+    refs, defs = [], []
+    for line in (md or "").splitlines():
+        m = FN_DEF.match(line)
+        if m:
+            defs.append(m.group(1))
+        else:
+            refs.extend(FN_REF.findall(line))
+    return refs, defs
 
 
 def check_notes(md):
     """脚注完整性：每个引用都要有定义，每个定义都要被引用。
 
-    这条检查是必要的手术前核对：布局阶段算错一个下标，]就 会让正文里出现
+    这条检查是必要的手术前核对：布局阶段算错一个下标，就会让正文里出现
     指向不存在注文的链接，阅读器弹出空白框——比不弹窗更糟。
     """
-    refs = FN_REF.findall(md)
-    defs = FN_DEF.findall(md)
+    refs, defs = _note_refs_and_defs(md)
     issues = []
     for r in sorted(set(refs) - set(defs)):
         issues.append(("FN_NO_DEF", 0, r))
     for d in sorted(set(defs) - set(refs)):
         issues.append(("FN_NO_REF", 0, d))
-    dup = [k for k, n in Counter(refs).items() if n > 1]
-    for k in sorted(dup):
-        issues.append(("FN_DUP_REF", Counter(refs)[k], k))
+    cnt = Counter(refs)
+    for k in sorted(k for k, n in cnt.items() if n > 1):
+        issues.append(("FN_DUP_REF", cnt[k], k))
     return issues
 
 
@@ -171,6 +186,7 @@ def run(md, pages, cleaned, bw, bh):
     if dash_warn:
         cnt["DASH_SUSPECT"] = 1
     text = CJK.findall(md)
+    fn_refs, fn_defs = _note_refs_and_defs(md)
     report = {
         "pages": len(pages),
         "cjk_chars": len(text),
@@ -182,8 +198,8 @@ def run(md, pages, cleaned, bw, bh):
         "para_issues": par[:60],
         "cross_page_breaks": len(cov),
         "cross_page_sample": cov[:40],
-        "notes": {"refs": len(FN_REF.findall(md)),
-                  "defs": len(FN_DEF.findall(md)),
+        "notes": {"refs": len(fn_refs),
+                  "defs": len(fn_defs),
                   "issues": fn},
         "dashes": {"yi": n_yi, "dash": n_dash, "suspect": dash_warn},
     }

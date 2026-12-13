@@ -123,6 +123,8 @@ def decisions_view(run_root, run_id, only="eyes"):
     groups, unlocated = {}, []
     kind_counts = {"eyes": 0, "noise": 0, "unlocated": 0, "all": 0}
     for e in items:
+        if (e.get("status") or "pending") == "invalid":
+            continue
         kind = mt.classify(e)
         if kind == "same":
             continue
@@ -154,7 +156,9 @@ def decisions_view(run_root, run_id, only="eyes"):
             _item_view(run_root, run_id, e) for e in rows]})
     out.sort(key=lambda x: -x["count"])
     return {"total": len(items),
-            "pending": sum(1 for e in items if (e.get("verdict") or "?") == "?"),
+            "pending": sum(1 for e in items
+                           if (e.get("verdict") or "?") == "?"
+                           and (e.get("status") or "pending") != "invalid"),
             "stats": stats, "kind_counts": kind_counts,
             "groups": out, "unlocated": unlocated,
             "source": doc.get("source") or {},
@@ -968,6 +972,40 @@ def save_note_binding(run_root, body):
     return {"ok": True, "items": items}
 
 
+def _broken_note_details(run_root, qa, rep):
+    """为不闭合的脚注（FN_NO_REF / FN_NO_DEF / FN_DUP_REF）捞取原文/定义摘录。"""
+    import qa as _qa
+    md_path = os.path.join(paths.report_dir(run_root), "book.md")
+    md_text = ""
+    raw_issues = None
+    if os.path.isfile(md_path):
+        try:
+            md_text = jsonio.read_text(md_path)
+            raw_issues = _qa.check_notes(md_text)
+        except (OSError, UnicodeDecodeError):
+            md_text = ""
+    if raw_issues is None:
+        raw_issues = ((qa.get("notes") or {}).get("issues") or [])
+    if not raw_issues:
+        return []
+    lines = md_text.splitlines() if md_text else []
+    out = []
+    for item in raw_issues[:30]:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        kind, count, nid = str(item[0]), item[1], str(item[2])
+        snippet = ""
+        needle = "[^%s]" % nid
+        for ln in lines:
+            idx = ln.find(needle)
+            if idx >= 0:
+                a = max(0, idx - 30)
+                snippet = ln[a:idx + len(needle) + 60].strip()
+                break
+        out.append({"kind": kind, "id": nid, "count": count or 0, "snippet": snippet})
+    return out
+
+
 def report_view(run_root):
     rep = {}
     p = os.path.join(paths.report_dir(run_root), "report.json")
@@ -982,6 +1020,7 @@ def report_view(run_root):
     entries = rep.get("entries") or []
     matched = rep.get("matched") or []
     notes = lay.get("notes") or {}
+    broken_notes = _broken_note_details(run_root, qa, rep)
     return {
         "book": rep.get("book") or {},
         "pages": lay.get("pages") or rep.get("pages") or 0,
@@ -1000,6 +1039,7 @@ def report_view(run_root):
                   "orphan": notes.get("orphan", 0), "pages": notes.get("pages", 0),
                   "orphan_by_reason": notes.get("orphan_by_reason") or {},
                   "orphan_detail": notes.get("orphan_detail") or [],
+                  "broken": broken_notes,
                   "bindings": load_note_bindings(run_root)},
         "qa": {"issues": _qa_issue_list(qa),
                "counts": qa_counts(qa),

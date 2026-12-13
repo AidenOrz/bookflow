@@ -16,9 +16,11 @@ from tests.test_webui import ServerCase, _mk_run
 PAGE = "p-001.png"
 
 
-def page_at(src, rows):
-    jsonio.write(os.path.join(src, PAGE + ".json"), {
-        "name": PAGE, "w": 1000, "h": 1400,
+def page_at(src, rows, page=1):
+    name = "p-%03d.png" % page
+    os.makedirs(src, exist_ok=True)
+    jsonio.write(os.path.join(src, name + ".json"), {
+        "name": name, "w": 1000, "h": 1400,
         "lines": [{"y0": y, "t": text, "region": "text"} for y, text in rows],
     })
 
@@ -160,3 +162,45 @@ class LocateRoutes(ServerCase):
         body.update(action="invalidate", base_revision=res["revision"])
         self.assertEqual(self.jreq("POST", relocate, body)[0], 200)
         self.assertEqual(self.jreq("POST", preview, {})[1]["counts"]["skip"], 1)
+
+    def test_cross_page_rebind_and_invalid_clears_unlocated(self):
+        import status as status_mod
+        root = _mk_run(self.tmp, "run-b", lines=1)
+        src = paths.ocr_dir(root, "ocr_fix")
+        page_at(src, [(120, "自白闻名。")], page=1)
+        page_at(src, [(120, "完全不同的正文")], page=2)
+        u1 = dec.make_decision(2, None, "", "", "?", level="L3", note="未定位行：建议「自白」→「白白」", tag="u1")
+        u2 = dec.make_decision(2, None, "", "", "?", level="L3", note="未定位行：误报项", tag="u2")
+        rev = dec.write(paths.decisions_path(root), dec.merge([u1, u2]))["revision"]
+        base = "/api/runs/run-b/"
+        st, d0 = self.jreq("GET", base + "decisions")
+        self.assertEqual((st, len(d0["unlocated"])), (200, 2))
+        st, r1 = self.jreq("POST", base + "decisions/relocate", {
+            "key": u1["key"], "action": "rebind", "page": "p-001.png",
+            "y0": 120, "text": "自白闻名。", "base_revision": rev
+        })
+        self.assertEqual((st, r1["entry"]["page"], r1["entry"]["A"]), (200, "p-001.png", "自白闻名。"))
+        st, r2 = self.jreq("POST", base + "decisions/relocate", {
+            "key": u2["key"], "action": "invalidate", "base_revision": r1["revision"]
+        })
+        self.assertEqual(st, 200)
+        st, d1 = self.jreq("GET", base + "decisions")
+        self.assertEqual((st, len(d1["unlocated"]), d1["pending"]), (200, 0, 1))
+        bst = status_mod.book_status(root)["decisions"]
+        self.assertEqual((bst["unlocatable"], bst["pending"]), (0, 1))
+
+    def test_audit_nearby_page_fallback_and_ambiguous_guard(self):
+        import decisions_core.sources as src_mod
+        work = os.path.join(self.tmp, "audit-near")
+        page_at(work, [(200, "以《一个英国鸦片服用者的"), (260, "自白》闻名。")], page=1)
+        page_at(work, [(200, "第八页正文没有这个词。")], page=8)
+        audit_items = [{"pos": 100, "wrong": "自白", "right": "白白", "page": 8,
+                        "ctx": "以《一个英国鸦片服用者的自白》闻名。"}]
+        doc = src_mod.from_audit(audit_items, None, work)
+        self.assertEqual(len(doc["decisions"]), 1)
+        self.assertEqual((doc["decisions"][0]["page"], doc["decisions"][0]["y0"]), ("p-001.png", 260))
+
+        # 多页完全相同的上下文时必须拒绝猜测，保持未定位
+        page_at(work, [(200, "以《一个英国鸦片服用者的"), (260, "自白》闻名。")], page=2)
+        doc2 = src_mod.from_audit(audit_items, None, work)
+        self.assertIsNone(doc2["decisions"][0]["y0"])

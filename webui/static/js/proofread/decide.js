@@ -1,7 +1,123 @@
 // 校对页右栏：候选对比、历史记录与裁决操作面板。
 import { el, clear, fmt, toast, kbd } from "../ui.js";
+import { fetchPageLines, relocateDecision, describeError } from "../api.js";
 import { keyLabel, keys } from "../keys.js";
 import { VERDICT_LABEL, renderDiffSide, plainSide } from "./diff.js";
+
+function renderRelocate(ctx, item) {
+  const { decideHost, totalPages } = ctx;
+  const original = Number(item.page?.match(/\d+/)?.[0]) || 1;
+  const suggestion = item.suggestion || "";
+  const why = item.why || "";
+  const quoted = why.match(/「[^」]+」|“[^”]+”/g);
+  const context = quoted ? quoted.join(" ") : why.replace(/p-\d+\.png(?:\.json)?/g, "");
+  const keywords = new Set(`${suggestion} ${context}`.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+  let page, pageName, lines, seq = 0;
+
+  const prev = el("button", { class: "btn btn-sm", type: "button",
+    onclick: () => showPage(page - 1) }, "上一页");
+  const next = el("button", { class: "btn btn-sm", type: "button",
+    onclick: () => showPage(page + 1) }, "下一页");
+  const jump = el("input", { class: "input input-sm", type: "number", min: 1, max: totalPages || null,
+    "aria-label": "原页页码", onkeydown: ev => {
+      if (ev.key === "Enter") showPage(jump.value ? Math.trunc(jump.valueAsNumber) : page);
+    }, onblur: () => { jump.value = page; } });
+  const search = el("input", { class: "input input-sm", type: "search",
+    placeholder: "搜索本页文字…", "aria-label": "搜索本页文字", oninput: renderLines });
+  const list = el("div", { class: "pr-lines" });
+  const panel = el("fieldset", { class: "pr-relocate" },
+    el("div", { class: "pr-cand-head" }, "人工补齐真实坐标",
+      el("span", { class: "spacer" }), item.page,
+      el("span", { class: "badge badge-warn" }, "未定位")),
+    el("div", { class: "pr-relocate-hint" },
+      el("strong", null, suggestion || "（无建议）"),
+      el("div", { class: "muted" }, why || "原页里找不到含该文字的行。")),
+    el("div", { class: "pr-page-nav" }, prev, "第", jump, totalPages ? ` / ${totalPages} 页` : "页", next),
+    search, list,
+    el("div", { class: "pr-foot" },
+      el("button", { class: "btn btn-sm btn-ghost", type: "button",
+        onclick: () => save("invalidate") }, "标记为失效（无需修改）"),
+      el("span", { class: "spacer" }),
+      el("button", { class: "btn btn-sm", type: "button", onclick: () => ctx.move(-1) }, "上一条"),
+      el("button", { class: "btn btn-sm", type: "button", onclick: () => ctx.move(1) }, "下一条")));
+  decideHost.appendChild(panel);
+  showPage(original);
+
+  async function showPage(n) {
+    const request = ++seq;
+    const num = Number.isFinite(n) ? Math.trunc(n) : (page || 1);
+    page = Math.max(1, totalPages ? Math.min(num, totalPages) : num);
+    pageName = `p-${String(page).padStart(3, "0")}.png`;
+    jump.value = page;
+    prev.disabled = page === 1;
+    next.disabled = !!totalPages && page >= totalPages;
+    lines = null;
+    list.textContent = "正在读取原文行…";
+    ctx.previewPage(pageName);
+    try {
+      const result = await fetchPageLines(ctx.taskId, pageName);
+      if (request !== seq || !panel.isConnected) return;
+      lines = result.lines || [];
+      renderLines();
+    } catch (err) {
+      if (request === seq && panel.isConnected) list.textContent = describeError(err);
+    }
+  }
+
+  function renderLines() {
+    if (!lines) return;
+    const query = search.value.trim().toLowerCase();
+    const visible = lines.filter(line => (line.text || "").toLowerCase().includes(query));
+    let best = null, bestMatch = 0;
+    for (const line of visible) {
+      const text = (line.text || "").toLowerCase();
+      let matched = 0;
+      for (const word of keywords) {
+        if (text.includes(word)) matched += word.length;
+      }
+      if (matched > bestMatch) { best = line; bestMatch = matched; }
+    }
+    clear(list);
+    list.scrollTop = 0;
+    if (!visible.length) list.textContent = lines.length ? "没有匹配的行" : "本页没有可绑定的行";
+    for (const line of visible) {
+      const row = el("div", { class: "pr-line" },
+        el("div", { class: "pr-line-meta" }, `y0: ${line.y0 ?? "—"} · ${line.region || "—"}`,
+          line === best ? el("span", { class: "badge badge-accent" }, "推荐") : null,
+          el("span", { class: "spacer" }),
+          el("button", { class: "btn btn-sm", type: "button", disabled: line.y0 == null,
+            onclick: () => save("rebind", line) }, "绑定此行")),
+        el("div", { text: line.text || "" }));
+      if (line === best) list.prepend(row);
+      else list.appendChild(row);
+    }
+  }
+
+  async function save(action, line) {
+    panel.disabled = true;
+    try {
+      const result = await relocateDecision(ctx.taskId, {
+        key: item.key, action, base_revision: ctx.getBaseRevision(),
+        actor: ctx.getActor(), lease_token: ctx.getLeaseToken() || undefined,
+        ...(line && { page: pageName, y0: line.y0, text: line.text })
+      });
+      if (!ctx.alive()) return;
+      ctx.setBaseRevision(result.revision);
+      toast(line ? "已补齐坐标并归入校对清单" : "已标记为失效", "success");
+    } catch (err) {
+      if (!ctx.alive()) return;
+      if (err.status !== 409) {
+        panel.disabled = false;
+        toast(describeError(err), "error");
+        return;
+      }
+      toast("清单或编辑锁已变更，本次操作未保存。请在刷新后重新核对。", "warn");
+    }
+    ctx.loadDecisions().catch(err => {
+      toast("刷新清单失败：" + describeError(err), "error");
+    });
+  }
+}
 
 export function renderDecide(ctx) {
   const { decideHost, local } = ctx;
@@ -18,31 +134,8 @@ export function renderDecide(ctx) {
     return;
   }
 
-  // 未定位条目：后端不认没有 y0 的 B/C（decisions.submit 会整份拒绝），
-  // 所以这里不给判定按钮，只让人看清它为什么定位失败、该去补什么。
   if (item.unlocated) {
-    decideHost.appendChild(el("div", { class: "pr-loc" },
-      el("span", { text: item.page || "?" }),
-      el("span", { class: "spacer" }),
-      el("span", { class: "badge badge-warn", text: "未定位" })
-    ));
-    decideHost.appendChild(el("div", { class: "pr-cand" },
-      el("div", { class: "pr-cand-head" }, "机器建议"),
-      el("div", { class: "pr-cand-body", text: item.suggestion || "（无建议）" })
-    ));
-    decideHost.appendChild(el("div", { class: "pr-cand" },
-      el("div", { class: "pr-cand-head" }, "为什么没定位"),
-      el("div", { class: "pr-cand-body", text: item.why || "原页里找不到含该文字的行。" })
-    ));
-    decideHost.appendChild(el("div", { class: "pr-unloc-note" },
-      el("span", { text: "⚠" }),
-      el("span", { text: "这一条缺少行位置坐标，写回文本时会被跳过。如需修改，请先在校对清单中补齐位置坐标后再处理。" })
-    ));
-    decideHost.appendChild(el("div", { class: "pr-foot" },
-      el("span", { class: "spacer" }),
-      el("button", { class: "btn btn-sm", type: "button", onclick: () => ctx.move(-1) }, "上一条"),
-      el("button", { class: "btn btn-sm", type: "button", onclick: () => ctx.move(1) }, "下一条")
-    ));
+    renderRelocate(ctx, item);
     return;
   }
 

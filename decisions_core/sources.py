@@ -181,6 +181,50 @@ def _overlay_line(target, cross_new, wrong, right):
     return None, "行内替换后的「%s」里找不到跨行那段「%s」" % (target, wrong)
 
 
+def _find_nearby_audit_page(ocr_dir, page, wrong, ctx, back=15, fwd=2):
+    """当前页找不到 audit 候选时，凭上下文在邻页（如章末页尾注的原页）严格唯一回溯。"""
+    if page is None or not wrong or not ctx or not ocr_dir:
+        return None
+    ctx_norm = re.sub(r"[^\u4e00-\u9fff0-9a-zA-Z]", "", ctx)
+    if len(ctx_norm) < 6:
+        return None
+    w_norm = re.sub(r"[^\u4e00-\u9fff0-9a-zA-Z]", "", wrong)
+    cw = ctx_norm.find(w_norm) if w_norm else -1
+    if cw < 0:
+        cw = len(ctx_norm) // 2
+
+    cand_pages = sorted(
+        (p for p in range(max(1, int(page) - back), int(page) + fwd + 1) if p != int(page)),
+        key=lambda p: (abs(p - int(page)), p),
+    )
+    scored = []
+    for p in cand_pages:
+        _path, plain = _page_lines(ocr_dir, p)
+        if not plain:
+            continue
+        joined = "".join(L.get("t") or "" for L in plain)
+        if wrong not in joined:
+            continue
+        j_norm = re.sub(r"[^\u4e00-\u9fff0-9a-zA-Z]", "", joined)
+        best_r = 0.0
+        pos = j_norm.find(w_norm) if w_norm else -1
+        while pos >= 0:
+            a = max(0, pos - cw)
+            win = j_norm[a:a + len(ctx_norm)]
+            r = difflib.SequenceMatcher(None, ctx_norm, win, autojunk=False).ratio()
+            if r > best_r:
+                best_r = r
+            pos = j_norm.find(w_norm, pos + max(1, len(w_norm)))
+        if best_r >= 0.65:
+            scored.append((best_r, p, plain))
+    if not scored:
+        return None
+    scored.sort(key=lambda x: -x[0])
+    if len(scored) > 1 and (scored[0][0] - scored[1][0]) < INSTANCE_MARGIN:
+        return None
+    return scored[0][1], scored[0][2]
+
+
 def from_audit(audit_list, report_json_path=None, ocr_dir=""):
     """audit.json（词表可疑字）-> decisions。audit 只出清单、不自动改，这里补上回路。"""
     try:
@@ -203,6 +247,13 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
 
         if not hits:
             cross = find_cross_line(ocr_dir, page, wrong, right) if page is not None else None
+            if not cross:
+                nearby = _find_nearby_audit_page(ocr_dir, page, wrong, h.get("ctx"))
+                if nearby:
+                    page, plain = nearby
+                    hits = [L for L in plain if wrong in (L.get("t") or "")]
+                    if not hits:
+                        cross = find_cross_line(ocr_dir, page, wrong, right)
             if cross:
                 L, new = cross
                 page = page_name(page)
@@ -222,6 +273,7 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
                                else "错字是后半截，落在下一行"),
                 })
                 continue
+        if not hits:
             if page is None:
                 why = "缺页码映射（report.json 的 layout.page_map），无法定位到页"
             elif not path:

@@ -363,14 +363,14 @@ data: {"job_id":"job-1","status":"done","rc":0}
 
 ### POST /api/runs/{id}/decisions/relocate
 
-在写回预览中人工指定行或标记失效。请求示例：
+在校对页（未定位条目）或写回预览中人工指定行或标记失效。请求示例：
 
 ```json
-{"key":"p-021.png@1436.3","action":"rebind","y0":1452.5,"text":"当前行原文","base_revision":2,"actor":"人:小王"}
+{"key":"p-021.png@1436.3","action":"rebind","page":"p-021.png","y0":1452.5,"text":"当前行原文","base_revision":2,"actor":"人:小王"}
 ```
 
-- `rebind` 必须提供数值 `y0`，重算 `page@y0` 主键（冲突时追加 `#2`、`#3` 等），清除 `need_line_confirm`，状态恢复为 `pending`。点选候选行时传入该行的 `text`，若与原始 `A` 不同，记录为 `bound_text` 供坐标命中时整行核对，保留原始 `A`。
-- `invalidate` 只需 `key`、`action` 和 `base_revision`。状态变为 `invalid`，回填计入 `skip`。
+- `rebind` 必须提供数值 `y0`，可选提供 `page`（`p-NNN.png`，支持跨页补坐标），重算 `page@y0` 主键（冲突时追加 `#2`、`#3` 等），清除 `need_line_confirm`，状态恢复为 `pending`。点选候选行时传入该行的 `text`：原 `A` 为空时直接补齐为 `A`，否则若与原 `A` 不同记录为 `bound_text` 供坐标命中时整行核对。
+- `invalidate` 只需 `key`、`action` 和 `base_revision`。状态变为 `invalid`，回填计入 `skip`，且不再出现在待校对/未定位列表中。
 
 两种操作均只写裁决表，记录 `by/at/history` 并递增版本。成功返回 `{ok:true, revision, entry, conflict:null, error:null}`，下一次操作使用新主键和新版本。`actor`、`lease_token` 可选，持锁时按租约署名；参数错误返回 400，版本或租约冲突返回 409，须重新读取预览再确认。
 
@@ -444,7 +444,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
          "tree": [{"level":1,"title":"第一部分 酷刑","page":15,"printed_page":3,"score":0.98}],
          "unmatched": [], "overrides": []},
  "notes": {"total": 243, "linked": 110, "orphan": 133, "pages": 88,
-           "orphan_by_reason": {}, "orphan_detail": [], "bindings": []},
+           "orphan_by_reason": {}, "orphan_detail": [], "broken": [], "bindings": []},
  "qa": {"issues": [{"level":"error","page":3,"kind":"EMPTY_PAGE","text":"整页无文字"}],
        "counts": {"EMPTY_PAGE": 9, "SPARSE_PAGE": 6, "SHORT_LINE": 70, "LOW_SCORE": 5,
                   "SHORT_PARA": 16, "NO_END_PUNCT": 41, "DUP_PARA": 3,
@@ -460,6 +460,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 - `notes.orphan_detail[]`：`{id,key,page,mark,text,reason}`。`orphan_by_reason` 按 `no_body_mark`（正文无可用注号）、
   `ambiguous_body_mark`（正文或同页注文编号重复）、`missing_note_mark`（注文缺注号）、
   `star_page_mismatch`（星号与块数不符或非末块缺句末标点）计数。旧报告缺明细时返回 `[]`，缺统计时返回 `{}`。
+- `notes.broken[]`：`{kind,id,count,snippet}`，当实时 `book.md`（或报告快照）存在 `FN_NO_REF` / `FN_NO_DEF` / `FN_DUP_REF` 时列出不闭合脚注摘录，便于成品页直接定位。
 - `toc.overrides` 和 `notes.bindings` 是当前保存的数组，默认 `[]`。保存不会改写成品；依次成功重跑 `md`、`epub` 后生效。
 
 ### POST /api/runs/{id}/toc/override

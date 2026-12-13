@@ -50,6 +50,8 @@ export function mount(ctx) {
   let flat = [];              // 当前视图筛选后可见的条目
   let index = 0;              // 当前条目下标
   let currentGroup = "全部";   // 当前分组
+  let initialGroup = ctx.query?.group;
+  let preview = "";
   let only = "eyes";          // eyes | noise | all
   let viewFilter = "all";     // all | pending | agent | l3
   let zoom = 1;               // 1 / 1.5 / 2 / 3
@@ -141,6 +143,8 @@ export function mount(ctx) {
       ruleBtn,
       pendingBadge,
       submitBtn,
+      task && task.has_epub ? el("a", { class: "btn btn-sm btn-ghost",
+        href: taskHash(taskId, "output") + "?focus=notes" }, "成品/脚注") : null,
       el("a", { class: "btn", href: taskHash(taskId) }, "返回进度")
     )
   );
@@ -389,7 +393,7 @@ export function mount(ctx) {
       const btn = el("button", {
         type: "button",
         class: "pr-group" + (isActive ? " active" : "") + (unlocated ? " is-unlocated" : ""),
-        onclick: () => { currentGroup = name; index = 0; gridPage = 0; renderGroups(); selectFirstInGroup(); }
+        onclick: () => selectGroup(name)
       },
         el("span", { class: "pr-group-label", text: name, title: name }),
         el("span", { class: "pr-group-count", text: fmt.num(count) })
@@ -413,7 +417,6 @@ export function mount(ctx) {
 
   function groupItems() {
     if (currentGroup === "全部") return flat;
-    if (currentGroup === "未定位") return (data && data.unlocated) || [];
     return flat.filter((it) => (it.group || "") === currentGroup);
   }
 
@@ -429,6 +432,9 @@ export function mount(ctx) {
   // 共享给子模块（evidence.js / decide.js / modals.js）的显式上下文
   const subCtx = {
     taskId: taskId,
+    totalPages: Number(task && task.pages) || 0,
+    selectGroup,
+    previewPage,
     stage: stage,
     evMeta: evMeta,
     viewModeSeg: viewModeSeg,
@@ -474,27 +480,38 @@ export function mount(ctx) {
     doApply: doApply,
   };
 
+  function previewPage(pageName) {
+    preview = pageName;
+    viewMode = "single";
+    renderEvidence();
+  }
+
   function renderEvidence() {
-    renderEvidenceView(subCtx);
+    // 预览页只供证据栏使用，保留建议的原始页码。
+    renderEvidenceView(preview ? { ...subCtx,
+      current: () => ({ ...current(), page: preview, y0: null })
+    } : subCtx);
   }
 
-  function renderDecide() {
-    renderDecideView(subCtx);
-  }
-
-  function selectFirstInGroup() {
-    const items = groupItems();
-    if (!items.length) { renderDecide(); renderEvidence(); return; }
-    const key = items[0].key;
-    const idx = flat.findIndex((it) => it.key === key);
-    index = idx >= 0 ? idx : 0;
+  function selectGroup(name) {
+    if (name === "未定位" && !flat.some(it => it.unlocated)) {
+      viewFilter = "all";
+      rebuildFilteredFlat();
+    }
+    if (!name.toLowerCase().includes(filterText.trim().toLowerCase())) {
+      filterInput.value = filterText = "";
+    }
+    currentGroup = name;
+    gridPage = 0;
+    index = name === "全部" ? 0 : flat.findIndex(it => it.group === name);
     renderAll();
   }
 
   function renderAll() {
     renderGroups();
-    renderEvidence();
-    renderDecide();
+    preview = "";
+    if (!current()?.unlocated) renderEvidence();
+    renderDecideView(subCtx);
     refreshProgress();
   }
 
@@ -502,7 +519,9 @@ export function mount(ctx) {
 
   function move(delta) {
     if (!flat.length) return;
-    index = (index + delta + flat.length) % flat.length;
+    // buildFlat 将未定位项连续放在清单开头。
+    const length = currentGroup === "未定位" ? groupItems().length : flat.length;
+    index = (index + delta + length) % length;
     // 跟随分组：切到哪条就把分组同步过去，否则会出现
     // 「分组显示已→己，实际编辑的却是别的组的条目」
     const it = flat[index];
@@ -525,7 +544,7 @@ export function mount(ctx) {
     // 未定位条目没有 y0，后端 decisions.submit 会整份拒绝（不是跳过这一条），
     // 所以键盘也不能判它 —— 否则一次按键就能让整次提交失败。
     if (item.unlocated) {
-      toast("这一条缺少行位置坐标，不能在这里直接确认，请先在清单中补齐位置", "warn", 6000);
+      toast("请先在右侧选择原文行并绑定坐标", "warn");
       return;
     }
     const prev = local.get(item.key);
@@ -795,7 +814,9 @@ export function mount(ctx) {
         el("span", { text: "⚠" }),
         el("span", null,
           el("b", { text: fmt.num(unloc.length) }),
-          " 条建议在原页找不到对应行（未定位），必须人工补真实坐标才能采纳。点左侧「未定位」查看。")));
+          " 条建议在原页找不到对应行（未定位），必须人工补真实坐标才能采纳。"),
+        el("button", { class: "btn btn-sm", type: "button",
+          onclick: () => selectGroup("未定位") }, "立即去定位")));
     }
     if (!rows.length) { banner.hidden = true; return; }
     banner.hidden = false;
@@ -811,8 +832,16 @@ export function mount(ctx) {
       baseRevision = Number((data && data.revision) || 0);
       allFlat = buildFlat(data);
       rebuildFilteredFlat();
-      if (index >= flat.length) index = 0;
-      currentGroup = "全部";
+      const requestedGroup = initialGroup;
+      initialGroup = null;
+      if (currentGroup === "未定位") {
+        const unlocCount = flat.filter((it) => it.unlocated).length;
+        if (unlocCount > 0) index = Math.max(0, Math.min(index, unlocCount - 1));
+        else { currentGroup = "全部"; index = 0; }
+      } else {
+        currentGroup = "全部";
+        if (index < 0 || index >= flat.length) index = 0;
+      }
       wireOnlySeg();
       if (!allFlat.length) {
         showBanner();
@@ -873,7 +902,11 @@ export function mount(ctx) {
         return;
       }
       showBodyPanes();
-      renderAll();
+      if (requestedGroup && groupNames().some(g => g.name === requestedGroup)) {
+        selectGroup(requestedGroup);
+      } else {
+        renderAll();
+      }
       showBanner();
     });
   }

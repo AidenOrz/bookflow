@@ -114,7 +114,9 @@ export function mount(ctx) {
     const nxt = statusData.next || {};
     const decInfo = statusData.decisions || {};
     const probs = Array.isArray(statusData.problems) ? statusData.problems : [];
-    const alerts = probs.filter((p) => p && (p.level === "error" || p.level === "warn"));
+    const alerts = probs.filter(p => p && p.level === "error")
+      .concat(probs.filter(p => p && p.level === "warn")).slice(0, 6);
+    const unlocated = Number(decInfo.unlocatable);
     const blocked = !!statusData.blocked;
 
     nextCard.hidden = false;
@@ -159,11 +161,27 @@ export function mount(ctx) {
     );
     nextCard.appendChild(headRow);
 
-    if (alerts.length) {
+    if (alerts.length || unlocated > 0) {
       const list = el("ul", { class: "pg-next-problems" });
-      alerts.slice(0, 3).forEach((p) => {
-        list.appendChild(el("li", { class: "is-" + p.level, text: (p.level === "error" ? "[阻断] " : "[提示] ") + p.say }));
+      const link = (href, label) => el("a", { class: "btn btn-sm", href }, label);
+      alerts.forEach((p) => {
+        let action = null;
+        if (task.has_epub && (p.kind === "note_broken" || p.kind === "note_anchor")) {
+          action = link(taskHash(taskId, "output") + "?focus=notes", "去定位脚注");
+        } else if (p.kind === "stale_source") {
+          action = el("button", { class: "btn btn-sm", type: "button",
+            onclick: ev => doRerun("layout", ev.currentTarget, "rerun") }, "重跑版面");
+        } else if (task.has_epub && (p.kind === "dash" || p.kind === "qa_truncated")) {
+          action = link(taskHash(taskId, "output") + "?focus=qa", "查看质检");
+        }
+        list.appendChild(el("li", { class: "is-" + p.level },
+          el("span", null, (p.level === "error" ? "[阻断] " : "[提示] ") + p.say), action));
       });
+      if (unlocated > 0) {
+        list.appendChild(el("li", { class: "is-warn" },
+          el("span", null, `[提示] ${unlocated} 条校对建议在原页找不到对应行（未定位）`),
+          link(taskHash(taskId, "proofread") + "?group=" + encodeURIComponent("未定位"), "去补齐坐标")));
+      }
       nextCard.appendChild(list);
     }
   }

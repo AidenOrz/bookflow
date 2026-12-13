@@ -31,9 +31,14 @@
 .pg-next-say { font-size: var(--fs); font-weight: 500; color: var(--fg); line-height: 1.5; }
 .pg-next-action { flex: 0 0 auto; }
 .pg-next-problems {
-  margin: var(--sp-2) 0 0; padding-left: 18px;
+  margin: var(--sp-2) 0 0; padding: 0;
   font-size: var(--fs-xs); color: var(--fg-muted);
 }
+.pg-next-problems li {
+  display: flex; align-items: center; gap: var(--sp-3); text-align: left;
+  padding-top: var(--sp-1); overflow-wrap: anywhere;
+}
+.pg-next-problems li .btn { margin-left: auto; flex: none; white-space: nowrap; }
 .pg-next-problems li.is-error { color: var(--danger); font-weight: 500; }
 .pg-next-problems li.is-warn { color: var(--warn); }
 

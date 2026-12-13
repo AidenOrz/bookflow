@@ -349,6 +349,7 @@ class Handler(BaseHTTPRequestHandler):
                 return _err(self, "请求体必须是 JSON 对象", 400)
             res = dec.relocate(paths.decisions_path(root), body.get("key"), body.get("action"),
                                body.get("base_revision"), y0=body.get("y0"), text=body.get("text"),
+                               page=body.get("page"),
                                lease_token=body.get("lease_token"), actor=body.get("actor") or "webui")
             if res["conflict"]:
                 return _err(self, res["conflict"]["reason"], 409)

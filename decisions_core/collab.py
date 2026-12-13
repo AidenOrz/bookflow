@@ -239,8 +239,8 @@ def submit(path, updates, base_revision=None, lease_token=None, actor="",
 
 
 def relocate(path, key, action, base_revision, y0=None, lease_token=None,
-             actor="webui", now=None, *, text=None):
-    """人工重绑或失效。text 是点选时看到的整行，保留原 A 供对照。"""
+             actor="webui", now=None, *, text=None, page=None):
+    """人工重绑或失效。text 是点选时看到的整行，保留原 A 供对照；page 允许跨页重绑。"""
     import lease
 
     result = dict(ok=False, revision=None, conflict=None, entry=None, error=None)
@@ -253,6 +253,8 @@ def relocate(path, key, action, base_revision, y0=None, lease_token=None,
             return dict(result, error="重新指定行需要数值 y0")
         if text is not None and not isinstance(text, str):
             return dict(result, error="行文本必须是字符串")
+        if page is not None and (not isinstance(page, str) or not re.fullmatch(r"p-\d+\.png", page)):
+            return dict(result, error="page 必须是 p-NNN.png")
 
     with locked(path):
         try:
@@ -280,17 +282,25 @@ def relocate(path, key, action, base_revision, y0=None, lease_token=None,
         if action == "invalidate":
             e["status"] = "invalid"
         else:
-            if not e.get("page"):
+            target_page = page or e.get("page")
+            if not target_page:
                 return dict(result, error="该条目缺少页码，无法重新指定行")
             used = {row["key"] for row in entries if row is not e}
-            new_key = base = key_of(e["page"], y0)
+            new_key = base = key_of(target_page, y0)
             n = 2
             while new_key in used:
                 new_key = "%s#%d" % (base, n)
                 n += 1
-            e.update(key=new_key, y0=float(y0), need_line_confirm=False, status="pending")
-            if text is not None and text != e.get("A"):
-                e["bound_text"] = text
+            e.update(key=new_key, page=target_page, y0=float(y0),
+                     need_line_confirm=False, status="pending")
+            if text is not None:
+                if not (e.get("A") or ""):
+                    e["A"] = text
+                    e.pop("bound_text", None)
+                elif text != e.get("A"):
+                    e["bound_text"] = text
+                else:
+                    e.pop("bound_text", None)
             else:
                 e.pop("bound_text", None)
         # 同坐标重新确认也改变了绑定；仅比较 key/verdict/status 看不到这类变更。

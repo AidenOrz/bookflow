@@ -2,6 +2,22 @@
 
 更新时间：2026-12-13
 
+## 2026-12-13（再续）：脚注校验假阻断修复、星号续行配对与 WebUI 告警直达/人工补坐标（分支 `feat/mineru-standard-adapter`）
+
+针对真实书目《规训与惩罚》暴露的四类痛点完成全链路修复与回归验收：
+
+1. **脚注引用/定义不闭合假阻断修复（`qa.py`, `status.py`, `webui/views.py`）**：
+   - `qa.check_notes()` 改为按行区分行首定义（`^\[\^([^\]]+)\]:`）与正文引用（`\[\^([^\]]+)\]`），与 `epub3.parse_md()` 100% 同口径，彻底消除正文中 `[^fn52]:卷入骚乱`（引用紧跟半角冒号）误报 `FN_NO_REF` 导致的假阻断；
+   - `status.py` 优先按实时 `book.md` 重算结果判定 `note_broken` 并修正错别字「阅读器」；`unlocatable`/`pending` 与 `decisions_view()` 统一剔除 `status="invalid"` 条目。
+2. **星号注自动匹配率与 audit 跨页定位提升（`layout/notes.py`, `decisions_core/sources.py`）**：
+   - `layout/notes._star_page()` 允许非段首续行行首的 `*`/`**` 参与匹配（保留对段首列表项 `para_start=True` 的过滤），《规训与惩罚》`ocr_mineru` 弹窗率从 **62.1%（54/87）跃升至 98.2%（108/110）**，`lacan`/`sengguan` 零回归；
+   - `decisions_core/sources.from_audit()` 新增严格唯一上下文邻页回溯（覆盖章末未关联注文跨多页偏移），《规训与惩罚》19 条 audit 候选中未定位数降为 **0**。
+3. **WebUI 告警一键直达 + 校对页未定位人工补齐坐标闭环（`decisions_core/collab.py`, `webui/{server,views}.py`, `webui/static/js/{progress,output,proofread,proofread/decide}.js`）**：
+   - `relocate()` 与 `/decisions/relocate` 支持可选 `page` 跨页重绑，并在原 `A` 为空时自动补齐为所选行文本；
+   - 进度页告警按 `error` 优先展示并附直达按钮（`去定位脚注` / `重跑版面` / `查看质检` / `去补齐坐标`）；成品页支持 `?focus=notes|qa|toc` 自动滚动高亮并在脚注卡顶部醒目展示 `notes.broken[]`；
+   - 校对页支持 `?group=未定位`、banner「立即去定位」与顶栏「成品/脚注」直达；未定位条目右栏改为可跨页翻页/跳页（联动左栏原页图）、搜索高亮推荐行、一键「绑定此行」与「标记为失效」的完整面板。
+4. **全量验证**：全部 JS `node --check` 0 错、`bench.py --fixture --json` `epub.validate_errors == 0`、`tests/run.py --all` **661 passed, 0 failed, 0 errors, 0 skipped**（`fast=531 | slow=130`）。
+
 ## 2026-12-13（续）：校对三层定位、目录未命中任务、脚注四类归因与 WebUI 个别绑定（分支 `feat/mineru-standard-adapter`）
 
 在 MinerU `standard` 一等适配基础上，完成 3 批精准增强（均由 Codex 实现、主控逐行审核修整并提交）：

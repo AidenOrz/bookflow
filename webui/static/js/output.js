@@ -526,11 +526,20 @@ export function mount(ctx) {
     const notes = rep.notes || {};
     const bindings = new Map((notes.bindings || []).map(b => [b.key, b]));
     const detail = notes.orphan_detail || [];
+    const broken = notes.broken || [];
     const scroll = notesHost.querySelector(".op-tasks")?.scrollTop || 0;
     clear(notesHost);
-    notesHost.hidden = !notes.total && !bindings.size && !detail.length;
+    notesHost.hidden = !notes.total && !bindings.size && !detail.length && !broken.length;
     if (notesHost.hidden) return;
     const list = el("div", { class: "op-tasks" });
+    if (broken.length) {
+      list.appendChild(el("div", { class: "op-notes-broken" },
+        el("strong", null, "引用/定义不闭合"),
+        broken.map(b => el("div", { class: "op-task-line" },
+          el("span", { class: "badge badge-danger" }, QA_KIND_LABELS[b.kind] || b.kind),
+          el("span", { class: "mono" }, `注号 ${b.id}`),
+          el("span", { class: "op-task-text" }, b.snippet)))));
+    }
     const counts = notes.orphan_by_reason || {};
     notesHost.append(el("div", { class: "card-head" },
       el("h2", { class: "card-title" }, "脚注关联与个别绑定"),
@@ -1343,6 +1352,7 @@ export function mount(ctx) {
     renderFigures({ items: [] });
   });
 
+  let focus = ctx.query?.focus;
   loadReport();
   loadManifest();
 
@@ -1356,6 +1366,13 @@ export function mount(ctx) {
       renderTocTasks(r.toc || {});
       renderNotes(r);
       renderQa(r);
+      const target = focus === "notes" ? notesHost : focus === "qa" ? qaHost : focus === "toc" ? tocHost : null;
+      focus = null;
+      if (target && !target.hidden) {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        target.classList.add("is-focused");
+        setTimeout(() => target.classList.remove("is-focused"), 2000);
+      }
     } catch (err) {
       if (!alive()) return;
       clear(statsHost).appendChild(el("section", { class: "card" },

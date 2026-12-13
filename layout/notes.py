@@ -146,9 +146,12 @@ def _split_star_note_blocks(rows, bw):
 
 def _star_page(p, cleaned, bw, bh):
     """有正文星号和注区才参与配对；有位置但无合格注文即整页失配。"""
+    # 允许非段首续行以 * 开头（如 MinerU/换行折行把上标 * 留在下一伪行行首），
+    # 仍跳过段首或首行行首的 *，避免把无序列表项误认成星号注。
     spots = [(li, m.start(), m.end(), len(m.group()))
              for li, L in enumerate(cleaned.get(p["idx"], []))
-             for m in STAR_RE.finditer(L["t"]) if m.start() > 0]
+             for m in STAR_RE.finditer(L["t"])
+             if m.start() > 0 or (li > 0 and not L.get("para_start"))]
     if not spots:
         return [], []
     skip_vf = _absorbed_vf_set(p, bh)
