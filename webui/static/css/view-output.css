@@ -32,7 +32,7 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .op-epub-sub { font-size: var(--fs-xs); margin-top: 2px; }
-.op-epub-actions { margin-left: auto; flex: 0 0 auto; }
+.op-epub-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 
 /* ---------- 四块统计卡 ---------- */
 .op-stats {
@@ -56,6 +56,40 @@
 /* ---------- 通用卡片 ---------- */
 .op-card { min-width: 0; }
 .op-card .card-head { padding: var(--sp-3) var(--sp-5); }
+
+/* 目录与脚注任务 */
+.op-task-heading, .op-reasons { padding: var(--sp-3) var(--sp-5); font-size: var(--fs); }
+.op-tasks { max-height: 52vh; overflow: auto; }
+.op-task { padding: var(--sp-3) var(--sp-5); border-top: 1px solid var(--border); }
+.op-task-line, .op-reasons {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm);
+}
+.op-task-line + .op-task-line { margin-top: var(--sp-2); }
+.op-task-text { flex: 1 1 16rem; overflow-wrap: anywhere; }
+.op-task-line .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.op-bind { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4); }
+.op-bind-page, .op-bind-target {
+  display: flex; flex-direction: column; gap: var(--sp-2); height: 68vh; min-width: 0;
+}
+.op-bind-image, .op-bind-lines {
+  flex: 1; min-height: 10rem; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.op-bind-image img { display: block; width: 100%; }
+.op-bind-note { max-height: 12vh; overflow: auto; padding: var(--sp-2); background: var(--surface-2); }
+.op-bind-line {
+  display: block; width: 100%; text-align: left; padding: var(--sp-2); font: inherit; cursor: pointer;
+  overflow-wrap: anywhere; border: 0; background: var(--surface); color: var(--fg);
+}
+.op-bind-line:hover { background: var(--surface-hover); }
+.op-bind-line[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.op-bind-target .input { display: block; width: 100%; margin-top: var(--sp-1); }
+.op-bind-target .op-task-line { justify-content: flex-end; }
+@media (max-width: 760px) {
+  .op-bind { grid-template-columns: minmax(0, 1fr); }
+  .op-bind-page { height: 40vh; }
+  .op-bind-target { height: auto; }
+  .op-bind-lines { max-height: 36vh; flex: auto; }
+}
 
 /* ---------- 目录树 ---------- */
 .op-toc { padding: var(--sp-2) var(--sp-3) var(--sp-3); max-height: 52vh; overflow: auto; }

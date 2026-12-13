@@ -155,6 +155,14 @@ def decisions_path(run_root):
     return os.path.join(review_dir(run_root), "decisions.json")
 
 
+def toc_overrides_path(run_root):
+    return os.path.join(review_dir(run_root), "toc_overrides.json")
+
+
+def note_bindings_path(run_root):
+    return os.path.join(review_dir(run_root), "note_bindings.json")
+
+
 def images_dir(run_root, create=False):
     """插图裁图目录：始终跟着报告目录走（book.md 用相对路径 images/ 引用它）。"""
     p = os.path.join(report_dir(run_root), "images")

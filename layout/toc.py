@@ -3,7 +3,10 @@ import re
 from collections import Counter
 from difflib import SequenceMatcher
 
+from .heads import split_marker
 from .text import L1_PAT, L2_PAT, L3_PAT, PUNCT_END, TOC_HEAD, char_width, elen, norm
+
+_TITLE_REGIONS = ("doc_title", "paragraph_title")
 
 # 目录条目行尾的页码分隔符：斜杠后面直接跟数字或罗马数字。
 # 实测出处：《拉康式主体》（上海文艺，2024）的目录页整页都是「标题 /页码」——
@@ -60,6 +63,8 @@ def heading_score(L, bw, bh):
         s += 0.25
     if L["t"][-1] not in PUNCT_END:
         s += 0.15
+    if L.get("region") in _TITLE_REGIONS:
+        s += 0.25
     return min(s, 1.0)
 
 
@@ -414,6 +419,118 @@ def match_entries(pages, cleaned, entries, toc_ids, bw, bh, offset=None):
         seen.add(m["pos"])
         uniq.append(m)
     return stream, uniq
+
+
+def aligned_overrides(entries, overrides):
+    """目录增删后，序号对不上时按原题名找回条目。"""
+    items = overrides.get("items", []) if isinstance(overrides, dict) else overrides
+    for item in items or []:
+        ei, orig = item["ei"], item.get("orig_title")
+        if 0 <= ei < len(entries) and (not orig or entries[ei]["title"] == orig):
+            yield ei, item
+        elif orig:
+            hits = [i for i, e in enumerate(entries) if e["title"] == orig]
+            if len(hits) == 1:
+                yield hits[0], item
+
+
+def unmatched_entries(pages, cleaned, entries, matched, toc_ids, bw, bh, offset=None, overrides=None):
+    """未落到正文的目录项及可供人工绑定的前三个位置。"""
+    done = {m["ei"] for m in matched}
+    if len(done) == len(entries):
+        return []
+    kept = {i for i, o in aligned_overrides(entries, overrides) if o["action"] == "keep_unmatched"}
+    lines = []
+    for p in pages:
+        pi = p["idx"]
+        if pi in toc_ids:
+            continue
+        texts = [norm(L["t"]) for L in cleaned.get(pi, [])]
+        for li, text in enumerate(texts):
+            if text:
+                lines.append((pi, li, text, text + texts[li + 1] if li + 1 < len(texts) else ""))
+
+    out = []
+    for ei, e in enumerate(entries):
+        if ei in done:
+            continue
+        tgt = norm(e["title"])
+        core = norm(split_marker(e["title"])[1]) or tgt
+        chars = set(tgt)
+        printed = e.get("page")
+        aim = printed + offset if printed is not None and offset is not None else None
+        candidates = []
+        matcher = SequenceMatcher(None, "", tgt)
+        for pi, li, text, joined in lines:
+            if chars.isdisjoint(text):
+                continue  # 只有次行像标题时，不把上一行当作绑定位置
+            ratio = 0.0
+            for cand in (text, joined):
+                if not cand:
+                    continue
+                matcher.set_seq1(cand)
+                # 长正文与短标题的相似度上界不足时，只保留含题名核心的行。
+                contains = len(core) >= 2 and core in cand
+                if not contains and (matcher.real_quick_ratio() < 0.45 or matcher.quick_ratio() < 0.45):
+                    continue
+                r = matcher.ratio()
+                if r >= 0.45 or contains:
+                    ratio = max(ratio, r)
+            if not ratio:
+                continue
+            L = cleaned[pi][li]
+            titled = L.get("region") in _TITLE_REGIONS
+            near = aim is not None and abs(pi - aim) <= 5
+            sc = ratio + 0.2 * titled + 0.25 * heading_score(L, bw, bh) + 0.15 * near
+            why = ("同名标题" if ratio == 1 else "标题区高度相似" if titled else
+                   "印刷页码附近相似" if near else "正文标题相似")
+            candidates.append({"page": pi + 1, "line": li, "y0": L.get("y0"), "text": L["t"],
+                               "score": round(sc, 3), "why": why})
+        candidates.sort(key=lambda c: -c["score"])
+        out.append({"ei": ei, "title": e["title"], "level": e.get("level", 1),
+                    "printed_page": printed, "status": "keep_unmatched" if ei in kept else "unmatched",
+                    "candidates": candidates[:3]})
+    return out
+
+
+def apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides):
+    """保留已命中标题的位置；人工绑定优先于同位置的自动匹配。"""
+    by_ei = {m["ei"]: m for m in matched}
+    pos_of = {pl: k for k, pl in enumerate(stream)}
+    for ei, item in aligned_overrides(entries, overrides):
+        e = entries[ei]
+        if item["action"] == "keep_unmatched":
+            continue
+        title = item.get("title") or e["title"]
+        level = item.get("level", e.get("level", 1))
+        if item["action"] == "rename":
+            e.update(title=title, level=level)
+            if ei in by_ei:
+                by_ei[ei].update(title=title, level=level, authoritative=True)
+            continue
+        pi = item["page"] - 1
+        rows = cleaned.get(pi, [])
+        y0 = item.get("y0")
+        if not rows:
+            pos = next((k for k, pl in enumerate(stream) if pl[0] >= pi), None)
+        else:
+            if y0 is not None:
+                li = min(range(len(rows)), key=lambda j: abs(rows[j]["y0"] - y0))
+            else:
+                tgt = norm(title)
+                li = max(range(len(rows)), key=lambda j: SequenceMatcher(None, norm(rows[j]["t"]), tgt).ratio())
+            pos = pos_of.get((pi, li))
+        if pos is None:
+            continue
+        pi, li = stream[pos]
+        e.update(title=title, level=level)
+        by_ei[ei] = {"ei": ei, "title": title, "level": level, "printed_page": e.get("page"),
+                     "page": pi, "line": li, "pos": pos, "body_text": cleaned[pi][li]["t"],
+                     "authoritative": True, "manual": True, "score": 1.0}
+    result = sorted(by_ei.values(), key=lambda m: m["pos"])
+    # 书签的分部与章允许共用一行，未人工绑定的位置保持原样。
+    bound = {m["pos"]: m for m in result if m.get("manual")}
+    return [m for m in result if bound.get(m["pos"], m) is m]
 
 
 def _page_file_no(p):

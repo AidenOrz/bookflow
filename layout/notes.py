@@ -1,6 +1,6 @@
 """layout.notes — 圈号注与星号注抽取、正文锚定配对与注号替换。"""
 import re
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 
 from .figures import _merge_figure_boxes_with_absorbed, find_figures, page_regions
 from .text import (
@@ -144,6 +144,26 @@ def _split_star_note_blocks(rows, bw):
     return blocks
 
 
+def _star_page(p, cleaned, bw, bh):
+    """有正文星号和注区才参与配对；有位置但无合格注文即整页失配。"""
+    spots = [(li, m.start(), m.end(), len(m.group()))
+             for li, L in enumerate(cleaned.get(p["idx"], []))
+             for m in STAR_RE.finditer(L["t"]) if m.start() > 0]
+    if not spots:
+        return [], []
+    skip_vf = _absorbed_vf_set(p, bh)
+    rows = [L for L in p["lines"] if L.get("region") in NOTE_REGIONS
+            and id(L) not in skip_vf and not WATERMARK.search(L["t"])]
+    if not rows:
+        return [], []
+    blocks = _split_star_note_blocks(rows, bw)
+    texts = ["".join(L["t"] for L in b).strip() for b in blocks]
+    texts = [t for t in texts if len(re.sub(r"[^\u4e00-\u9fff0-9]", "", t)) >= 2]
+    if len(texts) != len(spots) or any(t[-1] not in "。！？…”』」）)】》" for t in texts[:-1]):
+        return spots, []
+    return spots, texts
+
+
 def extract_star_notes(pages, cleaned, bw, bh):
     """抽取星号注（* / ** / ***…），返回 (notes, subs)。
 
@@ -161,30 +181,10 @@ def extract_star_notes(pages, cleaned, bw, bh):
     """
     notes, subs = {}, {}
     seq = 0
-    END = "。！？…”』」）)】》"
     for p in pages:
-        skip_vf = _absorbed_vf_set(p, bh)
-        rows = [L for L in p["lines"] if L.get("region") in NOTE_REGIONS
-                and id(L) not in skip_vf and not WATERMARK.search(L["t"])]
-        if not rows:
-            continue
-        # 正文星号：跳过行首的（那是列表符号或残片）
-        spots = []
-        for li, L in enumerate(cleaned.get(p["idx"], [])):
-            for m in STAR_RE.finditer(L["t"]):
-                if m.start() > 0:
-                    spots.append((li, m.start(), m.end(), len(m.group(0))))
-        if not spots:
-            continue
-        blocks = _split_star_note_blocks(rows, bw)
-        texts = ["".join(L["t"] for L in b).strip() for b in blocks]
-        texts = [t for t in texts if len(re.sub(r"[^\u4e00-\u9fff0-9]", "", t)) >= 2]
+        spots, texts = _star_page(p, cleaned, bw, bh)
         if not texts:
             continue
-        if len(texts) != len(spots):
-            continue                      # 证据①不成立，整页放弃
-        if len(blocks) > 1 and any(not t or t[-1] not in END for t in texts[:-1]):
-            continue                      # 证据②不成立
         items = []
         for (li, s, e, nstar), t in zip(spots, texts):
             seq += 1
@@ -193,6 +193,16 @@ def extract_star_notes(pages, cleaned, bw, bh):
             subs.setdefault((p["idx"], li), []).append((s, e, nid))
         notes[p["idx"]] = items
     return notes, subs
+
+
+def _body_marks(rows):
+    for li, L in enumerate(rows):
+        for m in MARK_RE.finditer(L["t"]):
+            if m.start() == 0:  # 行首编号通常是并列项
+                continue
+            v = mark_value(m.group())
+            if v is not None:
+                yield li, m.start(), m.end(), v
 
 
 def plan_notes(notes, cleaned):
@@ -210,19 +220,6 @@ def plan_notes(notes, cleaned):
     编号（本书大量如此），一旦按顺序配对，会把并列项错接成脚注，读者点开看到
     完全不相干的引文。宁可少内联，也不能错配。
     """
-    spots = {}
-    for pi in sorted(cleaned):
-        for li, L in enumerate(cleaned[pi]):
-            for m in MARK_RE.finditer(L["t"]):
-                # 行首的编号几乎必定是并列项符号，不是注号：正文的注号总是
-                # 紧跟在引文/句子后面，不可能出现在一行的第一个字符。
-                if m.start() == 0:
-                    continue
-                v = mark_value(m.group(0))
-                if v is None:
-                    continue
-                spots.setdefault(pi, []).append((li, m.start(), m.end(), v))
-
     by_page_val = {}
     for pi, items in notes.items():
         for it in items:
@@ -230,14 +227,12 @@ def plan_notes(notes, cleaned):
                 continue
             by_page_val.setdefault((pi, it["n"]), []).append(it)
 
-    subs, used, seen_val = {}, set(), {}
-    for pi in sorted(spots):
-        for (li, s, e, v) in spots[pi]:
-            seen_val.setdefault(pi, {}).setdefault(v, 0)
-            seen_val[pi][v] += 1
-    for pi in sorted(spots):
-        for (li, s, e, v) in spots[pi]:
-            if seen_val[pi].get(v, 0) != 1:
+    subs, used = {}, set()
+    for pi in sorted(cleaned):
+        spots = list(_body_marks(cleaned[pi]))
+        seen_val = Counter(v for _, _, _, v in spots)
+        for (li, s, e, v) in spots:
+            if seen_val[v] != 1:
                 continue          # 同一编号在本页正文出现多次 → 分不清，不内联
             cand = None
             for q in (pi, pi - 1, pi + 1):
@@ -259,6 +254,61 @@ def plan_notes(notes, cleaned):
         if rest:
             orphan[pi] = rest
     return subs, orphan
+
+
+def note_key(page_1based, mark, text):
+    prefix = "".join(text.split())[:24]
+    return "p%d|%s|%s" % (page_1based, (mark or "").strip() or "-", prefix)
+
+
+def classify_orphans(pages, notes, orphan, cleaned, bw, bh):
+    counts = dict(no_body_mark=0, ambiguous_body_mark=0, missing_note_mark=0, star_page_mismatch=0)
+    detail = []
+    nearby = {q for pi in orphan for q in (pi, pi - 1, pi + 1)}
+    marks = Counter((q, v) for q in nearby for _, _, _, v in _body_marks(cleaned.get(q, [])))
+    for pi in sorted(orphan):
+        spots, texts = _star_page(pages[pi], cleaned, bw, bh)
+        numbers = Counter(it.get("n") for it in notes[pi])
+        for it in orphan[pi]:
+            n, mark = it.get("n"), it.get("mark") or ""
+            if spots and not texts:
+                reason = "star_page_mismatch"
+            elif n is None:
+                reason = "missing_note_mark"
+            elif numbers[n] > 1 or any(marks[q, n] > 1 for q in (pi, pi - 1, pi + 1)):
+                reason = "ambiguous_body_mark"
+            else:
+                reason = "no_body_mark"
+            counts[reason] += 1
+            detail.append({"id": it["id"], "key": note_key(pi + 1, mark, it["text"]),
+                           "page": pi + 1, "mark": mark, "text": it["text"], "reason": reason})
+    return detail, counts
+
+
+def apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings):
+    """仅补挂自动配对剩下的注，插入引用，不替换原文。"""
+    items = bindings.get("items", []) if isinstance(bindings, dict) else bindings
+    by_key = {note_key(pi + 1, it.get("mark"), it["text"]): (pi, it)
+              for pi, group in orphan.items() for it in group}
+    applied = 0
+    for b in items:
+        hit = by_key.pop(b["key"], None)
+        body_pi = b["body_page"] - 1
+        rows = cleaned.get(body_pi, [])
+        if not hit or not rows:
+            continue
+        pi, it = hit
+        li = min(range(len(rows)), key=lambda j: abs(rows[j]["y0"] - b["body_y0"]))
+        text = rows[li]["t"]
+        anchor = b.get("after_text") or ""
+        pos = text.find(anchor) if anchor else -1
+        s = pos + len(anchor) if pos >= 0 else len(text)
+        subs.setdefault((body_pi, li), []).append((s, s, it["id"]))
+        orphan[pi].remove(it)
+        if not orphan[pi]:
+            del orphan[pi]
+        applied += 1
+    return applied
 
 
 def apply_subs(t, subs):

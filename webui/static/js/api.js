@@ -240,6 +240,14 @@ export function getReport(runId) {
   return request("/api/runs/" + encodeURIComponent(runId) + "/report");
 }
 
+export function saveTocOverride(runId, body) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/toc/override", { method: "POST", body });
+}
+
+export function saveNoteBinding(runId, body) {
+  return request("/api/runs/" + encodeURIComponent(runId) + "/notes/bind", { method: "POST", body });
+}
+
 export async function getMarkdown(runId, path) {
   const p = path || "book.md";
   return request("/api/runs/" + encodeURIComponent(runId) + "/markdown?path=" + encodeURIComponent(p),

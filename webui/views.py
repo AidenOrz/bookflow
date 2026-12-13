@@ -1,5 +1,6 @@
 """webui.views — 裁决/QA/报告/图示投影、PDF 探测与参数/命令行组装。"""
 import argparse
+import math
 import os
 import posixpath
 import re
@@ -887,6 +888,86 @@ def epub_asset_bytes(run_root, rel_path):
         return None, None, "读取 EPUB 图片失败：%s" % e
 
 
+def _load_review_items(path):
+    if not os.path.isfile(path):
+        return []
+    try:
+        data = jsonio.read(path)
+    except (ValueError, OSError):
+        return []
+    return data.get("items") if isinstance(data, dict) and isinstance(data.get("items"), list) else []
+
+
+def load_toc_overrides(run_root):
+    return _load_review_items(paths.toc_overrides_path(run_root))
+
+
+def load_note_bindings(run_root):
+    return _load_review_items(paths.note_bindings_path(run_root))
+
+
+def save_toc_override(run_root, body):
+    if not isinstance(body, dict) or body.get("action") not in ("bind", "rename", "keep_unmatched", "clear"):
+        raise ValueError("无效的目录操作")
+    ei, action = body.get("ei"), body["action"]
+    if type(ei) is not int or ei < 0:
+        raise ValueError("ei 必须为非负整数")
+    items = [o for o in load_toc_overrides(run_root) if o["ei"] != ei]
+    if action != "clear":
+        orig = body.get("orig_title", "")
+        if not isinstance(orig, str):
+            raise ValueError("orig_title 必须为字符串")
+        item = {"ei": ei, "orig_title": orig, "action": action}
+        if action == "bind":
+            page, y0 = body.get("page"), body.get("y0")
+            if type(page) is not int or page < 1:
+                raise ValueError("page 必须为正整数")
+            if y0 is not None and (type(y0) not in (float, int) or not math.isfinite(y0)):
+                raise ValueError("y0 必须为数值或 null")
+            item.update(page=page, y0=y0)
+        if action == "rename" or "title" in body:
+            if not isinstance(body.get("title"), str) or not body["title"].strip():
+                raise ValueError("title 必须为非空字符串")
+            item["title"] = body["title"].strip()
+        if "level" in body:
+            if type(body["level"]) is not int or body["level"] < 1:
+                raise ValueError("level 必须为正整数")
+            item["level"] = body["level"]
+        items.append(item)
+    paths.review_dir(run_root, create=True)
+    jsonio.write(paths.toc_overrides_path(run_root), {"version": 1, "items": items}, indent=2)
+    return {"ok": True, "items": items}
+
+
+def save_note_binding(run_root, body):
+    if not isinstance(body, dict) or body.get("action") not in ("bind", "unbind"):
+        raise ValueError("无效的脚注操作")
+    key = body.get("key")
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError("key 必须为非空字符串")
+    items = [b for b in load_note_bindings(run_root) if b["key"] != key]
+    if body["action"] == "bind":
+        page, y0 = body.get("body_page"), body.get("body_y0")
+        if type(page) is not int or page < 1:
+            raise ValueError("body_page 必须为正整数")
+        if type(y0) not in (float, int) or not math.isfinite(y0):
+            raise ValueError("body_y0 必须为数值")
+        item = {"key": key, "body_page": page, "body_y0": y0}
+        if "page" in body:
+            if type(body["page"]) is not int or body["page"] < 1:
+                raise ValueError("page 必须为正整数")
+            item["page"] = body["page"]
+        for field in ("mark", "text_prefix", "after_text"):
+            if field in body:
+                if not isinstance(body[field], str):
+                    raise ValueError("%s 必须为字符串" % field)
+                item[field] = body[field]
+        items.append(item)
+    paths.review_dir(run_root, create=True)
+    jsonio.write(paths.note_bindings_path(run_root), {"version": 1, "items": items}, indent=2)
+    return {"ok": True, "items": items}
+
+
 def report_view(run_root):
     rep = {}
     p = os.path.join(paths.report_dir(run_root), "report.json")
@@ -900,6 +981,7 @@ def report_view(run_root):
     figures = (lay.get("regions") or {}).get("images") or {}
     entries = rep.get("entries") or []
     matched = rep.get("matched") or []
+    notes = lay.get("notes") or {}
     return {
         "book": rep.get("book") or {},
         "pages": lay.get("pages") or rep.get("pages") or 0,
@@ -909,13 +991,16 @@ def report_view(run_root):
         "toc": {"entries": lay.get("toc_entries") or len(entries),
                 "matched": lay.get("matched") or len(matched),
                 "source": lay.get("toc_source") or "",
+                "unmatched": lay.get("toc_unmatched") or [],
+                "overrides": load_toc_overrides(run_root),
                 "tree": [{"level": m.get("level"), "title": m.get("title"),
                           "page": m.get("page"), "printed_page": m.get("printed_page"),
                           "score": m.get("score")} for m in matched]},
-        "notes": {"total": (lay.get("notes") or {}).get("total", 0),
-                  "linked": (lay.get("notes") or {}).get("linked", 0),
-                  "orphan": (lay.get("notes") or {}).get("orphan", 0),
-                  "pages": (lay.get("notes") or {}).get("pages", 0)},
+        "notes": {"total": notes.get("total", 0), "linked": notes.get("linked", 0),
+                  "orphan": notes.get("orphan", 0), "pages": notes.get("pages", 0),
+                  "orphan_by_reason": notes.get("orphan_by_reason") or {},
+                  "orphan_detail": notes.get("orphan_detail") or [],
+                  "bindings": load_note_bindings(run_root)},
         "qa": {"issues": _qa_issue_list(qa),
                "counts": qa_counts(qa),
                "truncated": any(len(qa.get(k) or []) >= cap

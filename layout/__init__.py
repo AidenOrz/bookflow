@@ -10,7 +10,9 @@
 import glob
 import os
 
+import jsonio
 import pagedoc
+import paths
 
 from .assemble import (
     BACK_COVER,
@@ -71,9 +73,12 @@ from .heads import (
 )
 from .notes import (
     _absorbed_vf_set,
+    apply_note_bindings,
     apply_subs,
+    classify_orphans,
     extract_notes,
     extract_star_notes,
+    note_key,
     plan_notes,
     split_note_blocks,
 )
@@ -112,13 +117,16 @@ from .toc import (
     _page_file_no,
     _rank,
     _roman_to_int,
+    aligned_overrides,
     anchor_outline,
+    apply_toc_overrides,
     assign_levels,
     heading_score,
     match_entries,
     outline_entries,
     page_offset,
     parse_toc,
+    unmatched_entries,
 )
 
 
@@ -177,6 +185,20 @@ def dedupe_pages(pages, min_dup=3):
 
 def build(src=None, meta=None):
     meta = meta or {}
+    review = meta.get("review_dir")
+    if not review and meta.get("out_dir"):
+        review = paths.review_dir(os.path.dirname(os.path.abspath(meta["out_dir"])))
+
+    def review_items(name):
+        path = review and os.path.join(review, name)
+        if not path or not os.path.isfile(path):
+            return []
+        try:
+            data = jsonio.read(path)
+        except (ValueError, OSError):
+            return []
+        return data.get("items") if isinstance(data, dict) and isinstance(data.get("items"), list) else []
+
     if src is None:
         src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ocr")
     pages = dedupe_pages(drop_back_cover(load_pages(src)))
@@ -227,6 +249,7 @@ def build(src=None, meta=None):
                   % (toc_count, len(entries)))
             entries, toc_why = [], toc_why + "（书签 %d 条 < 目录页 %d 条）" % (
                 len(entries), toc_count)
+    offset = None
     if entries:
         toc_source = "outline"
         print("  目录来源：PDF 书签（%s），不再解析目录页" % toc_why)
@@ -254,6 +277,22 @@ def build(src=None, meta=None):
             print("!" * 68 + "\n")
         offset = page_offset(pages)
         stream, matched = match_entries(pages, cleaned, entries, toc_ids, bw, bh, offset)
+    overrides = review_items("toc_overrides.json")
+    if overrides:
+        # 已命中的改名保留原锚点；未命中的用新题名再找一次。
+        hit = {m["ei"] for m in matched}
+        retry = {i: o["title"] for i, o in aligned_overrides(entries, overrides)
+                 if o["action"] == "rename" and i not in hit}
+        if retry:
+            renamed = [dict(e, title=retry.get(i, e["title"])) for i, e in enumerate(entries)]
+            if toc_source == "outline":
+                _, extra_hits = anchor_outline(pages, cleaned, renamed, toc_ids, bw, bh)
+            else:
+                _, extra_hits = match_entries(pages, cleaned, renamed, toc_ids, bw, bh, offset)
+            occupied = {m["pos"] for m in matched}
+            matched.extend(m for m in extra_hits if m["ei"] in retry and m["pos"] not in occupied)
+        matched = apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides)
+    toc_unmatched = unmatched_entries(pages, cleaned, entries, matched, toc_ids, bw, bh, offset, overrides)
     start = 0
     if meta.get("drop_front", True) and matched and matched[0]["level"] == 1:
         start = matched[0]["pos"]
@@ -267,13 +306,28 @@ def build(src=None, meta=None):
         # 星号通道接管这些页。extract_notes 把同一页注区合成了**一整条**无注号
         # 条目，留着会和星号切分出的注重复落盘（实测 83+75=158 条，同一条注
         # 出现两遍）。这些页只保留星号版本。
-        for pi in list(star_notes):
+        for pi in star_notes:
             notes.pop(pi, None)
+            orphan.pop(pi, None)
         for key in [k for k in subs if k[0] in star_notes]:
             del subs[key]
+        # 两个通道都从 fn1 开始编号，混排时只重排冲突的星号引用。
+        ids = {it["id"] for group in notes.values() for it in group}
+        seq = max([sum(map(len, star_notes.values()))] + [int(n[2:]) for n in ids])
+        remap = {}
+        for group in star_notes.values():
+            for it in group:
+                if it["id"] in ids:
+                    seq += 1
+                    remap[it["id"]] = "fn%d" % seq
+                    it["id"] = "fn%d" % seq
         notes.update(star_notes)
         for key, v in star_subs.items():
-            subs.setdefault(key, []).extend(v)
+            subs[key] = [(s, e, remap.get(nid, nid)) for s, e, nid in v]
+    bindings = review_items("note_bindings.json")
+    if bindings:
+        apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings)
+    orphan_detail, orphan_by_reason = classify_orphans(pages, notes, orphan, cleaned, bw, bh)
     # 图 / 表：不再静默丢弃。plan_regions 决定「插在哪、吃掉哪些行」，
     # emit_images 负责真正把插图裁出来落盘。两者都只在页 JSON 带 regions 字段
     # 时有产出——没跑过版面分析的老工作目录，这一步是空操作（硬回归靠这个）。
@@ -326,7 +380,7 @@ def build(src=None, meta=None):
                       notes=notes, subs=subs, orphan=orphan, ins=ins, gone=gone)
     md, page_map = to_markdown_with_pages(blocks, meta)
     n_notes = sum(len(v) for v in notes.values())
-    n_linked = sum(len(v) for v in subs.values())
+    n_linked = n_notes - len(orphan_detail)
     report = {
         "pages": len(pages), "bw": round(bw, 2), "bh": round(bh, 2),
         "head_band": [round(band_top, 4), round(band_bot, 4)],
@@ -334,6 +388,7 @@ def build(src=None, meta=None):
         "toc_source": toc_source,
         "toc_note": toc_why,
         "toc_entries": len(entries),
+        "toc_unmatched": toc_unmatched,
         "matched": len(matched),
         "levels": {1: sum(1 for m in matched if m["level"] == 1),
                    2: sum(1 for m in matched if m["level"] == 2),
@@ -346,8 +401,8 @@ def build(src=None, meta=None):
         # 「PDF 第几页」，校对的人才能直接翻原书。见 to_markdown_with_pages()。
         "page_map": page_map,
         "notes": {"total": n_notes, "linked": n_linked,
-                  "orphan": n_notes - n_linked,
-                  "pages": len(notes)},
+                  "orphan": len(orphan_detail), "pages": len(notes),
+                  "orphan_by_reason": orphan_by_reason, "orphan_detail": orphan_detail},
         # 图 / 表降级的明细：裁了几张、并了几块表、各自吃掉多少行。
         # 这几项是「这次成书为什么和图版对得上」的唯一证据，必须进 report。
         "regions": {

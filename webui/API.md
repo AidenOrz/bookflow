@@ -441,8 +441,10 @@ data: {"job_id":"job-1","status":"done","rc":0}
  "pages": 310, "cjk_chars": 233812,
  "fix": {"fixed": 12, "candidates": 3},
  "toc": {"entries": 103, "matched": 101, "source": "bookmarks",
-         "tree": [{"level":1,"title":"第一部分 酷刑","page":15,"printed_page":3,"score":0.98}]},
- "notes": {"total": 243, "linked": 110, "orphan": 133, "pages": 88},
+         "tree": [{"level":1,"title":"第一部分 酷刑","page":15,"printed_page":3,"score":0.98}],
+         "unmatched": [], "overrides": []},
+ "notes": {"total": 243, "linked": 110, "orphan": 133, "pages": 88,
+           "orphan_by_reason": {}, "orphan_detail": [], "bindings": []},
  "qa": {"issues": [{"level":"error","page":3,"kind":"EMPTY_PAGE","text":"整页无文字"}],
        "counts": {"EMPTY_PAGE": 9, "SPARSE_PAGE": 6, "SHORT_LINE": 70, "LOW_SCORE": 5,
                   "SHORT_PARA": 16, "NO_END_PUNCT": 41, "DUP_PARA": 3,
@@ -451,6 +453,30 @@ data: {"job_id":"job-1","status":"done","rc":0}
        "lower_bound": ["断句被切开", "疑似连读", "SHORT_PARA", "NO_END_PUNCT", "DUP_PARA"]},
  "figures": {"made": 121, "files": 121}}
 ```
+
+- `toc.unmatched[]`：`{ei,title,level,printed_page,status,candidates}`。`ei` 从 0 起，`status` 为
+  `unmatched` 或 `keep_unmatched`。每项至多 3 个候选 `{page,line,y0,text,score,why}`，按分数降序。
+  `line` 为清洗后行下标；候选、脚注及两条写接口的页码均为 **1 基 PDF 页码**，`tree[].page` 仍为 0 基。
+- `notes.orphan_detail[]`：`{id,key,page,mark,text,reason}`。`orphan_by_reason` 按 `no_body_mark`（正文无可用注号）、
+  `ambiguous_body_mark`（正文或同页注文编号重复）、`missing_note_mark`（注文缺注号）、
+  `star_page_mismatch`（星号与块数不符或非末块缺句末标点）计数。旧报告缺明细时返回 `[]`，缺统计时返回 `{}`。
+- `toc.overrides` 和 `notes.bindings` 是当前保存的数组，默认 `[]`。保存不会改写成品；依次成功重跑 `md`、`epub` 后生效。
+
+### POST /api/runs/{id}/toc/override
+按非负整数 `ei` 替换一条设置。`orig_title` 为原题名，目录重排时用于对齐。`action`：
+
+- `bind`：必填正整数 `page`，可选数值 `y0`（缺省或 `null` 按题名找行）、`title`、正整数 `level`。
+- `rename`：必填非空 `title`，可选 `level`；保留已命中的位置，未命中时用新题名匹配。
+- `keep_unmatched`：标记保留未命中；`clear`：删除此项设置。
+
+### POST /api/runs/{id}/notes/bind
+`key` 必填，取自 `orphan_detail`，由页码、注号和去空白的前 24 字组成。`action` 为 `bind` 时必填
+正整数 `body_page`、数值 `body_y0`，可选 `page`、`mark`、`text_prefix`、`after_text`。
+在目标页纵坐标最近的正文行中，紧接首个匹配片段插入引用；片段为空或找不到时插在行尾。
+`unbind` 按 `key` 删除绑定。自动配对成功的注不重复绑定。
+
+两条写接口均返回 `{"ok":true,"items":[...]}`（更新后全量），参数非法返回 400。
+人工件目录下的 `toc_overrides.json`、`note_bindings.json` 均为 `{"version":1,"items":[...]}`。
 
 ### qa 投影规则（`report.json` 的 qa 块里**没有** `issues` 键）
 

@@ -88,6 +88,8 @@ from webui.views import (                              # noqa: E402
     resolve_params,
     restore_input,
     restore_params,
+    save_note_binding,
+    save_toc_override,
 )
 
 API_VERSION = "bookflow-webui/1"
@@ -421,6 +423,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if rest == ["report"] and method == "GET":
             return _json(self, report_view(root))
+
+        if rest == ["toc", "override"] and method == "POST":
+            return _json(self, save_toc_override(root, self._json_body()))
+
+        if rest == ["notes", "bind"] and method == "POST":
+            return _json(self, save_note_binding(root, self._json_body()))
 
         if rest == ["lease"] and method in ("GET", "POST", "DELETE"):
             return self._lease_api(method, root)
