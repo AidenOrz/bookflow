@@ -171,8 +171,10 @@ python bench.py --fixture --json --compare base.json    # 对比基线哈希与�
 `qa_counts`、`epub{chapters,notes,nav,files,validate_errors}`、`book_md_sha256`、`page_map_sha256`，
 以及可选 `compare{baseline,hashes_match,delta}`。
 
-### 2.6 `bookflow.py apply` / `decisions` / `ocr2` — 统一闭环命令
+### 2.6 `bookflow.py apply` / `decisions` / `ocr2` / `mineru` — 统一闭环命令
 
+- `bookflow.py all|ocr --work <dir> --pdf <path> --ocr-engine auto|mineru|rapidocr`：
+  `auto` 沿用原书引擎（不破坏老目录），新书全本在独立环境 `mineru-kit` 就绪且单卡显存 ≥6000 MiB 时优先选 `mineru`（调用 `run_mineru.py` 走 `--tier standard` 产出 `work/ocr_mineru/`，并在 `all` 中自动 `skipped` `repair`/`layout`）；`manifest.params.ocr_engine == "mineru"` 时默认选源 `ocr_merged > ocr_mineru`，显式 `--ocr-engine rapidocr` 可覆盖；`disagree.py --align page` 支持块级与行级 OCR 跨粒度页级汉字对齐（`stage_disagree` 遇 MinerU 源自动启用）。
 - `bookflow.py apply --work <dir> [--src <dir>] [--decisions <path>] [--apply] [--then layout,md,epub] [--json]`：
   默认 dry-run；带 `--apply` 时调用 `apply_decisions.py --apply`，若给 `--then`（逗号分隔阶段），
   自动从 manifest 恢复参数/输入并按序通过 `stage_manifest` 执行（缺 `rapid_layout` 或 `--no-layout` 时告警跳过 `layout` 并继续 `md`/`epub`）；`--json` 输出纯 JSON（`schema = "bookflow.apply"`）。

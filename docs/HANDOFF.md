@@ -1,6 +1,29 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-12
+更新时间：2026-12-13
+
+## 2026-12-13：MinerU `standard` 一等适配与跨粒度互证（分支 `feat/mineru-standard-adapter`）
+
+在完成 MinerU 4.4.4 全四档（`flash`/`basic`/`standard`/`advanced`）帕累托前沿与算力负荷评估（报告见 `E:\workspace\mineru\REPORT-20261213-MinerU多档位帕累托与算力评估.md`）并经全量 1039 页实测证伪“页级混合模式”后，按**整本级二选一**策略完成了两阶段适配：
+
+### 阶段 1：契约扩展与 `layout/` 版面适配（`aa68990`）
+- `pagedoc.py`：登记 `mineru` producer，明确可选字段 `para_start: bool` 与顶层 `has_confidence: bool`；不改 `SCHEMA_VERSION` 与老数据兼容性。
+- `layout/assemble.py`：同页合段优先认 `para_start`，跨页合段严格保持只看收句标点。
+- `layout/notes.py`：`extract_star_notes()` 新增按块首标记、行首星号或左缩进切块（兼顾 RapidOCR 部分星号残存页）；`extract_notes()` 遇到无号 `para_start` 独立起条。
+- `layout/toc.py`：带 `para_start` 的目录条目独立成视觉行，不再被 `0.6 * bh` 聚类粘连。
+- 三本样书全量重转验收（同步更新 `E:\workspace\mineru\tools\mineru_to_pagedoc.py` 修复切行断注号与脚注拆块）：
+  - **规训与惩罚**：段落 `257 → 842`（最长段 `13993 → 1895`），星号脚注弹窗 `54 → 108/111（97.3%）`，目录 `16/16`；
+  - **黑格尔辩证法讲演录**：段落 `94 → 472`（最长段 `11678 → 2254`），目录 `34/40 → 44/48`；
+  - **中国僧官制度史**：段落 `1078 → 1195`（最长段 `3077 → 1003`），圈码弹窗 `249 → 334`（基线 165 的 2 倍），目录 `103/103`；三本 EPUB 校验均为 0 错误。
+
+### 阶段 2：引擎编排、页级跨粒度互证与证据裁图
+- `run_mineru.py`：子进程隔离调用 `mineru-kit parse --tier standard`（支持 `--from-middle-json` 离线转换 `.json`/`.zip`），内置完整 `REGION_MAP`、自适应行高、注号防切断与目录纯页码合并。
+- `bookflow.py` / `bookflow_lib/{env,sources,stages,textlayer_ops}.py` / `runs.py` / `status.py`：
+  - 新增 `--ocr-engine auto|mineru|rapidocr` 与 `detect_mineru()`（探测 CLI 与单卡 ≥6000 MiB 显存）；`auto` 沿用旧书引擎、仅对新书全本在条件满足时启用 `mineru` 并自动 `skipped` `repair`/`layout`；
+  - `uses_mineru()` 尊重显式 `--ocr-engine rapidocr` 覆盖，MinerU 书选源优先 `ocr_merged > ocr_mineru` 而不改动旧书优先级；`doctor` 增列可选 `mineru` 检查项；`apply --then` 遇 MinerU 源自动跳过 `layout`。
+- `disagree.py`：新增 `--align page`（整页汉字 `SequenceMatcher` 对齐 + 词频仲裁 + 反向落位回 A 侧 `page@y0`），`stage_disagree` 遇 MinerU 源自动启用；规训全本 383 页实测 `入/人` 方向为 `A=40 / B=3`（彻底消除行级对齐反转）。
+- `webui/crops.py`：支持检索 `ocr_mineru`，并在 `producer == "mineru"` 时按所属最小 `region` 块框扩展上下裁图边界。
+- 回归基线：`bench.py --fixture --json` 双 SHA256 与改前逐字节一致，`tests/test_mineru_layout.py`（8 条）与 `tests/test_mineru_pipeline.py`（9 条）及全仓回归均已验收。
 
 ## 2026-12-12（续）：MinerU vs 现有基线 —— 三本样书全量对比
 
