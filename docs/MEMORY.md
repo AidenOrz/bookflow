@@ -11,7 +11,8 @@
 - **物理存在 ≠ 阶段完好**：不能用目录非空判断阶段完成（`ocr_text` 仅含 `_textlayer.meta`、渲染或布局只产 1 页却压住全书都会造成静默丢页）。选源必须比**页号集合覆盖率**，进度以 `manifest.json` 为唯一事实源。
 - **输入身份只认内容哈希**：路径、文件名、页数相同不代表同一本书。WebUI 同 ID 重传或 CLI 换书必须由 `guard_pdf_identity()` 比对 `input.sha256`（且须在删除旧文件或覆写 `manifest` 之前计算）；渲染前清旧页图，否则旧书多出的尾页会变成新书正文。
 - **选源按用途隔离，不信表面元数据**：
-  - 出正文：`ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr`；加新鲜度告警，避免旧 `ocr_layout` 静默覆盖新回填的 `ocr_merged`。
+  - 出正文：显式 `--ocr-src`（`stage_md` 持久化 `md_src_explicit`，重跑 `ocr`/`layout` 时清除）> `active_dirs`（MinerU 书 `ocr_merged > ocr_mineru > ocr_text`；传统书 `ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr`）；加新鲜度告警，避免旧 `ocr_layout` 静默覆盖新回填的 `ocr_merged`。
+  - `disagree --align page` 遇漏字（`delete`）、衍字（`insert`）与长替换时只统计进 `align_stats` 而不生成整行覆盖候选（整行覆盖会吞字/补字），这是已知取舍而非漏报。
   - 双引擎比对（`disagree`）：禁止文字层冒充第二 OCR，用与 `ocr_text` 的正文重合率（`>= 0.95`）守卫——`ocr_layout` 的 `upstream_producer` 可能仍写着 `rapidocr`。
   - 混血目录（如 `ocr_text` 含文字层 + OCR 补齐页）必须**逐页统计** `producer`，不可抽样前几页。
 - **凡写盘必须排在布局判定之后**：`is_tiered()` 只认 `work/report/review` 三目录，不认 `manifest.json`；任何写 `commands.jsonl` 或落盘操作必须在 `ensure_tiered()` 之后，防止把新目录或 `flat` 目录判错。
@@ -58,6 +59,7 @@
   - `POST /decisions` 与规则写盘必须携带 `base_revision`（缺失直接 400，不一致返回 409 且前端不清空本地未提交判定）；`apply_decisions.writeback()` 在文件锁内必须重新读盘再叠加 `status`。
   - 合并候选（`_merge_keep_status`）无条件继承 `by`/`at`/`history`/`level=L3`/`conflict_locked`；L3 首次锁定事件仅上报一次。
   - 可选字段（`occ`/`by`/`at`/`history`/`lease` 等）缺失时不补 `null`，确保零改动写盘逐字节幂等；同行多列用 `page@y0#n` 去重主键。
+- **新增 `status` 枚举必同步五处**：`decisions_core/schema.STATUSES`、`_merge_keep_status()`（`_HUMAN_STATUSES`）、`runs.pending_decisions()`、`webui/views.decisions_view()`、`status._decisions()` 必须同步，否则标记失效或新状态会在合并/统计中复活或卡死徽标。
 - **回填遵循 `page_path()` 与整行覆盖**：生成端与回填端共用补零容错路径，默认 dry-run + 时间戳备份落在 `work/.backup/`。
 
 ---

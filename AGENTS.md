@@ -63,12 +63,12 @@ python bookflow.py status --work <...> --compare <before.json> --json  # 对比�
 | `run` | `id/path/layout/title/pages/progress{done,total,percent,current}/source_pdf/input_sha256` |
 | `stages` | 固定 9 项（`manifest.STAGES`），每项 `stage/status/at/count/detail/can_run/why_not/inferred`。`status ∈ ok\|degraded\|failed\|skipped\|missing`；`can_run=false` 时 `why_not` 是**人话理由**（不是「缺文件」） |
 | `ocr` | `dirs[]`（每项 `name/pages/covered/want/coverage/updated/producers/in_priority`）+ `chosen`（md 实际会读哪个）+ `chosen_reason` |
-| `decisions` | `present/total/pending/stats{A,B,C,?}/status/locatable/unlocatable/source{a,b,queue_from,a_engine,b_engine,bucket}/by/levels{L0,L1,L2,L3}/l3_pending/escalated/need_line_confirm/collab{unjudged,machine,agent,rule,human}/high_freq_groups/lease/revision/path` |
+| `decisions` | `present/total/pending/stats{A,B,C,?}/status/locatable/unlocatable/invalid/source{a,b,queue_from,a_engine,b_engine,bucket}/by/levels{L0,L1,L2,L3}/l3_pending/escalated/need_line_confirm/collab{unjudged,machine,agent,rule,human}/high_freq_groups/lease/revision/path`（其中 `status ∈ pending\|applied\|missing\|invalid`，`total == locatable + unlocatable + invalid`） |
 | `qa` | `stored`（report.json 里存了什么，含每份清单的 `kept` 与上限 `cap`）+ `recount`（重算 book.md 的全量，`para_total/para_kinds/para_sample[{kind,line,page,text}]/notes/dashes`）+ `delta{para_report,para_recount,truncated}` |
 | `artifacts` | `report[]`（文件名/字节/路径）、`epub`、`sheets[]`（已有的切片图批次） |
 | `next` | **唯一**的下一步：`{stage,status,can_run,why_not,say}` |
 | `blocked` | 布尔。为真时退出码是 3 |
-| `problems` | `[{level,kind,say}]`，`level ∈ error\|warn\|info`。`kind` 是稳定枚举：`ocr_coverage / ocr_source / stale_source / qa_truncated / note_broken / note_anchor / dash / stage_failed / blocked / optional_stage_failed / verify_not_applicable / no_source_pdf`。只有 `error` 才让 `blocked=true` |
+| `problems` | `[{level,kind,say}]`，`level ∈ error\|warn\|info`。`kind` 是稳定枚举：`ocr_coverage / ocr_source / ocr_source_mismatch / stale_source / qa_truncated / note_broken / note_anchor / dash / stage_failed / blocked / optional_stage_failed / verify_not_applicable / no_source_pdf`。只有 `error` 才让 `blocked=true` |
 | `compare` | 仅 `--compare <before.json>` 时出现，含 `metrics{pending,applied,missing,cjk_chars,para_total,note_broken}` 前后差值 |
 | `doctor` | 仅 `--check` 时出现，见 2.2 |
 
@@ -165,7 +165,7 @@ python bench.py --work runs/lacan --json                # 跑指定工作目录�
 python bench.py --fixture --json --compare base.json    # 对比各项指标差值
 ```
 
-运行 `layout.build` + `fix.apply` + `qa.run` + `epub3.build` + `epub3.validate`，输出 `schema = "bookflow.bench"`：
+运行 `layout.build` + `fix.apply` + `qa.run` + `epub3.build` + `epub3.validate`，作为**结构与质量指标回归闸门**（输出 `schema = "bookflow.bench"`；逐字节差异追踪由 Git 与结构确定性测试保障，不产出 SHA256）：
 含 `elapsed_ms` / `stage_ms`、`pages`、`cjk_chars`、`toc_entries`、`matched`、
 `notes{total,linked,orphan}`、`regions{figures,tables,garbled_tables,plates,images_made,images_failed}`、
 `qa_counts`、`epub{chapters,notes,nav,files,validate_errors}`，以及可选 `compare{baseline,delta}`。
@@ -173,7 +173,7 @@ python bench.py --fixture --json --compare base.json    # 对比各项指标差�
 ### 2.6 `bookflow.py apply` / `decisions` / `ocr2` / `mineru` — 统一闭环命令
 
 - `bookflow.py all|ocr --work <dir> --pdf <path> --ocr-engine auto|mineru|rapidocr`：
-  `auto` 沿用原书引擎（不破坏老目录），新书全本在独立环境 `mineru-kit` 就绪且单卡显存 ≥6000 MiB 时优先选 `mineru`（调用 `run_mineru.py` 走 `--tier standard` 产出 `work/ocr_mineru/`，并在 `all` 中自动 `skipped` `repair`/`layout`）；`manifest.params.ocr_engine == "mineru"` 时默认选源 `ocr_merged > ocr_mineru`，显式 `--ocr-engine rapidocr` 可覆盖；`disagree.py --align page` 支持块级与行级 OCR 跨粒度页级汉字对齐（`stage_disagree` 遇 MinerU 源自动启用）。
+  引擎路由优先级为 **显式 `--ocr-engine` > 环境变量 `BOOKFLOW_OCR_ENGINE` > `manifest.params.ocr_engine` > `auto` 探测**；`auto` 沿用原书引擎（不破坏老目录），新书全本在独立环境 `mineru-kit` 就绪且单卡显存 ≥6000 MiB 时优先选 `mineru`（调用 `run_mineru.py` 走 `--tier standard` 产出 `work/ocr_mineru/`，并在 `all` 中自动 `skipped` `repair`/`layout`）；`manifest.params.ocr_engine == "mineru"` 时默认选源 `ocr_merged > ocr_mineru`，显式 `--ocr-engine rapidocr` 可覆盖；`stage_md` 会记录 `md_src` 与 `md_src_explicit` 并在无新显式覆盖时持续沿用（直至重跑 `ocr`/`layout`）；`disagree.py --align page` 支持块级与行级 OCR 跨粒度页级汉字对齐（`stage_disagree` 遇 MinerU 源自动启用）。
 - `bookflow.py apply --work <dir> [--src <dir>] [--decisions <path>] [--apply] [--then layout,md,epub] [--json]`：
   默认 dry-run；带 `--apply` 时调用 `apply_decisions.py --apply`，若给 `--then`（逗号分隔阶段），
   自动从 manifest 恢复参数/输入并按序通过 `stage_manifest` 执行（缺 `rapid_layout` 或 `--no-layout` 时告警跳过 `layout` 并继续 `md`/`epub`）；`--json` 输出纯 JSON（`schema = "bookflow.apply"`）。

@@ -203,7 +203,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 }
 ```
 
-- `groups` 按条数降序，`unlocated` 永远单独给、永远排在最前（`groups` 里不含它们）。
+- `groups` 按条数降序，`unlocated` 永远单独给、永远排在最前（`groups` 里不含它们）。`status == "invalid"` 的失效条目已从 `groups`、`unlocated`、`pending` 与 `kind_counts` 中剔除，仅保留在裁决表及 `stats` 中供审计。
 - `diff[].op` ∈ `equal|replace|insert|delete`。
 - **`revision` 是并发基线**：前端提交时必须原样带回（见 POST）。
 - **`lease` 是「现在谁在改」**（见下面「租约」小节）：`active: true` 时校对页必须把持有者、
@@ -476,7 +476,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 在目标页纵坐标最近的正文行中，紧接首个匹配片段插入引用；片段为空或找不到时插在行尾。
 `unbind` 按 `key` 删除绑定。自动配对成功的注不重复绑定。
 
-两条写接口均返回 `{"ok":true,"items":[...]}`（更新后全量），参数非法返回 400。
+两条写接口均走跨进程文件锁保护（`decisions.locked()`）防止并发覆盖，返回 `{"ok":true,"items":[...]}`（更新后全量），参数非法返回 400。
 人工件目录下的 `toc_overrides.json`、`note_bindings.json` 均为 `{"version":1,"items":[...]}`。
 
 ### qa 投影规则（`report.json` 的 qa 块里**没有** `issues` 键）

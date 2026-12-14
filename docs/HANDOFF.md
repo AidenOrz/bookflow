@@ -1,6 +1,23 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-13
+更新时间：2026-12-14
+
+## 2026-12-14：审阅报告 23 项修复收口（分支 `feat/mineru-standard-adapter`）
+
+围绕 [REVIEW-20261214-两天改动审阅.md](REVIEW-20261214-两天改动审阅.md) 完成逐条核查，除 M20 外 22 项全部落地修复并补全回归测试（M20 遵循「移除冗余双 SHA256、回归追踪交由 Git」决定，改为补充两次 `--fixture --json` 结构指标确定性断言并清理过期文档表述）：
+
+1. **裁决表与状态口径一致性（`906f717`，M1–M5, M12, M23）**：
+   - `apply_decisions.plan()` 严格禁止 `y0 is None` 自动落盘（统一走 `missing(code="no_y0")`），并修正同页同时含 `targets` 与 `originals` 时的判据顺序（`originals` 唯一时走 `apply` 而非误判 `already`）；
+   - `decisions_core/collab.py`、`bookflow_lib/stages.py`、`runs.py`、`status.py` 全面同步 `status="invalid"` 保护与计数：`relocate(rebind)` 记录 `rebound_from` 防 `--merge` 重复生成；`_merge_keep_status()` 保留 `invalid` 且在 `A/B` 变动或换源时将旧 `A/B` `verdict` 重置为 `"?"`；`submit()` 禁止直接覆盖 `invalid`；`pending_decisions()` 与 `collab_stats()` 排除 `invalid`；`status.py` 增报 `invalid` 确保 `total == locatable + unlocatable + invalid`，并统一 `_note_broken_count()` 消除 `recount.notes.issues[:20]` 截断分歧；`from_audit` 邻页回溯写进 `note`。
+2. **选源事实源、MinerU 离线校验与页级多段聚合（`6c7d8f1`，M6–M11）**：
+   - `paths.WORK_DIRS`/`FLAT_MARKERS`/`stage_prune` 补入 `ocr_mineru`；`stage_md` 持久化 `md_src` 与 `md_src_explicit`，`sources.ocr_dir()` 按覆盖率达标沿用上次 `--ocr-src`，`status.py` 对 `report.params.src != chosen` 增报 `ocr_source_mismatch`；`webui/crops.py` 与 `_resolve_apply_src()` 统一复用 `ocr_dir`/`active_dirs` 源序；
+   - `run_mineru.py` 的 `--from-middle-json` 按真实 `pages/` 缺页阻断、`--pdf` 先查 `"pages"` JSON 再判退出码、`detect_mineru()` 区分无 `nvidia-smi` 与显存不足；
+   - `disagree.py` 页级对齐统计 `skipped_insert`/`skipped_delete`/`skipped_long_replace` 进 `source.align_stats`，并将同一 `A` 行多处替换聚合成单条整行覆盖（混合 verdict 降 `"?"`）。
+3. **版面、文件锁与去重页码口径（`3c2eb9a`，M13–M22）**：
+   - `layout/toc.py` 移除按 `pos` 全局去重（恢复同位置多级标题共存），独立页码行并回 `pend` 消除 `para_start` 丢页码，全链路使用真实文件页号 `_page_file_no` 处理去重删页后的展示与回绑并记录 `unapplied`；
+   - `layout/notes.py` 为行首星号补充 `_prev_ends_sentence` 句末守卫（保留《规训与惩罚》108/110 弹窗率同时拒绝项目符号列表项 `*`），`classify_orphans`/`apply_note_bindings` 按文件页号建索引且兼容历史 `pi + 1` key；
+   - `layout/__init__.py`、`make_md.py`、`bench.py` 修复 `review_dir` 逃逸至 `%TEMP%\out` 并在 `report["review_warnings"]` 留痕损坏/未生效人工件；`qa.py`/`status.py` 增加 `low_score_applicable` 标记；`webui/views.py` 为 `save_toc_override`/`save_note_binding` 加 `dec.locked()` 文件锁。
+4. **全量验证**：全部 JS `node --check` 0 错、只读抽验《规训与惩罚》`ocr_mineru` 弹窗率保持 **108/110**、`bench.py --fixture --json` `validate_errors=0`、`tests/run.py --all` **671 passed, 0 failed, 0 errors, 0 skipped**（`fast=539 | slow=132`）。
 
 ## 2026-12-13（再续）：脚注校验假阻断修复、星号续行配对与 WebUI 告警直达/人工补坐标（分支 `feat/mineru-standard-adapter`）
 
@@ -253,7 +270,7 @@ standard 档 = ONNX/DirectML 小模型 + llama.cpp VLM），把三本样书全�
    - 新增 `bench.py`（支持 `--fixture` / `--work` / `--json` / `--compare`），在临时目录跑通 `layout.build` + `fix.apply` + `qa.run` + `epub3.build` + `epub3.validate`。
 
 **实测快照（本轮实跑）**：
-- `python -X utf8 bench.py --fixture --json`：`pages=7`，`cjk_chars=459`，`toc_entries=3`，`matched=3`，`notes={total:3, linked:3, orphan:0}`，`regions={figures:2, tables:1, garbled_tables:1, images_made:2, images_failed:0}`，`epub.validate_errors=0`，两次运行 `book_md_sha256` 与 `page_map_sha256` 完全一致，fixture 目录无残留。
+- `python -X utf8 bench.py --fixture --json`：`pages=7`，`cjk_chars=459`，`toc_entries=3`，`matched=3`，`notes={total:3, linked:3, orphan:0}`，`regions={figures:2, tables:1, garbled_tables:1, images_made:2, images_failed:0}`，`epub.validate_errors=0`，连续两次运行结构指标完全一致，fixture 目录无残留。
 - `python -X utf8 tests/run.py tests.test_bench`：`5 passed, 0 failed`。
 - `node --check webui/static/js/*.js`：全部通过（exit 0）。
 - `python -X utf8 tests/run.py --fast`（沙箱内默认 Python）：`477 passed, 0 failed, 1 errors`（唯一 error 为 `tests.test_textlayer.TestRealPdf` 访盘受沙箱权限拒绝 `E:\Downloads\...pdf`）；全仓测试统计 `fast=480 | slow=122`（共 602 条）。
