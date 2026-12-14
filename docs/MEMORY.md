@@ -1,7 +1,7 @@
 # MEMORY — 工程铁律与长期认知库
 
 > **本文件的定位**：提炼**不可违反的工程原则与反直觉真相**（去日期化、删去已由单测锁死的过时流水账）。
-> 版本演进看 [HANDOFF.md](HANDOFF.md)，架构与模块看 [architecture.md](architecture.md)，环境看 [ENVIRONMENT.md](ENVIRONMENT.md)，Agent 契约看 [../AGENTS.md](../AGENTS.md)。
+> 版本演进看 [HANDOFF.md](HANDOFF.md)，架构与模块看 [architecture.md](architecture.md)，环境看 [ENVIRONMENT.md](ENVIRONMENT.md)，Agent 契约看 [AGENT_CONTRACT.md](AGENT_CONTRACT.md)，开发与测试规则看 [../AGENTS.md](../AGENTS.md)。
 
 ---
 
@@ -17,6 +17,8 @@
   - 混血目录（如 `ocr_text` 含文字层 + OCR 补齐页）必须**逐页统计** `producer`，不可抽样前几页。
 - **凡写盘必须排在布局判定之后**：`is_tiered()` 只认 `work/report/review` 三目录，不认 `manifest.json`；任何写 `commands.jsonl` 或落盘操作必须在 `ensure_tiered()` 之后，防止把新目录或 `flat` 目录判错。
 - **CLI 是唯一事实源，WebUI 只做薄壳转发**：重跑阶段必须从 `manifest.params` 与 `manifest.input` 恢复参数（排除 `force`/`new_run` 一次性意图），禁止在 WebUI 复制执行流、状态判断或裁图坐标逻辑。
+- **正常选源与异常兜底严格分离**：`crops.py` 等消费方正常路径必须只查 `chosen` + `active_dirs(args)`，禁止无条件追加全量 `OCR_DIRS` 击穿 `--text-layer only/off` 隔离；仅在选源抛出异常时启用常量兜底并透出 `X-Crop-Warning` 告警。
+- **去重书页码统一走 `file_page_no`，新旧人工件以 `page_basis` 分界**：对外页码统一按文件名 `p-NNN.png` 提取真实文件页号，页名无法解析时置 `None` 并在 `review_warnings` 留痕（不猜 `idx+1`）；WebUI 写入 `toc_overrides`/`note_bindings` 必带 `page_basis: "file"`，无标识旧件若与 `idx+1` 指向冲突则落 `unapplied` 交给人看。
 
 ---
 
@@ -77,7 +79,7 @@
 - **UTF-8 与句柄安全**：Windows 子进程默认 GBK，所有打印中文的脚本入口必调 `stdio.utf8_stdio()`（测试扫源码守卫）；JSON/产物写盘一律走 `jsonio` 或 `.tmp` + `os.replace` 原子替换；子进程清理 `kill_tree()` 必带超时与兜底 `proc.kill()`。
 - **页图命名补零容错与坐标换算**：`pdftoppm` 对 <100 页书不补零，JSON 与页图一律按页号对齐（`page_path` / `_page_image`）；裁图须按页图实际宽高与 JSON `(w, h)` 等比换算。
 - **可选阶段不阻塞成书与自检**：`ESSENTIAL` 仅含 `render/ocr/md/audit/epub`；`textlayer`/`layout`/`verify`/`ocr2` 失败仅告警或降级，绝不将整书置 `blocked`。
-- **快慢分级测试与基准回归**：默认新单测归 `fast`（仅重型 HTTP/CLI/PIL/WinRT 标 `@slow`）；改前端必跑 `node --check webui/static/js/*.js`；改版面必跑 `bench.py --fixture --json` 与 `tests/run.py`。
+- **快慢分级测试与基准回归**：默认新单测归 `fast`（仅重型 HTTP/CLI/PIL/WinRT 标 `@slow`）；改前端必跑 `node --check webui/static/js/*.js`；改版面必跑 `bench.py --fixture --json`（保留单字段 `book_md_sha256` 捕捉同长度换字，不设 `page_map_sha256`）与 `tests/run.py`。
 
 ---
 

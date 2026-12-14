@@ -540,7 +540,7 @@ class TestCollect(_Tmp):
         self.assertEqual(rc, 0)
 
     def test_blocked_true_and_exit_3_when_next_cannot_run(self):
-        """下一步必经阶段 can_run=false 时，blocked 必须为真且退出码为 3（AGENTS.md §2.1）。"""
+        """下一步必经阶段 can_run=false 时，blocked 必须为真且退出码为 3（docs/AGENT_CONTRACT.md §2.1）。"""
         root = os.path.join(self.d, "empty-run")
         paths.ensure_tiered(root)
         got = st.collect(root, self.d)
