@@ -28,8 +28,10 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 import apply_decisions as ap      # noqa: E402
+import bookflow                   # noqa: E402
 import decisions as dec           # noqa: E402
 import jsonio                     # noqa: E402
+from tests._tiers import slow     # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -962,6 +964,7 @@ class TestCliCompat(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(summary(out)["dry_run"])
 
+    @slow("cli")
     def test_cli_subprocess_default_dry_run(self):
         """进程级确认：不带 --apply 时退出码 0 且一个字节都没改。"""
         with tempfile.TemporaryDirectory() as d:
@@ -1067,6 +1070,7 @@ class TestSubmitAndLock(unittest.TestCase):
                 self.assertTrue(os.path.exists(lock_p))
             self.assertFalse(os.path.exists(lock_p))
 
+    @slow("cli")
     def test_submit_cli_and_bookflow_judge_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             root, dp = self._mk_doc(d, n=2)
@@ -1090,6 +1094,7 @@ class TestSubmitAndLock(unittest.TestCase):
             self.assertEqual(doc["decisions"][0]["verdict"], "B")
             self.assertEqual(doc["decisions"][0]["by"], "agent:claude")
 
+    @slow("cli")
     def test_submit_cli_conflict_returns_exit_2(self):
         with tempfile.TemporaryDirectory() as d:
             root, dp = self._mk_doc(d, n=1)
@@ -1324,6 +1329,200 @@ class TestCollabAndL2Rule(unittest.TestCase):
             self.assertEqual(by_key["p-005.png@100"]["verdict"], "?")
             self.assertEqual(by_key["p-006.png@100"]["verdict"], "?")
             self.assertEqual(by_key["p-007.png@100"]["verdict"], "?")
+
+
+class TestMergeKeepStatus(unittest.TestCase):
+    """裁决表合并（从 test_textlayer_cli.py 归位至 test_decisions.py）。"""
+
+    def test_applied_status_survives_rerun(self):
+        """重跑 verify 不能让已经 applied 的裁决打回 pending（否则下次又改一遍）。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "applied"}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "pending"}]}
+        merged = bookflow._merge_keep_status(old, new)
+        self.assertEqual(merged["decisions"][0]["status"], "applied")
+
+    def test_human_verdict_c_survives_rerun(self):
+        """人工填的 C 与替换整行不能被机器新候选(B)覆盖——这是唯一存人判断的地方。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "C",
+                              "replacement": "人工确认", "level": "L1",
+                              "note": "人看原书定的", "status": "applied"}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L1", "note": "机器候选",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["verdict"], "C")
+        self.assertEqual(e["replacement"], "人工确认")
+        self.assertEqual(e["note"], "人看原书定的")
+        self.assertEqual(e["status"], "applied")
+
+    def test_changed_text_resets_status_to_pending(self):
+        """A/B 变了 -> status 必须回 pending：旧 applied 说的是"这一行已经是 B 了"。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "C",
+                              "replacement": "人工确认", "level": "L1", "note": "",
+                              "status": "applied"}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲甲", "B": "丙丙", "verdict": "B",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["verdict"], "C", "原文变了也不能把人工裁决换掉")
+        self.assertEqual(e["replacement"], "人工确认")
+        self.assertEqual(e["status"], "pending", "旧 applied 不能挂到新内容上")
+        self.assertEqual(e["A"], "甲甲")
+
+    def test_changed_text_resets_ab_verdict_to_question(self):
+        """A/B 文本对调或变化时，旧 A/B verdict 不能继续挂在新行上，必须重置为 ?。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L1", "note": "旧判",
+                              "status": "applied"}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "乙", "B": "甲", "verdict": "?",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["status"], "pending")
+        self.assertEqual(e["verdict"], "?")
+
+    def test_changed_text_resets_pending_human_verdict_too(self):
+        """M12：人工刚判完、还没 apply 的条目（status 仍是 pending）也必须被重置。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L1",
+                              "note": "disagree；A「甲」最强词频 0 / B「乙」最强词频 90000",
+                              "status": "pending", "by": "人:小王"}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "乙", "B": "甲", "verdict": "?",
+                              "replacement": None, "level": "L1",
+                              "note": "disagree；A「乙」最强词频 90000 / B「甲」最强词频 0",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["verdict"], "?", "pending 状态的人工 B 也必须重置")
+        self.assertIsNone(e["replacement"])
+        self.assertEqual(e["by"], "人:小王", "署名要保留，人才能认出这条曾被判过")
+        self.assertIn("A「乙」最强词频 90000", e["note"],
+                      "重置后必须保留新条目的 note，不能残留旧词频导致快采反转误判")
+
+    def test_human_veto_survives_machine_question(self):
+        """人工否决(A) + 机器这次判不出(?) -> 仍是 A，不能被降级成 ?。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "A",
+                              "replacement": None, "level": "L1", "note": "人否决",
+                              "status": "applied"}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "?",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["verdict"], "A")
+        self.assertEqual(e["note"], "人否决")
+
+    def test_human_attribution_by_at_survives_merge(self):
+        """重跑 verify / decisions --merge 保留已有裁决时，by/at/history/L3 不能被抹掉。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L3", "note": "人工确认",
+                              "status": "applied", "by": "人:小王",
+                              "at": "2026-11-28T22:00:00",
+                              "history": [{"verdict": "A", "replacement": None,
+                                           "by": "agent:test", "at": "2026-11-28T21:00:00"}]}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "?",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["by"], "人:小王")
+        self.assertEqual(e["at"], "2026-11-28T22:00:00")
+        self.assertEqual(e["level"], "L3")
+        self.assertEqual(len(e["history"]), 1)
+
+    def test_l3_lock_survives_merge_on_question_verdict(self):
+        """`? + L3 + conflict_locked` 条目跑一次 verify 不能退回 L1、也不能丢锁。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "?", "replacement": None,
+                              "level": "L3", "note": "多次改判（已转 L3 人工确认）",
+                              "status": "pending", "by": "agent:claude",
+                              "at": "2026-11-28T22:00:00", "conflict_locked": True,
+                              "history": [{"verdict": "A", "replacement": None},
+                                          {"verdict": "B", "replacement": None}]}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B", "replacement": None,
+                              "level": "L1", "note": "机器候选 B", "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["level"], "L3", "L3 不能被机器候选退回 L1")
+        self.assertTrue(e["conflict_locked"], "锁被静默解封 = agent 又能覆盖了")
+        self.assertEqual(e["verdict"], "?", "锁定条目的结论不许被机器候选改掉")
+        self.assertEqual(e["by"], "agent:claude")
+        self.assertEqual(len(e["history"]), 2)
+
+    def test_unjudged_entry_takes_new_candidate(self):
+        """旧的是 ? 且没跑过 -> 用新候选（不能因为"保留人工"把备料永远冻住）。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "?", "replacement": None,
+                              "level": "L1", "note": "", "status": "pending"}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B", "replacement": None,
+                              "level": "L1", "note": "机器判 B", "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["verdict"], "B")
+        self.assertEqual(e["note"], "机器判 B")
+
+    def test_stale_warning_lists_keys(self):
+        """原文变了要在终端说清是哪几条（一行，最多 10 个 key），但不能 sys.exit。"""
+        import io
+        from contextlib import redirect_stdout
+        ents_old = [{"key": "p-%03d.png@1" % i, "page": "p-%03d.png" % i, "y0": 1.0,
+                     "A": "旧", "B": "旧乙", "verdict": "B", "replacement": None,
+                     "level": "L1", "note": "", "status": "applied"}
+                    for i in range(1, 13)]
+        ents_new = [dict(e, A="新甲", B="新乙", status="pending") for e in ents_old]
+        old = {"version": 1, "source": {}, "match": {}, "decisions": ents_old}
+        new = {"version": 1, "source": {}, "match": {}, "decisions": ents_new}
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            merged = bookflow._merge_keep_status(old, new)
+        out = buf.getvalue()
+        self.assertEqual(len(out.strip().splitlines()), 1, "告警必须只占一行")
+        self.assertIn("等 2 条", out)
+        self.assertIn("p-001.png@1", out)
+        self.assertNotIn("p-012.png@1", out)
+        self.assertEqual({e["status"] for e in merged["decisions"]}, {"pending"})
+
+    def test_new_entries_kept(self):
+        old = {"decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "verdict": "B", "status": "applied"}]}
+        new = {"decisions": [{"key": "p-002.png@200", "page": "p-002.png", "y0": 200.0,
+                              "verdict": "?", "status": "pending"}]}
+        merged = bookflow._merge_keep_status(old, new)
+        keys = {e["key"] for e in merged["decisions"]}
+        self.assertEqual(keys, {"p-001.png@100", "p-002.png@200"})
 
 
 if __name__ == "__main__":

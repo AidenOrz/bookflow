@@ -24,9 +24,11 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock as mock
 
@@ -830,6 +832,133 @@ class TestDecisionsFromDisagreeFallsBackToVerify(unittest.TestCase):
             bookflow.stage_decisions(a)
         doc = dec.read(paths.decisions_path(self.root))
         self.assertEqual(doc["source"]["a"], "ocr_tess", "应当优先用 disagree.json")
+
+
+@slow("cli")
+class TestSubprocessHandling(unittest.TestCase):
+    """子进程管理（失败可读 + 不留孤儿，从 test_textlayer_cli.py 归位）。"""
+
+    def test_sh_failure_gives_human_message_not_traceback(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as cm:
+                bookflow.sh([sys.executable, "-c", "import sys; sys.exit(3)"])
+        msg = str(cm.exception.code)
+        self.assertIn("退出码 3", msg)
+        self.assertIn("sys.exit(3)", msg)
+        self.assertNotIn("Traceback", msg)
+
+    def test_sh_start_failure_is_reported(self):
+        with self.assertRaises(SystemExit) as cm:
+            bookflow.sh(["definitely-not-a-real-command-xyz"])
+        self.assertIn("启动失败", str(cm.exception.code))
+
+    def spawn_idle(self):
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+
+    def test_kill_tree_stops_child(self):
+        p = self.spawn_idle()
+        try:
+            time.sleep(0.5)
+            self.assertIsNone(p.poll(), "靶子进程没起来，后面验不了 kill")
+            bookflow.kill_tree(p)
+            time.sleep(0.8)
+            self.assertIsNotNone(p.poll(), "kill_tree 没杀掉子进程")
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+    @unittest.skipUnless(os.name == "nt", "只在 Windows 上走 taskkill 分支")
+    def test_taskkill_is_called_with_timeout(self):
+        p = self.spawn_idle()
+        try:
+            with mock.patch("bookflow.subprocess.run") as run:
+                run.return_value = mock.Mock(returncode=1)
+                bookflow.kill_tree(p)
+            kw = run.call_args.kwargs
+            self.assertIn("timeout", kw, "taskkill 没有超时上限")
+            self.assertGreater(kw["timeout"], 0)
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+    @unittest.skipUnless(os.name == "nt", "只在 Windows 上走 taskkill 分支")
+    def test_taskkill_failure_still_kills_direct_child(self):
+        p = self.spawn_idle()
+        try:
+            with mock.patch("bookflow.subprocess.run") as run:
+                run.return_value = mock.Mock(returncode=1)
+                bookflow.kill_tree(p)
+            p.wait(timeout=5)
+            self.assertIsNotNone(p.poll(), "taskkill 失败后子进程逃逸了")
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+    @unittest.skipUnless(os.name == "nt", "taskkill /T 才有的行为；POSIX 上只杀直接子进程")
+    def test_kill_tree_also_kills_grandchild(self):
+        child = ("import subprocess, sys, time; "
+                 "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                 "print(p.pid, flush=True); time.sleep(60)")
+        p = subprocess.Popen([sys.executable, "-c", child],
+                             stdout=subprocess.PIPE, text=True)
+        gpid = None
+        try:
+            gpid = int(p.stdout.readline().strip())
+            self.assertIsNone(p.poll(), "父进程没能起来")
+            bookflow.kill_tree(p)
+            time.sleep(0.8)
+            self.assertIsNotNone(p.poll(), "直接子进程没杀掉")
+            self.assertFalse(self.pid_alive(gpid), "孙进程逃逸了（taskkill /T 没生效）")
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            if gpid and self.pid_alive(gpid):
+                subprocess.run(["taskkill", "/PID", str(gpid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, check=False)
+
+    @staticmethod
+    def pid_alive(pid):
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        PROCESS_QUERY_LIMITED = 0x1000
+        h = k32.OpenProcess(PROCESS_QUERY_LIMITED, False, pid)
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return False
+            return code.value == 259          # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+
+    @unittest.skipUnless(os.name == "nt", "只在 Windows 上走 taskkill 分支")
+    def test_taskkill_hang_does_not_hang_kill_tree(self):
+        p = self.spawn_idle()
+        try:
+            with mock.patch("bookflow.subprocess.run") as run:
+                run.side_effect = subprocess.TimeoutExpired(["taskkill"], 10)
+                bookflow.kill_tree(p)
+            p.wait(timeout=5)
+            self.assertIsNotNone(p.poll(), "taskkill 超时后子进程逃逸了")
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+    def test_kill_tree_on_finished_process_is_noop(self):
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        bookflow.kill_tree(p)
+        bookflow.kill_tree(None)
 
 
 if __name__ == "__main__":

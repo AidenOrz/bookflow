@@ -11,6 +11,7 @@
 运行：python -m unittest discover -s tests -v
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,8 +22,10 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 import fix          # noqa: E402
+import jsonio       # noqa: E402
 import layout       # noqa: E402
 import qa           # noqa: E402
+from tests._tiers import slow  # noqa: E402
 
 
 def synth_page(idx, lines, w=2480, h=3508):
@@ -495,6 +498,7 @@ class TestDashHealthCheck(unittest.TestCase):
         self.assertEqual(qa.check_dashes(""), (0, 0, False))
 
 
+@slow("cli")
 class TestPipelineFloor(unittest.TestCase):
     """md 阶段的两条底线：重复段落要能检出；空输入必须报错而不是写 0 字节。"""
 
@@ -995,6 +999,38 @@ class TestHeadLearnWindow(unittest.TestCase):
         _bw, bh = layout.metrics(wide_pages)
         self.assertNotIn(layout.norm(wide),
                          layout.learn_running_heads(wide_pages, bh))
+
+
+class TestMedianCharWidthEmpty(unittest.TestCase):
+    def setUp(self):
+        try:
+            import repair
+        except Exception as e:                    # 没装 rapidocr 的环境跳过
+            self.skipTest("repair 不可 import：%s" % e)
+        self.repair = repair
+        self.tmp = tempfile.mkdtemp(prefix=".tmp-bfrep-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def page(self, name, lines, w=2480, h=3508):
+        p = os.path.join(self.tmp, name + ".json")
+        jsonio.write(p, {"name": name, "w": w, "h": h, "lines": lines})
+        return p
+
+    def test_median_char_width_returns_none_without_samples(self):
+        """空样本返回 None，不许 statistics.median([]) 抛 StatisticsError。"""
+        self.assertIsNone(self.repair.median_char_width([]))
+        p = self.page("p-001", [{"x0": 100.0, "y0": 100.0, "x1": 400.0,
+                                 "y1": 160.0, "t": "目　录", "s": 1.0}])
+        self.assertIsNone(self.repair.median_char_width([p]))
+
+    def test_long_lines_still_give_a_number(self):
+        """长行仍正常算出字宽。"""
+        p = self.page("p-001", [{"x0": 300.0, "y0": 400.0, "x1": 2100.0,
+                                 "y1": 470.0, "t": "这是一行横跨版心的正文。" * 3,
+                                 "s": 1.0}])
+        cw = self.repair.median_char_width([p])
+        self.assertIsInstance(cw, float)
+        self.assertGreater(cw, 0)
 
 
 if __name__ == "__main__":

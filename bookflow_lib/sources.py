@@ -113,10 +113,8 @@ def ocr_dir(a):
         if os.path.isdir(paths.pages_dir(a.work)) else set()
 
     # 「沿用上次显式指定的源」这条分支**不能**用 a.ocr_engine 是否为空做门禁：
-    # bookflow.py 的 argparse 给 --ocr-engine 的默认值是 "auto"，而 status/WebUI/crops
-    # 走 build_args() 得到的是 ""。用 ocr_engine 判会让同一条铁律在两个入口上给出
-    # 两个答案——实测 status 报 ocr_mineru、真实 bookflow.py md 却读 ocr_layout，
-    # 分叉方向还被上一版修复反转了。判据改成只看「本次是否显式重新选过引擎」。
+    # bookflow.py 的 argparse 与 build_args() 同源默认都是 "auto"，若用空串判断会
+    # 让正常入口全部失效；这里只看「本次是否显式重新选过引擎」（同时兼容显式传 ""）。
     # 沿用候选必须与 active_dirs() 的口径一致：--text-layer off 时文字层目录压根不该
     # 参与选源，--text-layer only 时又只该选它。跳过这两类，否则「沿用」会绕过
     # 用户显式给的 --text-layer 开关（实测 off 时仍读回 ocr_text）。

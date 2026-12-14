@@ -526,9 +526,12 @@ class TestBookflowCliSubcommands(_Tmp):
     def test_stage_decisions_guarded_never_blocks_on_failure(self):
         root, _ocr_d, _dp = self._mk_cli_run()
         a = bookflow.build_args(work=root)
+        buf = io.StringIO()
         with mock.patch.object(bookflow, "stage_decisions", side_effect=SystemExit("boom")), \
-                contextlib.redirect_stdout(io.StringIO()):
+                contextlib.redirect_stdout(buf):
             bookflow.stage_decisions_guarded(a)  # 不得抛出异常
+        out = buf.getvalue()
+        self.assertTrue("boom" in out or "跳过" in out, "必须显式告警不能静默吞错")
 
     def test_disagree_cli_preserves_output_schema(self):
         da = os.path.join(self.d, "a")

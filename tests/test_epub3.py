@@ -13,6 +13,8 @@
 
 运行：python -m unittest discover -s tests
 """
+import contextlib
+import io
 import os
 import re
 import sys
@@ -25,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
+import cover  # noqa: E402
 import epub3  # noqa: E402
 
 # epub:type 在 ElementTree 里是「命名空间 + 本地名」形式
@@ -405,6 +408,75 @@ class TestImagesAndTables(unittest.TestCase):
             self.assertEqual(epub3.validate(out), 0)
             self.assertEqual(st["files"], 6,
                              "无图时文件数不变（xhtml/css/nav/ncx/opf/container）")
+
+
+_MIN_OPF = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" '
+    'unique-identifier="uid">\n'
+    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+    '<dc:title>T</dc:title></metadata>\n'
+    '<manifest><item id="c1" href="c1.xhtml" '
+    'media-type="application/xhtml+xml"/></manifest>\n'
+    '<spine toc="ncx"><itemref idref="c1"/></spine>\n'
+    '</package>\n')
+
+
+def _write_min_epub(path):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("mimetype", "application/epub+zip",
+                   compress_type=zipfile.ZIP_STORED)
+        z.writestr("content.opf", _MIN_OPF.encode("utf-8"))
+        z.writestr("c1.xhtml",
+                   b'<?xml version="1.0" encoding="utf-8"?>'
+                   b'<html xmlns="http://www.w3.org/1999/xhtml"><body><p>x</p>'
+                   b'</body></html>')
+
+
+class TestCoverTitleEscaping(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix=".tmp-bfcover-")
+        self.epub = os.path.join(self.tmp, "t.epub")
+        self.jpg = os.path.join(self.tmp, "cover.jpg")
+        _write_min_epub(self.epub)
+        with open(self.jpg, "wb") as f:
+            f.write(b"\xff\xd8fakejpeg\xff\xd9")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def cover_xhtml(self):
+        with zipfile.ZipFile(self.epub) as z:
+            return z.read("cover.xhtml").decode("utf-8")
+
+    def img_alt(self, title):
+        # 每次注入前重建一份**干净**的 epub：cover.inject 对已存在 cover.xhtml
+        # 的包是跳过而不是覆盖，重复注入会安静地什么都不做。
+        _write_min_epub(self.epub)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cover.inject(self.epub, title, self.jpg)
+        xml = self.cover_xhtml()
+        root = ET.fromstring(xml)                 # 坏 XML 会在这里抛
+        img = root.iter("{http://www.w3.org/1999/xhtml}img")
+        el = next(img)
+        return el.get("alt")
+
+    def test_hostile_titles_keep_xml_valid(self):
+        """书名进 alt="" 属性必须转义，否则整本 EPUB 是坏 XML。"""
+        for title in (
+            "中国僧官制度史",            # 普通书名：不得被改写
+            "制度 & 信仰",               # & -> &amp;
+            '《读书"札记"》',            # " -> &quot;
+            "a<b>c",                      # < > 转义后应原样还原
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(self.img_alt(title), title)
+
+        _write_min_epub(self.epub)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cover.inject(self.epub, '<x> & 引"号\'', self.jpg)
+        ET.fromstring(self.cover_xhtml())
 
 
 if __name__ == "__main__":

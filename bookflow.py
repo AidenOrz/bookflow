@@ -123,7 +123,8 @@ from bookflow_lib.textlayer_ops import (
 )
 
 
-def main():
+def build_parser():
+    """构造命令行解析器（同时作为 build_args() 默认值的唯一事实源）。"""
     ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=["render", "textlayer", "ocr", "ocr2", "repair", "layout",
                                       "md", "audit", "epub", "all", "prune", "disagree",
@@ -249,6 +250,11 @@ def main():
     ap.add_argument("--lang", default="chi_sim", help="ocr2 阶段：语言（chi_sim / zh-Hans-CN 等）")
     ap.add_argument("--psm", type=int, default=3, help="ocr2 阶段：tesseract psm 模式（默认 3）")
     ap.add_argument("--tessdata", default="", help="ocr2 阶段：tessdata 目录")
+    return ap
+
+
+def main():
+    ap = build_parser()
     a = ap.parse_args()
     if a.stage == "review":
         if a.from_ in ("queue", "fix", "qa", "all"):

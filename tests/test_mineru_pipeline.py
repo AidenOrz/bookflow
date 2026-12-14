@@ -376,18 +376,47 @@ class TestMinerU(unittest.TestCase):
                          (240, "B", "这里自白，那里自白。"))
         self.assertEqual(doc["source"]["align_stats"]["skipped_delete"], 1)
 
-    def test_merged_segments_are_never_auto_accepted(self):
-        """M11：多段合并出的整行覆盖一旦被判 ?，快采必须拒绝，不能按第一对词频整行改写。
+    def test_build_args_matches_real_cli_defaults(self):
+        """build_args() 默认值必须与真实 CLI argparse 同源，杜绝入口分叉。"""
+        ap = bf.build_parser()
+        parsed = ap.parse_args(["status"])
+        built = bf.build_args()
+        for k, v in vars(parsed).items():
+            if k in ("stage", "pdf", "from_"):
+                continue
+            self.assertEqual(getattr(built, k), v, "字段 %s 默认值与 CLI argparse 漂移" % k)
+        self.assertEqual(built.ocr_engine, "auto")
 
-        聚合把一行里所有差异段一起改掉；各段结论不一致时整行覆盖必然改错其中一段。
-        note 里按分号拼了多段词频，快采的正则只取第一对——不拦住就会写出带新错字的整行。
-        结论一致的多段（全判 B）仍应允许快采：那种整行覆盖是安全的。
+    def test_merged_segments_are_never_auto_accepted(self):
+        """M11 穿透测试：disagree 真实产出的多段混合整行覆盖，在快采链路中必须被拦截。
+
+        不只是测私有函数，直接把 disagree.main() 产出的真实 candidate 喂给
+        decisions.from_disagree() -> decisions_core.accept_confident()，防止两端标记脱节。
         """
-        from decisions_core.collab import _confident_verdict_of
-        tag = disagree.MERGED_SEGMENT_TAG
-        mixed = "disagree 页级；A「人」最强词频 0 / B「入」最强词频 90000；" + tag + "【结论不一致】"
-        self.assertEqual(_confident_verdict_of({"note": mixed}, 10.0), (None, None),
-                         "多段合并且结论不一致 -> 结构上禁止快采")
+        from decisions_core.collab import _confident_verdict_of, accept_confident
+        line_mix = "他进入书房，很自巳。"
+        line_both = "这里白白，那里白白。"
+        self.page("ocr_merged", "mineru", [line_mix, line_both])
+        self.page("ocr_alt", "rapidocr", ["他进人书房，很自己。", "这里自白，那里自白。"])
+        out = Path(paths.report_dir(self.work)) / "disagree.json"
+        txt = Path(paths.report_dir(self.work)) / "disagree.txt"
+        cmd = ["disagree.py", "--a", paths.ocr_dir(self.work, "ocr_merged"),
+               "--b", paths.ocr_dir(self.work, "ocr_alt"),
+               "--out", str(out), "--txt", str(txt), "--align", "page"]
+        with patch.object(sys, "argv", cmd), patch.object(disagree, "load_dict",
+                return_value={"进入": 90000, "自己": 90000, "自白": 90000}):
+            disagree.main()
+        cands = jsonio.read(out)["candidates"]
+        dp = paths.decisions_path(self.work)
+        decisions.write(dp, decisions.merge(decisions.from_disagree(cands)))
+        res = accept_confident(dp, base_revision=0, min_ratio=10.0, only="eyes")
+        self.assertEqual(res["skipped_reasons"].get("merged_segments"), 1)
+        by_y0 = {e["y0"]: e for e in decisions.read(dp)["decisions"]}
+        self.assertEqual(by_y0[200]["verdict"], "?", "多段混合结论的整行覆盖不得被快采改判")
+        self.assertEqual(by_y0[240]["verdict"], "B", "多段结论一致的条目仍应保留")
+        # 边界补测：直接传带标记/不带标记的 note
+        mixed = "disagree 页级；A「人」最强词频 0 / B「入」最强词频 90000；" + disagree.MERGED_SEGMENT_TAG
+        self.assertEqual(_confident_verdict_of({"note": mixed}, 10.0), (None, None))
         ok = "disagree 页级；A「人」最强词频 10 / B「入」最强词频 90000"
         self.assertEqual(_confident_verdict_of({"note": ok}, 10.0), ("B", 9000.0))
 
@@ -465,3 +494,86 @@ class TestMinerU(unittest.TestCase):
             self.assertEqual(reason, "")
             with Image.open(io.BytesIO(png)) as crop:
                 self.assertEqual(crop.height, height)
+
+
+def _ml_line(t, y, x=100, **fields):
+    return {"t": t, "x0": x, "x1": 900, "y0": y, "y1": y + 40,
+            "w": 900 - x, "h": 40, "s": 1.0, **fields}
+
+
+def _ml_page(lines, idx=0):
+    return {"idx": idx, "name": "p-%03d.png" % (idx + 1),
+            "w": 1000, "h": 1400, "lines": lines}
+
+
+class TestMineruLayout(unittest.TestCase):
+    """MinerU standard 块级伪行的段落、脚注和目录（合并自 test_mineru_layout.py）。"""
+
+    def test_pagedoc(self):
+        self.assertIn("mineru", pagedoc.KNOWN_PRODUCERS)
+        doc = _ml_page([_ml_line("段首。", 300, para_start=True)])
+        pagedoc.stamp(doc, pagedoc.producer("mineru"), has_confidence=False)
+        self.assertEqual(pagedoc.check(doc), [])
+
+    def _assemble(self, *groups):
+        import layout
+        pages = [_ml_page(lines, i) for i, lines in enumerate(groups)]
+        cleaned = dict(enumerate(groups))
+        stream = [(i, j) for i, lines in cleaned.items() for j in range(len(lines))]
+        return layout.assemble(pages, cleaned, stream, [], set(), 40, 40)
+
+    def test_same_page_start_without_indent(self):
+        blocks = self._assemble([_ml_line("前段。", 300), _ml_line("后段。", 360, para_start=True)])
+        self.assertEqual([b[1] for b in blocks], ["前段。", "后段。"])
+
+    def test_page_break_only_uses_punctuation(self):
+        blocks = self._assemble([_ml_line("上页", 1100)], [_ml_line("续文。", 300, para_start=True)],
+                                [_ml_line("另起一段。", 300, para_start=True)])
+        self.assertEqual(blocks, [("p", "上页续文。", [(0, 0), (2, 1)]),
+                                  ("p", "另起一段。", [(0, 2)])])
+
+    def test_legacy_indent(self):
+        blocks = self._assemble([_ml_line("首行", 300), _ml_line("续文。", 360),
+                                 _ml_line("缩进起段。", 420, x=180)])
+        self.assertEqual([b[1] for b in blocks], ["首行续文。", "缩进起段。"])
+
+    def _stars(self, rows):
+        import layout
+        body = [_ml_line("甲*乙**。", 300)]
+        notes = [dict(L, region="footnote") for L in rows]
+        return layout.extract_star_notes([_ml_page(body + notes)], {0: body}, 40, 40)
+
+    def test_star_notes_without_indent(self):
+        for stars, starts in [(True, False), (False, True), (True, True)]:
+            with self.subTest(stars=stars, starts=starts):
+                fields = {"para_start": True} if starts else {}
+                notes, subs = self._stars([
+                    _ml_line("  *  甲注" if stars else "甲注", 1100, **fields),
+                    _ml_line("续文。", 1150),
+                    _ml_line("**乙注。" if stars else "乙注。", 1200, **fields),
+                ])
+                self.assertEqual([(it["mark"], it["text"]) for it in notes[0]],
+                                 [("*", "甲注续文。"), ("**", "乙注。")])
+                self.assertEqual(subs, {(0, 0): [(1, 2, "fn1"), (3, 5, "fn2")]})
+
+    def test_star_notes_reject_whole_page(self):
+        self.assertEqual(self._stars([_ml_line("*仅一条注。", 1100)]), ({}, {}))
+        self.assertEqual(self._stars([_ml_line("*甲注未完", 1100), _ml_line("**乙注。", 1150)]),
+                         ({}, {}))
+
+    def test_missing_mark_starts_separate_note(self):
+        import layout
+        p = _ml_page([_ml_line("①甲注。", 1100, region="footnote", para_start=True),
+                      _ml_line("乙注", 1150, region="footnote", para_start=True),
+                      _ml_line("续文。", 1200, region="footnote")])
+        notes = layout.extract_notes([p])[0]
+        self.assertEqual([(it["n"], it["mark"], it["text"]) for it in notes],
+                         [(1, "①", "甲注。"), (None, "", "乙注续文。")])
+
+    def test_close_toc_entries(self):
+        import layout
+        lines = [_ml_line("序言 /1", 300, para_start=True),
+                 _ml_line("第一章 /5", 320, para_start=True)]
+        entries = layout.parse_toc([_ml_page(lines)], {0: lines}, 40, 40, [0])
+        self.assertEqual([(e["title"], e["page"]) for e in entries],
+                         [("序言", 1), ("第一章", 5)])
