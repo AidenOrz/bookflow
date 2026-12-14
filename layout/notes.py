@@ -144,14 +144,22 @@ def _split_star_note_blocks(rows, bw):
     return blocks
 
 
+def _prev_ends_sentence(text):
+    """前一行是否以句末标点（含右引号）收尾；用于区分项目符号列表与折行残留星号。"""
+    s = (text or "").rstrip().rstrip("”’』」）)】》")
+    return bool(s and s[-1] in "。！？；…!?")
+
+
 def _star_page(p, cleaned, bw, bh):
     """有正文星号和注区才参与配对；有位置但无合格注文即整页失配。"""
     # 允许非段首续行以 * 开头（如 MinerU/换行折行把上标 * 留在下一伪行行首），
-    # 仍跳过段首或首行行首的 *，避免把无序列表项误认成星号注。
+    # 但上一行必须未收句；若上一行已结束句子，行首 * 视作列表项目符号而非星号注。
+    rows_c = cleaned.get(p["idx"], [])
     spots = [(li, m.start(), m.end(), len(m.group()))
-             for li, L in enumerate(cleaned.get(p["idx"], []))
+             for li, L in enumerate(rows_c)
              for m in STAR_RE.finditer(L["t"])
-             if m.start() > 0 or (li > 0 and not L.get("para_start"))]
+             if m.start() > 0 or (li > 0 and not L.get("para_start")
+                                  and not _prev_ends_sentence(rows_c[li - 1].get("t")))]
     if not spots:
         return [], []
     skip_vf = _absorbed_vf_set(p, bh)
@@ -264,12 +272,21 @@ def note_key(page_1based, mark, text):
     return "p%d|%s|%s" % (page_1based, (mark or "").strip() or "-", prefix)
 
 
+def _file_page_no(pages, pi):
+    if 0 <= pi < len(pages):
+        m = re.search(r"p-0*(\d+)\.png", pages[pi].get("name") or "")
+        if m:
+            return int(m.group(1))
+    return pi + 1
+
+
 def classify_orphans(pages, notes, orphan, cleaned, bw, bh):
     counts = dict(no_body_mark=0, ambiguous_body_mark=0, missing_note_mark=0, star_page_mismatch=0)
     detail = []
     nearby = {q for pi in orphan for q in (pi, pi - 1, pi + 1)}
     marks = Counter((q, v) for q in nearby for _, _, _, v in _body_marks(cleaned.get(q, [])))
     for pi in sorted(orphan):
+        pno = _file_page_no(pages, pi)
         spots, texts = _star_page(pages[pi], cleaned, bw, bh)
         numbers = Counter(it.get("n") for it in notes[pi])
         for it in orphan[pi]:
@@ -283,22 +300,41 @@ def classify_orphans(pages, notes, orphan, cleaned, bw, bh):
             else:
                 reason = "no_body_mark"
             counts[reason] += 1
-            detail.append({"id": it["id"], "key": note_key(pi + 1, mark, it["text"]),
-                           "page": pi + 1, "mark": mark, "text": it["text"], "reason": reason})
+            detail.append({"id": it["id"], "key": note_key(pno, mark, it["text"]),
+                           "page": pno, "mark": mark, "text": it["text"], "reason": reason})
     return detail, counts
 
 
-def apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings):
+def apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings, unapplied=None):
     """仅补挂自动配对剩下的注，插入引用，不替换原文。"""
     items = bindings.get("items", []) if isinstance(bindings, dict) else bindings
-    by_key = {note_key(pi + 1, it.get("mark"), it["text"]): (pi, it)
-              for pi, group in orphan.items() for it in group}
+    by_file_no = {}
+    for p in pages or ():
+        m = re.search(r"p-0*(\d+)\.png", p.get("name") or "")
+        if m:
+            by_file_no[int(m.group(1))] = p["idx"]
+    by_key = {}
+    for pi, group in orphan.items():
+        pno = _file_page_no(pages, pi)
+        for it in group:
+            k_pdf = note_key(pno, it.get("mark"), it["text"])
+            by_key[k_pdf] = (pi, it)
+            if pno != pi + 1:
+                k_legacy = note_key(pi + 1, it.get("mark"), it["text"])
+                by_key.setdefault(k_legacy, (pi, it))
     applied = 0
     for b in items:
+        if not isinstance(b, dict) or not b.get("key"):
+            if unapplied is not None:
+                unapplied.append({"kind": "note", "reason": "脚注绑定条目格式无效"})
+            continue
         hit = by_key.pop(b["key"], None)
-        body_pi = b["body_page"] - 1
+        body_pi = by_file_no.get(b["body_page"], b["body_page"] - 1)
         rows = cleaned.get(body_pi, [])
         if not hit or not rows:
+            if unapplied is not None:
+                why = "目标正文页没有可用行" if hit else "未找到对应的孤立脚注（可能已被自动关联或原文已变动）"
+                unapplied.append({"kind": "note", "key": b["key"], "body_page": b.get("body_page"), "reason": why})
             continue
         pi, it = hit
         li = min(range(len(rows)), key=lambda j: abs(rows[j]["y0"] - b["body_y0"]))
@@ -307,9 +343,11 @@ def apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings):
         pos = text.find(anchor) if anchor else -1
         s = pos + len(anchor) if pos >= 0 else len(text)
         subs.setdefault((body_pi, li), []).append((s, s, it["id"]))
-        orphan[pi].remove(it)
-        if not orphan[pi]:
-            del orphan[pi]
+        if it in orphan.get(pi, []):
+            orphan[pi].remove(it)
+            if not orphan[pi]:
+                del orphan[pi]
+        by_key = {k: v for k, v in by_key.items() if v[1] is not it}
         applied += 1
     return applied
 

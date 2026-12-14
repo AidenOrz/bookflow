@@ -490,6 +490,7 @@ def stage_md(a):
     src = facade("ocr_dir", ocr_dir)(a)
     cmd = [PY, os.path.join(HERE, "make_md.py"),
            "--src", src, "--out", paths.report_dir(a.work, create=True),
+           "--review-dir", paths.review_dir(a.work),
            "--title", a.title, "--author", a.author, "--publisher", a.publisher]
     if getattr(a, "conservative_fix", False):
         cmd.append("--conservative-fix")

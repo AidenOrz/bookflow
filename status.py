@@ -452,6 +452,7 @@ def _qa(root):
         "cross_page_breaks": q.get("cross_page_breaks"),
         "notes": q.get("notes") or {},
         "dashes": q.get("dashes") or {},
+        "low_score_applicable": q.get("low_score_applicable", True),
         "src": (rep_params.get("src") or "").strip(),
     }
     # 脚注锚定率：layout.notes 是"连上/孤立"，qa.notes 是"引用/定义是否闭合"。

@@ -146,6 +146,74 @@ class TestLayout(unittest.TestCase):
         self.page(2, line("②目标注文。", 900, "footnote"))
         self.assertEqual(self.build()[1]["notes"]["orphan_detail"][0]["key"], item["key"])
 
+    def test_toc_override_keeps_same_pos_entries_and_split_page_no(self):
+        # M13 + M18: 同位置多条标题共存不被覆盖；para_start 独立页码并回上一条目录
+        self.page(1, line("目录"),
+                  dict(line("第一部分 刑罚 ……", 320), para_start=True),
+                  dict(line("… (1)", 360), para_start=True),
+                  dict(line("第一章 肉体 ……", 400), para_start=True),
+                  dict(line("… (2)", 440), para_start=True))
+        self.page(2, line("第一部分 刑罚"), line("正文第一段。", 420))
+        self.page(3, line("只有普通正文，标题未命中。", 250))
+        md0, rep0 = self.build()
+        self.assertEqual([e["page"] for e in rep0["entries"]], [1, 2])
+        jsonio.write(paths.toc_overrides_path(self.root), dict(version=1, items=[
+            dict(ei=1, orig_title="第一章 肉体", action="bind", page=2, y0=250)
+        ]))
+        md1, rep1 = self.build()
+        self.assertEqual([m["ei"] for m in rep1["matched_detail"]], [0, 1])
+        self.assertEqual([m["pos"] for m in rep1["matched_detail"]], [0, 0])
+        self.assertIn("刑罚", md1)
+        self.assertIn("第一章 肉体", md1)
+
+    def test_review_isolation_corruption_unapplied_and_dedupe_page_numbers(self):
+        # M15 + M16 + M17 + M22: out_dir 为临时目录不读父目录 review；损坏与未生效留痕；去重后按文件名页码回绑
+        import qa
+        parent_out = os.path.join(self.root, "out")
+        os.makedirs(parent_out, exist_ok=True)
+        jsonio.write(os.path.join(parent_out, "toc_overrides.json"),
+                     dict(version=1, items=[dict(ei=0, orig_title="开卷", action="rename", title="被外部篡改")]))
+        tmp_out = tempfile.mkdtemp(prefix="bookflow-bench-")
+        self.addCleanup(lambda: os.path.isdir(tmp_out) and __import__("shutil").rmtree(tmp_out, ignore_errors=True))
+        self.page(1, line("目录"), line("开卷 /1", 320))
+        self.page(2, line("开卷"), line("正文。", 350))
+        md_iso, rep_iso = layout.build(self.src, {"out_dir": tmp_out})[0:2]
+        self.assertIn("开卷", md_iso)
+        self.assertNotIn("被外部篡改", md_iso)
+
+        # M16/M17: 损坏 JSON 与未生效条目记入 review_warnings
+        with open(paths.toc_overrides_path(self.root), "w", encoding="utf-8") as f:
+            f.write("{broken")
+        jsonio.write(paths.note_bindings_path(self.root),
+                     dict(version=1, items=[dict(key="不存在的注", body_page=2, body_y0=250)]))
+        _md_w, rep_w = self.build()
+        kinds = {w["kind"] for w in rep_w["review_warnings"]}
+        self.assertIn("parse_error", kinds)
+        self.assertIn("note", kinds)
+        os.remove(paths.toc_overrides_path(self.root))
+        os.remove(paths.note_bindings_path(self.root))
+
+        # M22 + M19: 3 页重复触发去重后，p-006 被清洗成 idx=3，但孤立脚注页码与绑定必须保持 PDF 页 6
+        for n in (3, 4, 5):
+            self.page(n, line("重复的空白或广告页，触发去重。", 250))
+        self.page(6, line("目标正文在这里。", 250), line("①跨去重页孤立注。", 900, "footnote"))
+        _, rep_d = self.build()
+        orph = rep_d["notes"]["orphan_detail"][0]
+        self.assertEqual(orph["page"], 6)
+        jsonio.write(paths.note_bindings_path(self.root),
+                     dict(version=1, items=[dict(key=orph["key"], body_page=6, body_y0=250)]))
+        md_d, rep_d2 = self.build()
+        self.assertIn("目标正文在这里。[^fn1]", md_d)
+        self.assertEqual(rep_d2["notes"]["linked"], 1)
+
+        # M19: has_confidence=False 时 qa.run 标记 low_score_applicable=False 且不报低置信误导
+        doc6 = pagedoc.read(os.path.join(self.src, "p-006.png.json"))
+        doc6["has_confidence"] = False
+        pagedoc.write(os.path.join(self.src, "p-006.png.json"), doc6)
+        q_res = qa.run(md_d, [dict(idx=0, has_confidence=False)], {0: []}, 25.0, 30.0)
+        self.assertFalse(q_res["low_score_applicable"])
+        self.assertIn("不适用", qa.to_text(q_res))
+
 
 class TestBindingsApi(ServerCase):
     def setUp(self):
@@ -213,19 +281,45 @@ class TestBindingsApi(ServerCase):
 
     def test_star_note_continuation_leading_star_only_non_para_start(self):
         import layout.notes as notes_mod
+        # M14: 非段首且上一行未收句时行首 * 才算星号注；上一行已收句的列表项 * 不被误连
         p_cont = {"idx": 0, "w": 1000, "h": 1400, "lines": [
             dict(line("约瑟夫·德·迈斯特（Joseph de Maistre）", y=100), para_start=True),
             line("* 认为这种联系包含着专制权力的机制。", y=140),
             dict(line("* 德·迈斯特，法国思想家。", y=900, region="footnote"), para_start=True),
         ]}
-        p_list = {"idx": 1, "w": 1000, "h": 1400, "lines": [
+        p_list_para = {"idx": 1, "w": 1000, "h": 1400, "lines": [
             dict(line("本页引言。", y=100), para_start=True),
             dict(line("* 第一条项目符号列表。", y=140), para_start=True),
             dict(line("* 真正的脚注但正文漏了星号。", y=900, region="footnote"), para_start=True),
         ]}
-        cleaned = {0: p_cont["lines"][:2], 1: p_list["lines"][:2]}
-        star_notes, subs = notes_mod.extract_star_notes([p_cont, p_list], cleaned, 25.0, 30.0)
+        p_list_after_end = {"idx": 2, "w": 1000, "h": 1400, "lines": [
+            dict(line("第一段正文，句末已有星号*。", y=100), para_start=True),
+            line("* 这是一条项目符号列表项，不是注释。", y=140),
+            dict(line("* 注文一。", y=900, region="footnote"), para_start=True),
+            dict(line("** 注文二。", y=940, region="footnote"), para_start=True),
+        ]}
+        cleaned = {0: p_cont["lines"][:2], 1: p_list_para["lines"][:2], 2: p_list_after_end["lines"][:2]}
+        star_notes, subs = notes_mod.extract_star_notes(
+            [p_cont, p_list_para, p_list_after_end], cleaned, 25.0, 30.0)
         self.assertIn(0, star_notes)
         self.assertEqual(len(star_notes[0]), 1)
         self.assertIn((0, 1), subs)
         self.assertNotIn(1, star_notes)
+        self.assertNotIn(2, star_notes)
+
+    def test_concurrent_toc_and_note_saves_use_file_lock(self):
+        import concurrent.futures
+        # M21: 并发保存不同 ei / 不同 key，走文件锁后不得丢失更新
+        def save_toc(ei):
+            return self.jreq("POST", self.url + "toc/override",
+                             dict(ei=ei, orig_title="T%d" % ei, action="rename", title="N%d" % ei))
+        def save_note(i):
+            return self.jreq("POST", self.url + "notes/bind",
+                             dict(action="bind", key="p1|-|n%d" % i, body_page=1, body_y0=100 + i))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            res_toc = list(pool.map(save_toc, range(6)))
+            res_note = list(pool.map(save_note, range(6)))
+        self.assertTrue(all(st == 200 for st, _ in res_toc + res_note))
+        rep = self.jreq("GET", self.url + "report")[1]
+        self.assertEqual(len(rep["toc"]["overrides"]), 6)
+        self.assertEqual(len(rep["notes"]["bindings"]), 6)

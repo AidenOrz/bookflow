@@ -185,9 +185,12 @@ def dedupe_pages(pages, min_dup=3):
 
 def build(src=None, meta=None):
     meta = meta or {}
-    review = meta.get("review_dir")
-    if not review and meta.get("out_dir"):
-        review = paths.review_dir(os.path.dirname(os.path.abspath(meta["out_dir"])))
+    review = meta.get("review_dir") if "review_dir" in meta else None
+    if "review_dir" not in meta and meta.get("out_dir"):
+        out_abs = os.path.abspath(meta["out_dir"])
+        if os.path.basename(out_abs) in ("report", "out"):
+            review = paths.review_dir(os.path.dirname(out_abs))
+    review_warnings = []
 
     def review_items(name):
         path = review and os.path.join(review, name)
@@ -195,9 +198,17 @@ def build(src=None, meta=None):
             return []
         try:
             data = jsonio.read(path)
-        except (ValueError, OSError):
+        except (ValueError, OSError) as exc:
+            msg = "人工覆写文件 %s 读取失败，已忽略（%s）" % (name, exc)
+            print("  警告：" + msg)
+            review_warnings.append({"kind": "parse_error", "file": name, "reason": msg})
             return []
-        return data.get("items") if isinstance(data, dict) and isinstance(data.get("items"), list) else []
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            msg = "人工覆写文件 %s 格式异常（缺少 items 列表），已忽略" % name
+            print("  警告：" + msg)
+            review_warnings.append({"kind": "invalid_schema", "file": name, "reason": msg})
+            return []
+        return data["items"]
 
     if src is None:
         src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ocr")
@@ -291,7 +302,8 @@ def build(src=None, meta=None):
                 _, extra_hits = match_entries(pages, cleaned, renamed, toc_ids, bw, bh, offset)
             occupied = {m["pos"] for m in matched}
             matched.extend(m for m in extra_hits if m["ei"] in retry and m["pos"] not in occupied)
-        matched = apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides)
+        matched = apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides,
+                                      unapplied=review_warnings)
     toc_unmatched = unmatched_entries(pages, cleaned, entries, matched, toc_ids, bw, bh, offset, overrides)
     start = 0
     if meta.get("drop_front", True) and matched and matched[0]["level"] == 1:
@@ -326,7 +338,12 @@ def build(src=None, meta=None):
             subs[key] = [(s, e, remap.get(nid, nid)) for s, e, nid in v]
     bindings = review_items("note_bindings.json")
     if bindings:
-        apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings)
+        apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings,
+                            unapplied=review_warnings)
+    if review_warnings:
+        for w in review_warnings[:10]:
+            if w.get("kind") in ("toc", "note"):
+                print("  警告：人工覆写未生效（%s）：%s" % (w["kind"], w.get("reason")))
     orphan_detail, orphan_by_reason = classify_orphans(pages, notes, orphan, cleaned, bw, bh)
     # 图 / 表：不再静默丢弃。plan_regions 决定「插在哪、吃掉哪些行」，
     # emit_images 负责真正把插图裁出来落盘。两者都只在页 JSON 带 regions 字段
@@ -403,6 +420,7 @@ def build(src=None, meta=None):
         "notes": {"total": n_notes, "linked": n_linked,
                   "orphan": len(orphan_detail), "pages": len(notes),
                   "orphan_by_reason": orphan_by_reason, "orphan_detail": orphan_detail},
+        "review_warnings": review_warnings,
         # 图 / 表降级的明细：裁了几张、并了几块表、各自吃掉多少行。
         # 这几项是「这次成书为什么和图版对得上」的唯一证据，必须进 report。
         "regions": {

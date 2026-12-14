@@ -152,6 +152,9 @@ def parse_toc(pages, cleaned, bw, bh, toc_ids):
             title = re.sub(r"[\s…·.．]+$", "", title).strip(" 、，,.．·:：-—")
             x0 = title_parts[0][0] if title_parts else 0
             if not title:
+                if page_no is not None and pend is not None:
+                    entries.append(_mk_entry(pend, page_no, W, p["idx"]))
+                    pend = None
                 continue
             # 「目 录」两个大字常被 OCR 拆成两行/两块，且字号大到会被单独聚成一行。
             # 它们不是条目，留着会把下一条真正条目标题粘成「目序…牟钟鉴」。
@@ -434,6 +437,14 @@ def aligned_overrides(entries, overrides):
                 yield hits[0], item
 
 
+def _file_page_of(pages, pi):
+    if 0 <= pi < len(pages):
+        no = _page_file_no(pages[pi])
+        if no is not None:
+            return no
+    return pi + 1
+
+
 def unmatched_entries(pages, cleaned, entries, matched, toc_ids, bw, bh, offset=None, overrides=None):
     """未落到正文的目录项及可供人工绑定的前三个位置。"""
     done = {m["ei"] for m in matched}
@@ -484,8 +495,8 @@ def unmatched_entries(pages, cleaned, entries, matched, toc_ids, bw, bh, offset=
             sc = ratio + 0.2 * titled + 0.25 * heading_score(L, bw, bh) + 0.15 * near
             why = ("同名标题" if ratio == 1 else "标题区高度相似" if titled else
                    "印刷页码附近相似" if near else "正文标题相似")
-            candidates.append({"page": pi + 1, "line": li, "y0": L.get("y0"), "text": L["t"],
-                               "score": round(sc, 3), "why": why})
+            candidates.append({"page": _file_page_of(pages, pi), "line": li, "y0": L.get("y0"),
+                               "text": L["t"], "score": round(sc, 3), "why": why})
         candidates.sort(key=lambda c: -c["score"])
         out.append({"ei": ei, "title": e["title"], "level": e.get("level", 1),
                     "printed_page": printed, "status": "keep_unmatched" if ei in kept else "unmatched",
@@ -493,22 +504,48 @@ def unmatched_entries(pages, cleaned, entries, matched, toc_ids, bw, bh, offset=
     return out
 
 
-def apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides):
-    """保留已命中标题的位置；人工绑定优先于同位置的自动匹配。"""
+def apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides, unapplied=None):
+    """保留已命中标题的位置；允许同位置多级标题共存并记录未生效覆写。"""
     by_ei = {m["ei"]: m for m in matched}
     pos_of = {pl: k for k, pl in enumerate(stream)}
-    for ei, item in aligned_overrides(entries, overrides):
+    by_file_no = {}
+    for p in pages or ():
+        no = _page_file_no(p)
+        if no is not None:
+            by_file_no[no] = p["idx"]
+    items_raw = overrides.get("items", []) if isinstance(overrides, dict) else (overrides or [])
+    for item in items_raw:
+        if not isinstance(item, dict) or type(item.get("ei")) is not int:
+            if unapplied is not None:
+                unapplied.append({"kind": "toc", "reason": "目录覆写条目格式无效", "item": item})
+            continue
+        raw_ei, orig = item["ei"], item.get("orig_title")
+        if 0 <= raw_ei < len(entries) and (not orig or entries[raw_ei]["title"] == orig):
+            ei = raw_ei
+        elif orig:
+            hits = [i for i, ent in enumerate(entries) if ent["title"] == orig]
+            if len(hits) != 1:
+                if unapplied is not None:
+                    unapplied.append({"kind": "toc", "ei": raw_ei, "title": orig,
+                                      "reason": "目录条目已变动且无法按原题名唯一对齐"})
+                continue
+            ei = hits[0]
+        else:
+            if unapplied is not None:
+                unapplied.append({"kind": "toc", "ei": raw_ei, "reason": "目录序号越界"})
+            continue
+
         e = entries[ei]
-        if item["action"] == "keep_unmatched":
+        if item.get("action") == "keep_unmatched":
             continue
         title = item.get("title") or e["title"]
         level = item.get("level", e.get("level", 1))
-        if item["action"] == "rename":
+        if item.get("action") == "rename":
             e.update(title=title, level=level)
             if ei in by_ei:
                 by_ei[ei].update(title=title, level=level, authoritative=True)
             continue
-        pi = item["page"] - 1
+        pi = by_file_no.get(item["page"], item["page"] - 1)
         rows = cleaned.get(pi, [])
         y0 = item.get("y0")
         if not rows:
@@ -521,16 +558,16 @@ def apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides):
                 li = max(range(len(rows)), key=lambda j: SequenceMatcher(None, norm(rows[j]["t"]), tgt).ratio())
             pos = pos_of.get((pi, li))
         if pos is None:
+            if unapplied is not None:
+                unapplied.append({"kind": "toc", "ei": ei, "title": title, "page": item.get("page"),
+                                  "reason": "指定页未落入正文流，目录绑定未生效"})
             continue
         pi, li = stream[pos]
         e.update(title=title, level=level)
         by_ei[ei] = {"ei": ei, "title": title, "level": level, "printed_page": e.get("page"),
                      "page": pi, "line": li, "pos": pos, "body_text": cleaned[pi][li]["t"],
                      "authoritative": True, "manual": True, "score": 1.0}
-    result = sorted(by_ei.values(), key=lambda m: m["pos"])
-    # 书签的分部与章允许共用一行，未人工绑定的位置保持原样。
-    bound = {m["pos"]: m for m in result if m.get("manual")}
-    return [m for m in result if bound.get(m["pos"], m) is m]
+    return sorted(by_ei.values(), key=lambda m: (m["pos"], m["ei"]))
 
 
 def _page_file_no(p):

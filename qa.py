@@ -186,13 +186,18 @@ def run(md, pages, cleaned, bw, bh):
     if dash_warn:
         cnt["DASH_SUSPECT"] = 1
     text = CJK.findall(md)
+    has_conf = any(p.get("has_confidence", True) is not False for p in pages)
+    low_score = [x for x in pg if x[0] == "LOW_SCORE"][:40] if has_conf else []
+    if not has_conf:
+        cnt.pop("LOW_SCORE", None)
     fn_refs, fn_defs = _note_refs_and_defs(md)
     report = {
         "pages": len(pages),
         "cjk_chars": len(text),
         "total_chars": len(md),
         "issue_counts": dict(cnt),
-        "low_score": [x for x in pg if x[0] == "LOW_SCORE"][:40],
+        "low_score_applicable": has_conf,
+        "low_score": low_score,
         "short_lines": [x for x in pg if x[0] == "SHORT_LINE"][:40],
         "sparse_pages": [x for x in pg if x[0] in ("SPARSE_PAGE", "EMPTY_PAGE")],
         "para_issues": par[:60],
@@ -230,10 +235,12 @@ def to_text(rep):
         L.append("可疑短行（前 40）:")
         for k, p, t in rep["short_lines"]:
             L.append("   p%03d %r" % (p + 1, t))
-    if rep["low_score"]:
+    if rep.get("low_score"):
         L.append("低置信行（前 40）:")
         for k, p, t in rep["low_score"]:
             L.append("   p%03d %s" % (p + 1, t))
+    elif rep.get("low_score_applicable") is False:
+        L.append("低置信行检测：不适用（当前 OCR 引擎未提供逐行置信度）")
     if rep["para_issues"]:
         L.append("段落异常（前 60）:")
         for k, i, t in rep["para_issues"]:

@@ -107,6 +107,7 @@ def run_benchmark(work_root, mode="work"):
             "author": book_meta["author"],
             "publisher": book_meta["publisher"],
             "out_dir": tmp_dir,
+            "review_dir": "",
         }
         if os.path.isdir(pages_dir):
             build_meta["pages_dir"] = pages_dir

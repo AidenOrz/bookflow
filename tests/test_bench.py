@@ -107,6 +107,14 @@ class TestBenchFixtureAndMetrics(unittest.TestCase):
             diff = self._run_main_json(["--fixture", "--json", "--compare", mp])
             self.assertEqual(diff["compare"]["delta"]["cjk_chars"], 10)
 
+    def test_fixture_deterministic_metrics(self):
+        """连续跑两次 --fixture --json，除耗时外全部结构指标必须完全一致。"""
+        r1 = self._run_main_json(["--fixture", "--json"])
+        r2 = self._run_main_json(["--fixture", "--json"])
+        for k in ("pages", "cjk_chars", "toc_entries", "matched",
+                  "notes", "regions", "qa_counts", "epub"):
+            self.assertEqual(r1[k], r2[k], msg=k)
+
     def test_calls_utf8_stdio_and_error_codes(self):
         """main() 必须调用 stdio.utf8_stdio()，非法参数返回非零退出码。"""
         with mock.patch.object(bench.stdio, "utf8_stdio") as m_utf8:

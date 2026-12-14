@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--title", default="")
     ap.add_argument("--author", default="")
     ap.add_argument("--publisher", default="")
+    ap.add_argument("--review-dir", default=None)
     ap.add_argument("--conservative-fix", action="store_true",
                     help="形近字一律只出候选、正文不动。默认会改（排除表的已知漏洞已补），"
                          "遇到没见过的排版或要逐条人工过 fix_candidates 时用这个")
@@ -38,6 +39,8 @@ def main():
     #  epub3 才能按相对路径把 images/fig-*.png 一起打进包）。
     meta = {"title": a.title, "author": a.author, "publisher": a.publisher,
             "out_dir": a.out}
+    if a.review_dir is not None:
+        meta["review_dir"] = a.review_dir
     md, rep, cleaned, pages = layout.build(a.src, meta)
     md, fixed, fix_detail = fix.apply(md, conservative=a.conservative_fix)
     q = qa.run(md, pages, cleaned, rep["bw"], rep["bh"])

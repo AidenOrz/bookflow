@@ -916,30 +916,36 @@ def save_toc_override(run_root, body):
     ei, action = body.get("ei"), body["action"]
     if type(ei) is not int or ei < 0:
         raise ValueError("ei 必须为非负整数")
-    items = [o for o in load_toc_overrides(run_root) if o["ei"] != ei]
+    new_item = None
     if action != "clear":
         orig = body.get("orig_title", "")
         if not isinstance(orig, str):
             raise ValueError("orig_title 必须为字符串")
-        item = {"ei": ei, "orig_title": orig, "action": action}
+        new_item = {"ei": ei, "orig_title": orig, "action": action}
         if action == "bind":
             page, y0 = body.get("page"), body.get("y0")
             if type(page) is not int or page < 1:
                 raise ValueError("page 必须为正整数")
             if y0 is not None and (type(y0) not in (float, int) or not math.isfinite(y0)):
                 raise ValueError("y0 必须为数值或 null")
-            item.update(page=page, y0=y0)
+            new_item.update(page=page, y0=y0)
         if action == "rename" or "title" in body:
             if not isinstance(body.get("title"), str) or not body["title"].strip():
                 raise ValueError("title 必须为非空字符串")
-            item["title"] = body["title"].strip()
+            new_item["title"] = body["title"].strip()
         if "level" in body:
             if type(body["level"]) is not int or body["level"] < 1:
                 raise ValueError("level 必须为正整数")
-            item["level"] = body["level"]
-        items.append(item)
+            new_item["level"] = body["level"]
+
     paths.review_dir(run_root, create=True)
-    jsonio.write(paths.toc_overrides_path(run_root), {"version": 1, "items": items}, indent=2)
+    target = paths.toc_overrides_path(run_root)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with dec.locked(target):
+        items = [o for o in load_toc_overrides(run_root) if o.get("ei") != ei]
+        if new_item is not None:
+            items.append(new_item)
+        jsonio.write(target, {"version": 1, "items": items}, indent=2)
     return {"ok": True, "items": items}
 
 
@@ -949,26 +955,32 @@ def save_note_binding(run_root, body):
     key = body.get("key")
     if not isinstance(key, str) or not key.strip():
         raise ValueError("key 必须为非空字符串")
-    items = [b for b in load_note_bindings(run_root) if b["key"] != key]
+    new_item = None
     if body["action"] == "bind":
         page, y0 = body.get("body_page"), body.get("body_y0")
         if type(page) is not int or page < 1:
             raise ValueError("body_page 必须为正整数")
         if type(y0) not in (float, int) or not math.isfinite(y0):
             raise ValueError("body_y0 必须为数值")
-        item = {"key": key, "body_page": page, "body_y0": y0}
+        new_item = {"key": key, "body_page": page, "body_y0": y0}
         if "page" in body:
             if type(body["page"]) is not int or body["page"] < 1:
                 raise ValueError("page 必须为正整数")
-            item["page"] = body["page"]
+            new_item["page"] = body["page"]
         for field in ("mark", "text_prefix", "after_text"):
             if field in body:
                 if not isinstance(body[field], str):
                     raise ValueError("%s 必须为字符串" % field)
-                item[field] = body[field]
-        items.append(item)
+                new_item[field] = body[field]
+
     paths.review_dir(run_root, create=True)
-    jsonio.write(paths.note_bindings_path(run_root), {"version": 1, "items": items}, indent=2)
+    target = paths.note_bindings_path(run_root)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with dec.locked(target):
+        items = [b for b in load_note_bindings(run_root) if b.get("key") != key]
+        if new_item is not None:
+            items.append(new_item)
+        jsonio.write(target, {"version": 1, "items": items}, indent=2)
     return {"ok": True, "items": items}
 
 
