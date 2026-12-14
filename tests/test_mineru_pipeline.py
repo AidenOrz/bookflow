@@ -183,16 +183,24 @@ class TestMinerU(unittest.TestCase):
         self.assertIn("无法校验是否全本", buf.getvalue())
 
     def test_toc_para_start_only_first_row(self):
-        """M18：toc 块只有首条伪行带 para_start，续行不带；页码仍随条目保留。"""
+        """M18：toc 块只有首条伪行带 para_start，不篡改坐标，且紧凑目录仍逐条保留印刷页码。"""
+        import layout
         entries = [{"type": "text", "content": [{"type": "text", "content": t}]}
-                   for t in ("第一章 起源", "第二章 发展", "第三章 结论")]
+                   for t in ("第一章 起源 …… 1", "第二章 发展 …… 12", "第三章 结论 …… 25")]
         doc = middle([block("index", entries, .01, .09)])
         d = mineru.convert(doc)[1]
         toc = [L for L in d["lines"] if L["region"] == "toc"]
         self.assertEqual(len(toc), 3)
         self.assertTrue(toc[0]["para_start"])
         self.assertFalse(any(L.get("para_start") for L in toc[1:]))
-        self.assertTrue(all("章" in L["t"] for L in toc))
+        # 坐标保持在原始区块高度内，单调递增且不越底
+        self.assertTrue(all(toc[i]["y0"] < toc[i + 1]["y0"] for i in range(len(toc) - 1)))
+        self.assertLessEqual(toc[-1]["y1"], d["h"])
+        # 即使行距远小于 0.6*bh（模拟 hegel 紧凑目录），parse_toc 仍按同块逐条切出页码
+        p = dict(d, idx=0)
+        parsed = layout.parse_toc([p], {0: toc}, 40.0, 200.0, {0})
+        self.assertEqual([(e["title"], e["page"]) for e in parsed],
+                         [("第一章 起源", 1), ("第二章 发展", 12), ("第三章 结论", 25)])
 
     def test_crop_source_order_and_failure_trace(self):
         """M7：兜底顺序来自 textlayer_ops；ocr_dir 抛异常必须留痕。"""
@@ -220,18 +228,36 @@ class TestMinerU(unittest.TestCase):
         self.assertIn("警告", buf.getvalue())
 
     def test_crop_reads_manifest_text_layer(self):
-        """M7：manifest.params.text_layer=only 时 crop 与 md 选源一致（只读 ocr_text）。"""
+        """M7：manifest.params.text_layer=only/off 时 crop 严格与 active_dirs 隔离，不越界兜底。"""
         from bookflow_lib.textlayer_ops import active_dirs
         Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-001.png")
+        Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-002.png")
         self.page("ocr_text", "textlayer", ["文字层文本"])
         self.page("ocr_layout", "rapidocr", ["布局版"])
+        # ocr_layout 额外有 p-002，ocr_text 没有 p-002
+        pagedoc.write(os.path.join(paths.ocr_dir(self.work, "ocr_layout"), "p-002.png.json"),
+                      pagedoc.stamp(dict(name="p-002.png", w=1000, h=1000,
+                                         lines=[dict(t="仅布局版", x0=50, x1=950, y0=200, y1=240)]),
+                                    pagedoc.producer("rapidocr")))
         manifest.set_params(self.work, text_layer="only")
         png, why = crop_png(self.work, "p-001.png", 200, context=0)
         self.assertEqual(why, "")
         self.assertIsNotNone(png)
         with Image.open(io.BytesIO(png)):
             pass
-        # 选源顺序必须与 active_dirs 一致：only 下只应有 ocr_text 排第一
+        # only 模式下 ocr_text 缺 p-002：绝不能静默越界去切 ocr_layout 的 p-002
+        png_miss, _why_miss = crop_png(self.work, "p-002.png", 200, context=0)
+        self.assertIsNone(png_miss)
+        # off 模式下只有 ocr_text 有 p-003：绝不能越界去切 ocr_text
+        Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-003.png")
+        pagedoc.write(os.path.join(paths.ocr_dir(self.work, "ocr_text"), "p-003.png.json"),
+                      pagedoc.stamp(dict(name="p-003.png", w=1000, h=1000,
+                                         lines=[dict(t="仅文字层", x0=50, x1=950, y0=200, y1=240)]),
+                                    pagedoc.producer("textlayer")))
+        manifest.set_params(self.work, text_layer="off")
+        png_off, _why_off = crop_png(self.work, "p-003.png", 200, context=0)
+        self.assertIsNone(png_off)
+        manifest.set_params(self.work, text_layer="only")
         from webui.views import _bf_args
         self.assertEqual(active_dirs(_bf_args(self.work)), ("ocr_text",))
 

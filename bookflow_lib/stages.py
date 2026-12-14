@@ -295,25 +295,24 @@ def _merge_keep_status(old_doc, new_doc):
                     e[fld] = old[fld]
             e["status"] = "invalid"
             continue
-        if old_v != "?" or old.get("status") in _HUMAN_STATUSES or old.get("conflict_locked"):
-            e["verdict"] = old_v
-            e["replacement"] = old.get("replacement")
-            e["note"] = old.get("note") or ""
-        if e.get("verdict") == "C" and not e.get("replacement"):
-            e["verdict"], e["replacement"] = "?", None
-        # A/B 一侧换了文本，旧判定的依据就没了。这条判据必须**只看 A/B 是否变**，
-        # 不能挂在 `old.status in _HUMAN_STATUSES` 下面：submit() 写完盘、apply 之前
-        # 人工判定的 status 还是 "pending"，那才是最需要保护的一类条目——实测上一版
-        # 修复漏了它，换引擎重跑 verify 后人工判的 B 仍留着，下次 apply 会把该行
-        # 整行覆盖成另一侧（文字层）的文本。verdict=C 是人工手写的整行替换，
-        # 不依赖 A/B，按既有测试的约定保留。
         text_changed = ((old.get("A") or "") != (e.get("A") or "")
                         or (old.get("B") or "") != (e.get("B") or ""))
-        if text_changed and old_v in ("A", "B"):
+        if old_v != "?" or old.get("status") in _HUMAN_STATUSES or old.get("conflict_locked"):
+            # A/B 一侧换了文本，旧判定的依据就没了。这条判据必须**只看 A/B 是否变**，
+            # 不能挂在 `old.status in _HUMAN_STATUSES` 下面（submit() 写完盘到 apply 之前
+            # 人工判定的 status 还是 "pending"）；且重置时**保留新条目的 note**，不能把
+            # 旧词频/旧备注覆盖进来，否则下次快采会按旧词频把反转后的 A/B 再次判错。
+            # verdict=C 是人工手写的整行替换，不依赖 A/B，按既有测试的约定保留。
+            if text_changed and old_v in ("A", "B"):
+                e["verdict"], e["replacement"] = "?", None
+            else:
+                e["verdict"] = old_v
+                e["replacement"] = old.get("replacement")
+                e["note"] = old.get("note") or ""
+        if e.get("verdict") == "C" and not e.get("replacement"):
             e["verdict"], e["replacement"] = "?", None
         if old.get("status") in _HUMAN_STATUSES:
-            if (old.get("A") or "") == (e.get("A") or "") and \
-                    (old.get("B") or "") == (e.get("B") or ""):
+            if not text_changed:
                 e["status"] = old["status"]
             else:
                 e["status"] = "pending"

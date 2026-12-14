@@ -125,54 +125,6 @@ def _page_doc(name, w, h, blocks, ver):
     return pagedoc.stamp(d, pagedoc.producer("mineru", ver), has_confidence=False)
 
 
-def _layout_bh(pages):
-    """与 layout.metrics 同口径的版面行高估计（整行且 >=15 字的行高中位数）。
-
-    去掉 toc 续行的 para_start 后，相邻目录伪行是否被 parse_toc 聚成同一视觉行
-    就只剩几何判据（0.6*bh）。这里直接按 layout 的口径估算 bh，避免两处阈值分叉。
-    """
-    hs = []
-    for d in pages:
-        W = d["w"]
-        for L in d["lines"]:
-            if (L["x1"] - L["x0"]) > 0.45 * W and len(L["t"]) >= 15:
-                hs.append(L["y1"] - L["y0"])
-    return median(hs) if hs else 30.0
-
-
-def _separate_toc_rows(pages):
-    """目录伪行拉开到 > 0.6*bh 的间距，保证去掉续行 para_start 后不被误聚类。
-
-    为什么需要这一步：MinerU 的 index 块按块高均分伪行（0.75*line_h）。实测
-    hegel 目录行距 93.0，而 layout 估出的 bh 是 159.2，0.6*bh=95.5——只改
-    para_start 会让相邻条目粘连，目录条目与印刷页码一起减少。这里只改伪行的
-    y0/y1（保持行高），间距用 0.601*bh 留一点浮点余量，且不越出页底。
-    """
-    if not pages:
-        return
-    step = 0.601 * _layout_bh(pages)
-    for d in pages:
-        H = d["h"]
-        groups = {}
-        for L in d["lines"]:
-            if L.get("region") == "toc":
-                groups.setdefault(L.get("block_idx"), []).append(L)
-        for grp in groups.values():
-            if len(grp) < 2:
-                continue
-            grp.sort(key=lambda L: L["y0"])
-            if grp[1]["y0"] - grp[0]["y0"] >= step:
-                continue
-            y = grp[0]["y0"]
-            h0 = grp[0]["y1"] - grp[0]["y0"]
-            for L in grp:
-                if y + h0 > H:
-                    break
-                L["y0"] = round(y, 1)
-                L["y1"] = round(min(y + h0, H), 1)
-                y += step
-
-
 def convert(doc, pages_dir=None, limit_pages=0):
     """返回 {从 1 开始的页号: pagedoc}。优先对齐渲染页图的文件名和实际像素尺寸。"""
     images = page_image_index(pages_dir=pages_dir) if pages_dir else {}
@@ -193,7 +145,6 @@ def convert(doc, pages_dir=None, limit_pages=0):
         else:
             raise ValueError("第 %d 页没有页图或 PDF 页面尺寸" % no)
         result[no] = _page_doc(name, w, h, page["blocks"], ver)
-    _separate_toc_rows(list(result.values()))
     return result
 
 

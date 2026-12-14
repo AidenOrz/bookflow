@@ -82,18 +82,20 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
         # 切图直接 500。
         warn = "选源失败，已退回 textlayer_ops 常量顺序：%s" % (str(e).splitlines()[0] if str(e) else type(e).__name__)
         sys.stderr.write("警告：" + warn + "\n")
-    # 兜底顺序直接取 textlayer_ops 的唯一事实源常量，不再手抄第四套顺序；
-    # MinerU 书按 MINERU_DIRS（ocr_mineru 在 ocr_text/ocr_layout 之前）。
-    try:
-        from bookflow_lib.textlayer_ops import OCR_DIRS, MINERU_DIRS, uses_mineru
-        fallback = MINERU_DIRS if (args is not None and uses_mineru(args)) else OCR_DIRS
-    except (SystemExit, Exception):
-        fallback = ("ocr_layout", "ocr_merged", "ocr_mineru", "ocr_text", "ocr_fix", "ocr")
-    # 注意循环变量别复用上面的 name（页文件名）：否则后面 dec.page_path(d, name)
-    # 会拿到目录名 "ocr" 而不是 "p-001.png"，直接报「页内 y0 附近没有行」。
-    for dname in fallback:
-        if dname not in search_dirs:
-            search_dirs.append(dname)
+    # 兜底顺序只在选源失败（或未能得到任何候选目录）时启用：
+    # 正常路径下 active_dirs(args) 已按 text_layer=only/off/verify 与 MinerU 引擎
+    # 过滤出合法源，绝不能在后面无条件追加整份 OCR_DIRS 把隔离击穿。
+    if warn or not search_dirs:
+        try:
+            from bookflow_lib.textlayer_ops import OCR_DIRS, MINERU_DIRS, uses_mineru
+            fallback = MINERU_DIRS if (args is not None and uses_mineru(args)) else OCR_DIRS
+        except (SystemExit, Exception):
+            fallback = ("ocr_layout", "ocr_merged", "ocr_mineru", "ocr_text", "ocr_fix", "ocr")
+        # 注意循环变量别复用上面的 name（页文件名）：否则后面 dec.page_path(d, name)
+        # 会拿到目录名 "ocr" 而不是 "p-001.png"，直接报「页内 y0 附近没有行」。
+        for dname in fallback:
+            if dname not in search_dirs:
+                search_dirs.append(dname)
     if prefer_src and os.path.basename(os.path.normpath(str(prefer_src))):
         ps = os.path.basename(os.path.normpath(str(prefer_src)))
         search_dirs = [ps] + [s for s in search_dirs if s != ps]

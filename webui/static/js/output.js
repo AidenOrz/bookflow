@@ -1123,6 +1123,22 @@ export function mount(ctx) {
         : null
     ));
 
+    const revWarnings = Array.isArray(rep && rep.review_warnings) ? rep.review_warnings : [];
+    if (revWarnings.length) {
+      const box = el("div", { class: "banner banner-warn", style: { margin: "10px 14px 0" } },
+        el("div", { class: "strong", text: "人工覆写 / 页码解析留痕（" + revWarnings.length + " 条未生效）" })
+      );
+      revWarnings.slice(0, 10).forEach((w) => {
+        const kind = (w && w.kind) ? "[" + w.kind + "] " : "";
+        const reason = (w && w.reason) || (w && w.file) || JSON.stringify(w || {});
+        box.appendChild(el("div", { class: "xs", text: kind + reason }));
+      });
+      if (revWarnings.length > 10) {
+        box.appendChild(el("div", { class: "xs faint", text: "其余 " + (revWarnings.length - 10) + " 条见 report.json 的 review_warnings。" }));
+      }
+      qaHost.appendChild(box);
+    }
+
     // 全量计数按类型铺一排：人一眼就知道"这 60 条明细之外还有什么"。
     const kindKeys = Object.keys(allCounts).filter((k) => Number(allCounts[k]) > 0);
     if (kindKeys.length) {

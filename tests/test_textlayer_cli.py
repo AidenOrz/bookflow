@@ -421,17 +421,21 @@ class TestMergeKeepStatus(unittest.TestCase):
         old = {"version": 1, "source": {}, "match": {},
                "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
                               "A": "甲", "B": "乙", "verdict": "B",
-                              "replacement": None, "level": "L1", "note": "人工判的",
+                              "replacement": None, "level": "L1",
+                              "note": "disagree；A「甲」最强词频 0 / B「乙」最强词频 90000",
                               "status": "pending", "by": "人:小王"}]}
         new = {"version": 1, "source": {}, "match": {},
                "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
                               "A": "乙", "B": "甲", "verdict": "?",
-                              "replacement": None, "level": "L1", "note": "",
+                              "replacement": None, "level": "L1",
+                              "note": "disagree；A「乙」最强词频 90000 / B「甲」最强词频 0",
                               "status": "pending"}]}
         e = bookflow._merge_keep_status(old, new)["decisions"][0]
         self.assertEqual(e["verdict"], "?", "pending 状态的人工 B 也必须重置")
         self.assertIsNone(e["replacement"])
         self.assertEqual(e["by"], "人:小王", "署名要保留，人才能认出这条曾被判过")
+        self.assertIn("A「乙」最强词频 90000", e["note"],
+                      "重置后必须保留新条目的 note，不能残留旧词频导致快采反转误判")
 
     def test_human_veto_survives_machine_question(self):
         """人工否决(A) + 机器这次判不出(?) -> 仍是 A，不能被降级成 ?。"""

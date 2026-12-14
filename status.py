@@ -454,6 +454,7 @@ def _qa(root):
         "dashes": q.get("dashes") or {},
         "low_score_applicable": q.get("low_score_applicable", True),
         "src": (rep_params.get("src") or "").strip(),
+        "review_warnings": rep.get("review_warnings") or lay.get("review_warnings") or [],
     }
     # 脚注锚定率：layout.notes 是"连上/孤立"，qa.notes 是"引用/定义是否闭合"。
     # 两个都报，因为它们的失败方式不同：前者是漏连（可接受），后者是断链（不可接受）。
@@ -822,6 +823,14 @@ def collect(run_id, repo=None, with_doctor=False):
         problems.append({"level": "warn", "kind": "dash",
                          "say": "「一一」%d 处 / 「——」%d 处，疑为破折号被认成两个「一」"
                                 % (dashes["yi"], dashes["dash"])})
+    rev_warns = (qa_state.get("stored") or {}).get("review_warnings") or []
+    if rev_warns:
+        sample_reason = (rev_warns[0].get("reason") or rev_warns[0].get("kind") or "") if isinstance(rev_warns[0], dict) else str(rev_warns[0])
+        problems.append({
+            "level": "warn", "kind": "review_warning",
+            "say": "人工覆写或页码解析存在 %d 条未生效告警（首条：%s）"
+                   % (len(rev_warns), _one_line(sample_reason, 72)),
+        })
 
     # 4) 阻塞：**必经阶段** failed，或下一步必经阶段现在跑不了（can_run=false）。
     #    两者都必须把 level 标成 error，blocked 才为真、退出码才给 3（契约见文件头与 AGENTS.md §2.1）。

@@ -30,13 +30,14 @@
 
 针对 [审阅复核](REVIEW-20261214-审阅复核.md) 判定的 P0/P1 项重做。**每条都先验证「回滚后新用例会失败」**，避免再出现第一轮那种「测试全绿但修复没生效」：
 
-1. **选源沿用真正生效（M6）**：`sources.ocr_dir()` 的门禁原本是 `if not a.ocr_engine`，而 argparse 给 `--ocr-engine` 的默认值是 `"auto"`、`build_args()` 给的是 `""` —— 于是 status/WebUI 沿用生效、**真实 `bookflow.py md` 完全不生效**，分叉方向还被反转。改为按「本次是否显式重新选过引擎」判；`stage_md` 保留 `md_src` 粘性（无 `--ocr-src` 但选中同一份源时不把 `md_src_explicit` 打回 False）；`--text-layer off` 排除文字层；`pages/` 被 prune 后不再无条件沿用残桩目录。回归用例改用**真实 CLI 默认值**（`ocr_engine="auto"`）断言。
-2. **文本回退不再误改（M1）**：A 侧（原文唯一）与 B 侧（目标唯一）同时命中时，改按「谁离裁决 `y0` 更近」判定——第一轮把 `already` 无条件排后，造出了「原行已应用、页上另有 A 残留、坐标漂移时去改残留那行」的反向错误。补了 8 种组合的矩阵用例。
+1. **选源沿用真正生效（M6）**：`sources.ocr_dir()` 的门禁原本是 `if not a.ocr_engine`，而 argparse 给 `--ocr-engine` 的默认值是 `"auto"`、`build_args()` 给的是 `""` —— 于是 status/WebUI 沿用生效、**真实 `bookflow.py md` 完全不生效**，分叉方向还被反转。改为按「本次是否显式重新选过引擎」判；`stage_md` 保留 `md_src` 粘性（无 `--ocr-src` 但选中同一份源时不把 `md_src_explicit` 打回 False）；`--text-layer off` 排除文字层；`pages/` 被 prune 后明确打印「无法校验覆盖率」告警后再沿用。回归用例改用**真实 CLI 默认值**（`ocr_engine="auto"`）断言。
+2. **文本回退不再误改（M1）**：A 侧（原文唯一）与 B 侧（目标唯一）同时命中时，改按「谁离裁决 `y0` 更近」判定——第一轮把 `already` 无条件排后，造出了「原行已应用、页上另有 A 残留、坐标漂移时去改残留那行」的反向错误。补了 7 组合矩阵用例。
 3. **多段合并禁止快采（M11）**：同行多处差异聚合成整行覆盖后，若各段结论不一致即降 `"?"` 并往 `note` 打标记；`decisions_core._confident_verdict_of()` 见到标记直接返回 `(None, None)`，快采的 `skipped_reasons` 单列 `merged_segments`。原缺陷是「`?` 被快采按第一对词频重新判成 A/B 再整行覆盖」，会写出携带新错字的整行。
-4. **换源不再冲掉人工判定（M12）**：`A/B` 一变就重置 `verdict`，不再挂在 `old.status in _HUMAN_STATUSES` 下面——`submit()` 写完盘到 `apply` 之前，人工判定的 status 恰恰还是 `pending`，第一轮漏的就是这一类。
-5. **bench 闸门恢复（M20）**：加回**单字段** `book_md_sha256` 与 `compare.book_md_unchanged`，并解除 `tests/test_bench.py` 的 `assertNotIn` 负向冻结；新增用例证明「同长度换一个汉字」能被发现（结构指标全 0，只有指纹变）。
-6. **断链计数口径统一（M3）**：`status.py` 的人类可读输出改用不截断的 `recount.notes.broken`，不再与 `problems` 报两个数字。
-7. **文档补漏**：`docs/ENVIRONMENT.md` 更正 MinerU 接入方式（一等引擎，非仓库外转换器）、`docs/README.md` 补 `review/toc_overrides.json` 与 `note_bindings.json`、`webui/API.md` 补 `low_score_applicable` / `low_score_pages` / `review_warnings` 契约、`docs/HANDOFF.md:75` 清掉过期的双 SHA256 表述。
+4. **换源不再冲掉人工判定（M12）**：`A/B` 一变就重置 `verdict`，不再挂在 `old.status in _HUMAN_STATUSES` 下面（`submit()` 写完盘到 `apply` 之前，人工判定的 status 恰恰还是 `pending`）；重置时保留新条目的 `note` 不再覆盖旧词频，防止快采按旧词频反转误判。
+5. **bench 闸门恢复（M20）**：经确认保留**单字段** `book_md_sha256` 与 `compare.book_md_unchanged`（不保留 `page_map_sha256`），解除 `tests/test_bench.py` 的 `assertNotIn` 负向冻结，并同步更新 `AGENTS.md` §2.5。
+6. **断链计数与 `qa.txt` 收口（M3/M19/M22）**：`status.py` 人类可读输出改用不截断的 `recount.notes.broken`；修复 `qa.to_text` 中 `cross_page_sample` 页码少 1（`p000→p001`）与混合来源有低置信行时部分页提示的死分支；`check_coverage` 改用真实 0 基文件页号。
+7. **去重书新绑定与选源隔离收口（M22/M7/M18）**：WebUI 写 `toc_overrides`/`note_bindings` 时写入 `page_basis: "file"`，`resolve_page_binding` 仅对无标识历史记录做新旧口径冲突拦截，避免中间去重书拦截新绑定；`webui/crops.py` 仅在选源失败时启用 `fallback`，不再击穿 `text_layer=only/off` 隔离；`layout/toc.py` 直接按同 `block_idx` 分离 MinerU `toc` 伪行，移除 `run_mineru.py` 篡改坐标的 `_separate_toc_rows`；`status.py` 与 `webui/static/js/output.js` 补齐 `review_warnings` 展示。
+8. **文档补漏**：`docs/ENVIRONMENT.md` 更正 MinerU 接入方式、`docs/README.md` 补两个人工件、`webui/API.md` 补齐 `low_score_applicable` / `low_score_pages` / `review_warnings` / `page_basis` 契约、`AGENTS.md` 同步 `bench.py` 与 `review_warning`。
 
 ## 2026-12-13（再续）：脚注校验假阻断修复、星号续行配对与 WebUI 告警直达/人工补坐标（分支 `feat/mineru-standard-adapter`）
 
