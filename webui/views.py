@@ -928,7 +928,7 @@ def save_toc_override(run_root, body):
                 raise ValueError("page 必须为正整数")
             if y0 is not None and (type(y0) not in (float, int) or not math.isfinite(y0)):
                 raise ValueError("y0 必须为数值或 null")
-            new_item.update(page=page, y0=y0)
+            new_item.update(page=page, y0=y0, page_basis="file")
         if action == "rename" or "title" in body:
             if not isinstance(body.get("title"), str) or not body["title"].strip():
                 raise ValueError("title 必须为非空字符串")
@@ -962,7 +962,7 @@ def save_note_binding(run_root, body):
             raise ValueError("body_page 必须为正整数")
         if type(y0) not in (float, int) or not math.isfinite(y0):
             raise ValueError("body_y0 必须为数值")
-        new_item = {"key": key, "body_page": page, "body_y0": y0}
+        new_item = {"key": key, "body_page": page, "body_y0": y0, "page_basis": "file"}
         if "page" in body:
             if type(body["page"]) is not int or body["page"] < 1:
                 raise ValueError("page 必须为正整数")

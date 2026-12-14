@@ -125,7 +125,7 @@ def check_coverage(pages, cleaned, bw=None):
             kind = "疑似连读"          # B
         else:
             continue
-        out.append((a["idx"], kind, la[-1]["t"][-24:], lb[0]["t"][:24]))
+        out.append((_page_index(a), kind, la[-1]["t"][-24:], lb[0]["t"][:24]))
     return out
 
 
@@ -275,8 +275,8 @@ def to_text(rep):
         pi, kind, t1, t2 = item
         L.append("   [%s] p%s→p%s  %r || %r" % (
             kind,
-            ("%03d" % pi) if isinstance(pi, int) else "?",
             ("%03d" % (pi + 1)) if isinstance(pi, int) else "?",
+            ("%03d" % (pi + 2)) if isinstance(pi, int) else "?",
             t1, t2))
     if rep["short_lines"]:
         L.append("可疑短行（前 40）:")
@@ -286,8 +286,10 @@ def to_text(rep):
         L.append("低置信行（前 40）:")
         for k, p, t in rep["low_score"]:
             L.append("   p%s %s" % (("%03d" % (p + 1)) if isinstance(p, int) else "?", t))
-        if rep.get("low_score_applicable") is False:
-            L.append("   （以上仅为部分页：其余页的引擎不提供逐行置信度）")
+        npg = rep.get("low_score_pages")
+        if npg is not None and rep.get("pages") and npg < rep["pages"]:
+            L.append("   （以上仅来自 %d/%d 页：其余页的引擎不提供逐行置信度）"
+                     % (npg, rep["pages"]))
     elif rep.get("low_score_applicable") is False:
         L.append("低置信行检测：不适用（当前 OCR 引擎未提供逐行置信度）")
     else:

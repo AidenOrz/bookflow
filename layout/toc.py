@@ -56,16 +56,16 @@ def file_page_of(pages, pi):
     return None
 
 
-def resolve_page_binding(pages, page_no):
+def resolve_page_binding(pages, page_no, page_basis=None):
     """把人工件里保存的页码解析成 pages 下标，返回 (idx, None) 或 (None, reason)。
 
     历史原因这里同时存在两套口径：
-      新口径：页码 = 真实文件页号（去重前 PDF 页号）；
-      旧口径：页码 = 去重后 idx + 1（旧版 apply_toc_overrides/apply_note_bindings）。
-    旧 review/*.json 里存的是旧口径。只按文件页号反查会在「某页被去重」的书上静默
-    绑到另一张现存页（文件页号恰好撞上旧 idx+1 时尤其致命），所以这里把两种解释都
-    算出来：都指向同一页才放行；指向不同页或无法确定就返回原因，由调用方落 unapplied
-    并写进 review_warnings，绝不猜。
+      新口径：页码 = 真实文件页号（去重前 PDF 页号），新 WebUI 写入时显式标 page_basis="file"；
+      旧口径：页码 = 去重后 idx + 1（旧版 apply_toc_overrides/apply_note_bindings，无 page_basis）。
+    · 显式标明 page_basis="file" 的新记录只按真实文件页号查，避免在中间去重书上
+      被「文件页号恰好落在 1..len(pages)」误判成新旧冲突而整批失效；
+    · 未标明 page_basis 的旧 review/*.json 同时算两种解释：都指向同一页或只有文件页号
+      命中才放行，指向不同页或无法确定就返回原因落 unapplied，绝不静默绑错页。
     """
     pages = pages or []
     if type(page_no) is not int or page_no < 1:
@@ -100,6 +100,11 @@ def resolve_page_binding(pages, page_no):
 
     if page_no in dup:
         return None, "页码 %d 对应多个同名文件页，无法确定，已跳过" % page_no
+    if page_basis == "file":
+        if file_idx is not None:
+            return file_idx, None
+        extra = ("（另有 %d 页页名取不到文件页号）" % len(unknown)) if unknown else ""
+        return None, "页码 %d 按文件页号无法定位%s，已跳过" % (page_no, extra)
     if file_idx is not None and legacy_idx is not None:
         if file_idx == legacy_idx:
             return file_idx, None
@@ -194,7 +199,18 @@ def parse_toc(pages, cleaned, bw, bh, toc_ids):
         for L in lines:
             if TOC_HEAD.match(L["t"].replace(" ", "")):
                 continue
-            if cur and (L.get("para_start") or abs(L["y0"] - cur[0]["y0"]) > 0.6 * bh):
+            # MinerU 的 index 块把多条目录按行竖排切分成同 block_idx 的 toc 伪行；
+            # 去掉续行 para_start 后，行距可能略小于 0.6*bh（如 hegel 93.0 < 95.5）。
+            # 同 block_idx 且 y0 严格递增的 toc 伪行必然属于不同目录视觉行，直接分行，
+            # 无需在 run_mineru.py 里篡改伪行的原始像素坐标（避免裁图偏位/触底倒挂）。
+            same_toc_blk = (bool(cur)
+                            and L.get("region") == "toc"
+                            and cur[0].get("region") == "toc"
+                            and L.get("block_idx") is not None
+                            and L.get("block_idx") == cur[0].get("block_idx")
+                            and L["y0"] > cur[0]["y0"])
+            if cur and (L.get("para_start") or same_toc_blk
+                        or abs(L["y0"] - cur[0]["y0"]) > 0.6 * bh):
                 rows.append(cur)
                 cur = [L]
             else:
@@ -648,7 +664,7 @@ def apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides, una
                                   "page": page_no,
                                   "reason": "目录绑定缺少有效 page（必须为正整数），未生效"})
             continue
-        pi, why_page = resolve_page_binding(pages, page_no)
+        pi, why_page = resolve_page_binding(pages, page_no, page_basis=item.get("page_basis"))
         if pi is None:
             if unapplied is not None:
                 unapplied.append({"kind": "toc", "ei": ei, "title": title, "page": page_no,

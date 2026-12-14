@@ -346,7 +346,8 @@ def apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings, unapplied
                 unapplied.append({"kind": "note", "reason": "脚注绑定条目格式无效"})
             continue
         hit = by_key.get(b["key"])
-        body_pi, why_page = resolve_page_binding(pages, b.get("body_page"))
+        body_pi, why_page = resolve_page_binding(pages, b.get("body_page"),
+                                                 page_basis=b.get("page_basis"))
         if body_pi is None:
             if unapplied is not None:
                 unapplied.append({"kind": "note", "key": b["key"],

@@ -237,7 +237,29 @@ class TestLayout(unittest.TestCase):
         self.assertIn("文件页 10", unapplied[0]["reason"])
         self.assertIn("已跳过", unapplied[0]["reason"])
 
-        # 新格式 body_page=10：只按文件页号解释，落到文件页 10 所在 idx 5
+        # 新格式（带 page_basis="file"）绑定中间去重后的页（如文件页 6 落 idx 3，
+        # 而旧口径 idx+1=6 指向文件页 10）：必须直通到文件页 6，不能误拦截。
+        unapplied_mid, subs_mid = [], {}
+        orphan_mid = {5: [note]}
+        got_mid = layout.apply_note_bindings(
+            pages, {5: [note]}, subs_mid, orphan_mid, cleaned,
+            dict(version=1, items=[dict(key="p10|①|目标孤立注。", body_page=6, body_y0=250,
+                                        page_basis="file")]),
+            unapplied=unapplied_mid)
+        self.assertEqual((got_mid, unapplied_mid), (1, []))
+        self.assertEqual(list(subs_mid), [(3, 0)])
+
+        # 新格式绑定已被去重删掉的页（文件页 2）：清晰拒绝，不猜 idx 1
+        unapplied_del, subs_del = [], {}
+        got_del = layout.apply_note_bindings(
+            pages, {5: [note]}, subs_del, {5: [note]}, cleaned,
+            dict(version=1, items=[dict(key="p10|①|目标孤立注。", body_page=2, body_y0=250,
+                                        page_basis="file")]),
+            unapplied=unapplied_del)
+        self.assertEqual((got_del, subs_del), (0, {}))
+        self.assertIn("无法定位", unapplied_del[0]["reason"])
+
+        # 新格式 body_page=10（即使无 page_basis，超过 len(pages) 也仅文件页号命中）
         unapplied2, subs2 = [], {}
         orphan2 = {5: [note]}
         got2 = layout.apply_note_bindings(
@@ -247,7 +269,7 @@ class TestLayout(unittest.TestCase):
         self.assertEqual((got2, unapplied2), (1, []))
         self.assertEqual(list(subs2), [(5, 0)])
 
-        # toc_overrides 同两场景
+        # toc_overrides 同场景：旧口径 page=6 冲突拦截；新口径 page_basis="file" 绑定 page=6 直通到 idx 3
         entries = [dict(title="开卷", page=4, level=1)]
         stream = [(i, 0) for i in range(len(pages))]
         bad = []
@@ -257,12 +279,28 @@ class TestLayout(unittest.TestCase):
             unapplied=bad)
         self.assertEqual((res, bad[0]["kind"]), ([], "toc"))
         self.assertIn("无法确定", bad[0]["reason"])
+        good_mid = []
+        res_mid = layout.apply_toc_overrides(
+            pages, cleaned, [dict(e) for e in entries], stream, [],
+            dict(version=1, items=[dict(ei=0, orig_title="开卷", action="bind", page=6,
+                                        page_basis="file")]),
+            unapplied=good_mid)
+        self.assertEqual((good_mid, res_mid[0]["page"]), ([], 3))
         good = []
         res2 = layout.apply_toc_overrides(
             pages, cleaned, [dict(e) for e in entries], stream, [],
             dict(version=1, items=[dict(ei=0, orig_title="开卷", action="bind", page=10)]),
             unapplied=good)
         self.assertEqual((good, res2[0]["page"]), ([], 5))
+
+        # 端到端：WebUI 写接口必须自动落 page_basis="file"
+        import tempfile, server as ws
+        with tempfile.TemporaryDirectory(prefix=".tmp-basis-") as tmp_root:
+            paths.ensure_tiered(tmp_root)
+            r_toc = ws.save_toc_override(tmp_root, dict(ei=0, orig_title="开卷", action="bind", page=6))
+            self.assertEqual(r_toc["items"][0]["page_basis"], "file")
+            r_note = ws.save_note_binding(tmp_root, dict(action="bind", key="p10|①|注", body_page=6, body_y0=250))
+            self.assertEqual(r_note["items"][0]["page_basis"], "file")
 
     def test_unknown_page_name_is_traced_and_file_page_projection_after_dedupe(self):
         """页名不是 p-NNN.png 必须留痕；去重后 tree/qa 页码按真实文件页号。"""
@@ -310,12 +348,32 @@ class TestLayout(unittest.TestCase):
             self.assertEqual(view["toc"]["tree"][0]["page"], 6)
             empty = [i for i in view["qa"]["issues"] if i["kind"] == "EMPTY_PAGE"]
             self.assertEqual(empty[0]["page"], 5)
-            # 人工件留痕投影
+            # 人工件留痕投影（report_view + status.collect 均须可见）
             self.assertIn("review_warnings", view)
             report["layout"]["review_warnings"] = [
                 {"kind": "note", "key": "p7|①|注", "reason": "测试"}]
             jsonio.write(os.path.join(out, "report.json"), report)
             self.assertEqual(ws.report_view(root)["review_warnings"][0]["kind"], "note")
+            import status as status_mod
+            st_doc = status_mod.collect(root)
+            self.assertTrue(any(p.get("kind") == "review_warning" for p in st_doc["problems"]))
+
+            # qa.to_text：cross_page_sample 必须按 1 基打印（不能 p000→p001）；
+            # 混合来源有 low_score 时必须打印部分页提示（避免死分支）。
+            sample_rep = {
+                "pages": 2, "cjk_chars": 100, "total_chars": 100,
+                "issue_counts": {"LOW_SCORE": 1}, "sparse_pages": [],
+                "cross_page_breaks": 1,
+                "cross_page_sample": [(0, "断句被切开", "上页末", "下页首")],
+                "short_lines": [], "low_score": [("LOW_SCORE", 0, "0.70 测试")],
+                "low_score_applicable": True, "low_score_pages": 1,
+                "para_issues": [], "notes": {"refs": 0, "defs": 0, "issues": []},
+                "dashes": {"yi": 0, "dash": 0, "suspect": False},
+            }
+            txt_qa = qa.to_text(sample_rep)
+            self.assertIn("p001→p002", txt_qa)
+            self.assertNotIn("p000→", txt_qa)
+            self.assertIn("仅来自 1/2 页", txt_qa)
 
             # from_qa 的 0 基+1 链路仍指向真实文件：probe 用文件页 7 的短行
             self.assertTrue(q["short_lines"])

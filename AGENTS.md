@@ -68,7 +68,7 @@ python bookflow.py status --work <...> --compare <before.json> --json  # 对比�
 | `artifacts` | `report[]`（文件名/字节/路径）、`epub`、`sheets[]`（已有的切片图批次） |
 | `next` | **唯一**的下一步：`{stage,status,can_run,why_not,say}` |
 | `blocked` | 布尔。为真时退出码是 3 |
-| `problems` | `[{level,kind,say}]`，`level ∈ error\|warn\|info`。`kind` 是稳定枚举：`ocr_coverage / ocr_source / ocr_source_mismatch / stale_source / qa_truncated / note_broken / note_anchor / dash / stage_failed / blocked / optional_stage_failed / verify_not_applicable / no_source_pdf`。只有 `error` 才让 `blocked=true` |
+| `problems` | `[{level,kind,say}]`，`level ∈ error\|warn\|info`。`kind` 是稳定枚举：`ocr_coverage / ocr_source / ocr_source_mismatch / stale_source / qa_truncated / note_broken / note_anchor / dash / review_warning / stage_failed / blocked / optional_stage_failed / verify_not_applicable / no_source_pdf`。只有 `error` 才让 `blocked=true` |
 | `compare` | 仅 `--compare <before.json>` 时出现，含 `metrics{pending,applied,missing,cjk_chars,para_total,note_broken}` 前后差值 |
 | `doctor` | 仅 `--check` 时出现，见 2.2 |
 
@@ -165,10 +165,10 @@ python bench.py --work runs/lacan --json                # 跑指定工作目录�
 python bench.py --fixture --json --compare base.json    # 对比各项指标差值
 ```
 
-运行 `layout.build` + `fix.apply` + `qa.run` + `epub3.build` + `epub3.validate`，作为**结构与质量指标回归闸门**（输出 `schema = "bookflow.bench"`；逐字节差异追踪由 Git 与结构确定性测试保障，不产出 SHA256）：
-含 `elapsed_ms` / `stage_ms`、`pages`、`cjk_chars`、`toc_entries`、`matched`、
+运行 `layout.build` + `fix.apply` + `qa.run` + `epub3.build` + `epub3.validate`，作为**结构与质量指标回归闸门**（输出 `schema = "bookflow.bench"`，保留单字段 `book_md_sha256` 与 `compare.book_md_unchanged` 捕捉「同长度换字」，不产出 `page_map_sha256`）：
+含 `elapsed_ms` / `stage_ms`、`book_md_sha256`、`pages`、`cjk_chars`、`toc_entries`、`matched`、
 `notes{total,linked,orphan}`、`regions{figures,tables,garbled_tables,plates,images_made,images_failed}`、
-`qa_counts`、`epub{chapters,notes,nav,files,validate_errors}`，以及可选 `compare{baseline,delta}`。
+`qa_counts`、`epub{chapters,notes,nav,files,validate_errors}`，以及可选 `compare{baseline,book_md_unchanged,delta}`。
 
 ### 2.6 `bookflow.py apply` / `decisions` / `ocr2` / `mineru` — 统一闭环命令
 

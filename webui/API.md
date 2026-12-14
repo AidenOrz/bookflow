@@ -468,7 +468,8 @@ data: {"job_id":"job-1","status":"done","rc":0}
 - `toc.overrides` 和 `notes.bindings` 是当前保存的数组，默认 `[]`。保存不会改写成品；依次成功重跑 `md`、`epub` 后生效。
 - `review_warnings[]`：人工覆写件（`toc_overrides.json` / `note_bindings.json`）未生效或页名
   取不到文件页号的留痕，结构 `{kind, file|key, reason}`；`kind ∈ parse_error|invalid_schema|toc|note|page_no_unknown`。
-  旧格式人工件（页码存旧 idx+1）与文件页号口径解释不一致时落 `toc`/`note` 并写明两种解释各指向哪页，
+  新 WebUI 写入的绑定项带 `page_basis: "file"`（按真实文件页号直通）；缺该字段的旧格式人工件
+  （页码存旧 idx+1）与文件页号口径解释不一致时落 `toc`/`note` 并写明两种解释各指向哪页，
   绝不静默绑到错页。`page_no_unknown[]` 另列页名无法解析的页（`{kind,idx,file,reason}`）。
 
 ### POST /api/runs/{id}/toc/override
@@ -485,7 +486,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 `unbind` 按 `key` 删除绑定。自动配对成功的注不重复绑定。
 
 两条写接口均走跨进程文件锁保护（`decisions.locked()`）防止并发覆盖，返回 `{"ok":true,"items":[...]}`（更新后全量），参数非法返回 400。
-人工件目录下的 `toc_overrides.json`、`note_bindings.json` 均为 `{"version":1,"items":[...]}`。
+人工件目录下的 `toc_overrides.json`、`note_bindings.json` 均为 `{"version":1,"items":[...]}`；`bind` 项默认写入 `"page_basis": "file"` 表示页码按真实文件页号解释。
 
 ### qa 投影规则（`report.json` 的 qa 块里**没有** `issues` 键）
 
@@ -515,9 +516,9 @@ data: {"job_id":"job-1","status":"done","rc":0}
   为空才是「真的没有低置信行」；`false` 表示全本都不提供，`low_score` 恒空**不代表质量好**。
   混合来源的书（部分页文字层、部分页 MinerU）看 `low_score_pages` 与 `pages` 是否相等——
   不相等的部分是「无从判断」，不算零问题。
-- **`review_warnings`**（`report.json` 顶层）：人工覆写件 `review/toc_overrides.json`、
-  `review/note_bindings.json` 里**没能生效**的条目。置空表示「都生效了」，非空表示有人工
-  判定被丢弃——`kind ∈ parse_error\|invalid_schema\|toc\|note`，必须展示，不许静默。
+- **`review_warnings`**（`GET /api/runs/{id}/report` 顶层；`report.json` 中落在 `layout.review_warnings`）：人工覆写件 `review/toc_overrides.json`、
+  `review/note_bindings.json` 里**没能生效**的条目或页名解析异常。置空表示「都生效了」，非空表示有人工
+  判定被丢弃——`kind ∈ parse_error\|invalid_schema\|toc\|note\|page_no_unknown`，WebUI 成品页与 `status.py` 均展示告警，不许静默。
 - **`para_issues` 的页码必须是 `null`**：它的第二列是 `book.md` 的**行号**，不是页码。
   把它当页码显示会指到完全无关的页（实测 lacan 首条行号 4，那一段在扉页，第 4 页上根本没有）。
 - `counts` 是各 kind 的**真实条数**，取 `qa.issue_counts`（qa.py 落盘的全量计数），
