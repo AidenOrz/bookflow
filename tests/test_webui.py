@@ -805,5 +805,87 @@ class TestKeepAliveBodyConsumed(ServerCase):
                          "三条都该 200：\n%s" % out[:800])
 
 
+class TestReportQa(unittest.TestCase):
+    """report_view 的 qa 投影：report.json 的 qa 块里没有 issues 键（原 test_report_qa.py）。"""
+
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix=".tmp-qa-")
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.root = os.path.join(self.base, "run-a")
+        paths.ensure_tiered(self.root)
+
+    def _write_report(self, qa_block):
+        rep = os.path.join(paths.report_dir(self.root), "report.json")
+        jsonio.write(rep, {"book": {"title": "某书"}, "layout": {"pages": 310},
+                           "qa": qa_block}, indent=1)
+        return rep
+
+    def test_issues_are_projected_from_the_real_keys(self):
+        self._write_report({
+            "issue_counts": {"EMPTY_PAGE": 9, "SPARSE_PAGE": 6, "SHORT_LINE": 70,
+                             "LOW_SCORE": 5},
+            "sparse_pages": [["EMPTY_PAGE", 2, "整页无文字"]],
+            "short_lines": [["SHORT_LINE", 5, "目录"]],
+            "low_score": [["LOW_SCORE", 0, "0.78 特神分析先峰源丛"]],
+            "para_issues": [["SHORT_PARA", 4, "雅克·拉康"]],
+            "cross_page_sample": [[3, "断句被切开", "甲行", "乙行"]],
+            "cross_page_breaks": 58,
+        })
+        view = ws.report_view(self.root)
+        qa = view["qa"]
+        self.assertTrue(qa["issues"], "qa.issues 不许再是空的")
+        kinds = [i["kind"] for i in qa["issues"]]
+        self.assertIn("EMPTY_PAGE", kinds)
+        self.assertIn("断句被切开", kinds)
+        by = {i["kind"]: i for i in qa["issues"]}
+        self.assertEqual(by["EMPTY_PAGE"]["page"], 3)
+        self.assertEqual(by["SHORT_LINE"]["page"], 6)
+        self.assertEqual(by["EMPTY_PAGE"]["level"], "error")
+        self.assertEqual(by["SPARSE_PAGE"]["level"] if "SPARSE_PAGE" in by else "error",
+                         "error")
+        self.assertEqual(by["LOW_SCORE"]["level"], "warn")
+        self.assertEqual(by["SHORT_LINE"]["level"], "warn")
+        self.assertEqual(by["断句被切开"]["level"], "warn")
+        self.assertIsNone(by["SHORT_PARA"]["page"])
+        self.assertEqual(by["SHORT_PARA"]["level"], "info")
+        self.assertEqual(qa["counts"]["SHORT_LINE"], 70)
+        self.assertEqual(qa["counts"]["EMPTY_PAGE"], 9)
+        self.assertIn("SHORT_PARA", qa["lower_bound"])
+        self.assertEqual(qa["total"], sum(qa["counts"].values()))
+        self.assertNotIn("CROSS_PAGE", qa["counts"])
+        self.assertFalse(qa["truncated"])
+
+        self._write_report({"issue_counts": {"SHORT_LINE": 70},
+                            "para_issues": [["SHORT_PARA", i, "第%d段" % i]
+                                            for i in range(60)]})
+        self.assertTrue(ws.report_view(self.root)["qa"]["truncated"])
+
+    def test_real_lacan_report_has_issues(self):
+        p = os.path.join(ROOT, "runs", "lacan", "report", "report.json")
+        if not os.path.exists(p):
+            self.skipTest("runs/lacan 未入库（运行产物）")
+        qa = ws.report_view(os.path.join(ROOT, "runs", "lacan"))["qa"]
+        self.assertGreater(len(qa["issues"]), 100)
+        self.assertIn("SHORT_PARA", qa["counts"])
+        self.assertGreater(qa["counts"]["SHORT_LINE"], 0)
+
+    def test_missing_report_gives_empty_qa_not_500(self):
+        qa = ws.report_view(self.root)["qa"]
+        self.assertEqual(qa["issues"], [])
+        self.assertEqual(qa["counts"], {})
+        self.assertEqual(qa["total"], 0)
+        self.assertFalse(qa["truncated"])
+
+    def test_broken_qa_shapes_do_not_crash(self):
+        self._write_report({"sparse_pages": ["不是三元组"],
+                            "short_lines": [["SHORT_LINE"]],
+                            "cross_page_sample": [[1]],
+                            "issue_counts": {"SHORT_LINE": "十条"},
+                            "para_issues": None})
+        qa = ws.report_view(self.root)["qa"]
+        self.assertIsInstance(qa["issues"], list)
+        self.assertIsInstance(qa["counts"], dict)
+
+
 if __name__ == "__main__":
     unittest.main()

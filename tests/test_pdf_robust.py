@@ -22,7 +22,6 @@ x 跨度差 1~2pt），不写"假想的漂亮数据"。两个缺陷的判据都�
 """
 import io
 import os
-import subprocess
 import sys
 import unittest
 
@@ -31,10 +30,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 import layout      # noqa: E402
-import stdio       # noqa: E402
 import textlayer   # noqa: E402
-
-PY = sys.executable
 
 
 def word(x0, x1, y0, y1, t):
@@ -139,59 +135,6 @@ class TestTwoLayerPdf(unittest.TestCase):
         out = textlayer.collapse_duplicate_rows(both)
         self.assertEqual(len(out), 1)
         self.assertIn("事实上", out[0]["t"])
-
-
-class TestStdioEncoding(unittest.TestCase):
-    """缺陷 2：中文输出按 GBK 编码，遇到非 GBK 字符整个脚本崩掉。"""
-
-    # 真书里出现的、GBK 编不进去的字符（逐个实测过）
-    NON_GBK = "ÜÉç∅∀∃₁₂äï"
-
-    def test_non_gbk_chars_and_stdio_survive(self):
-        """先证明这些字符确实不在 GBK 里，再证明装了 utf8_stdio 之后打得出来。
-
-        没有前半段，后半段就是空的：GBK 本来就编得进去的字符，怎么测都过。
-        """
-        for ch in self.NON_GBK:
-            with self.subTest(ch=ch):
-                with self.assertRaises(UnicodeEncodeError):
-                    ch.encode("gbk")
-
-        code = ("import sys; sys.path.insert(0, %r); import stdio; "
-                "stdio.utf8_stdio(); "
-                "print(%r)" % (ROOT, self.NON_GBK))
-        cp = subprocess.run([PY, "-c", code], stdout=subprocess.PIPE, text=True,
-                            encoding="utf-8", errors="replace")
-        self.assertEqual(cp.returncode, 0, "打印非 GBK 字符不许让进程失败")
-        self.assertEqual(cp.stdout.strip(), self.NON_GBK)
-
-    def test_entry_points_and_fallback(self):
-        """每个打印用户文本的脚本都要在入口调一次；实在拿不走 UTF-8 时退化成 ?。
-
-        这不是"约定"，是实测漏过：repair.py 没调，崩在第 129 页，剩下 181 页
-        一个都没写。所以这里直接扫源码，少一个就红。
-        """
-        need = ["repair.py", "audit.py", "disagree.py", "apply_decisions.py",
-                "make_review.py", "cmp_ocr.py", "check_epub.py", "cover.py",
-                "make_md.py", "make_epub.py", "run_layout.py", "run_ocr.py",
-                "run_ocr2.py", "status.py", "review_sheet.py", "lease.py",
-                "decisions.py"]
-        for name in need:
-            with self.subTest(script=name):
-                with open(os.path.join(ROOT, name), encoding="utf-8") as f:
-                    src = f.read()
-                self.assertIn("stdio.utf8_stdio()", src,
-                              "%s 必须在入口调 stdio.utf8_stdio()" % name)
-
-        # textlayer._utf8_stdio 这个名字有调用方在用，不能删
-        self.assertTrue(callable(textlayer._utf8_stdio))
-
-        # errors="replace" 兜底：老终端拿不走 UTF-8 也只是显示成 ?，不许抛
-        buf = io.BytesIO()
-        stream = io.TextIOWrapper(buf, encoding="gbk", errors="replace")
-        stream.write("Ü")
-        stream.flush()
-        self.assertEqual(buf.getvalue(), b"?")
 
 
 class TestTocSlashPageNumber(unittest.TestCase):

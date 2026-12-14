@@ -64,8 +64,9 @@ class TestRunnerSelectionAndOutput(unittest.TestCase):
         rc, out, _ = self._run_cli(["--fast", "--list", "--json", "tests.test_webui"])
         self.assertEqual(rc, 0)
         plan = json.loads(out)
-        # test_webui 只有 TestSanitize (1) + TestCollabViewUnit (1) 不起 HTTP 服务
-        self.assertEqual(plan["total"], 2)
+        # test_webui 不起 HTTP 服务的纯单元/文件测试：
+        # TestSanitize (1) + TestCollabViewUnit (1) + TestReportQa (4) = 6
+        self.assertEqual(plan["total"], 6)
         self.assertGreater(plan["tier_counts"][SLOW], 20)
 
     def test_normalize_target_accepts_paths_and_bare_names(self):

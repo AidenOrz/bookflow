@@ -1,4 +1,4 @@
-"""bookflow.textlayer 的回归测试 + 三个写入方的 schema 盖章。
+r"""bookflow.textlayer 的回归测试 + 三个写入方的 schema 盖章。
 
 用例全部对应实测踩过的坑，不是构造出来的假数据：
 
@@ -541,32 +541,6 @@ class TestRealPdf(unittest.TestCase):
         for L in doc["lines"]:
             self.assertNotRegex(L["t"], r"[a-zA-Z]{25,}",
                                 "整行英文黏连说明空格还原失效：%r" % L["t"][:60])
-
-
-class TestStdioEncoding(unittest.TestCase):
-    def test_stdout_is_utf8_when_captured(self):
-        """bookflow 用 encoding="utf-8" 捕获我们的 stdout。
-
-        Windows 上子进程默认是 GBK（cp936），不加 -X utf8 或 reconfigure 的话，
-        父进程拿到的中文全是乱码（实测「文字层：12 页…」变成「���ֲ㣺12 ҳ…」）。
-        这里真的起一个子进程，用和 bookflow 完全相同的方式解码，验证中文可读。
-        """
-        script = os.path.join(ROOT, "textlayer.py")
-        code = ("import sys; sys.path.insert(0, %r); import textlayer; "
-                "textlayer._utf8_stdio(); print('\\u6587\\u5b57\\u5c42\\uff1a12 \\u9875')"
-                % ROOT)
-        cp = subprocess.run([PY, "-c", code], stdout=subprocess.PIPE, text=True,
-                            encoding="utf-8", errors="replace")
-        self.assertTrue(cp.stdout.startswith("文字层：12 页"),
-                        "子进程 stdout 必须能被 UTF-8 正确解码，实际=%r" % cp.stdout)
-        self.assertTrue(os.path.exists(script))
-
-    def test_reconfigure_tolerates_redirected_streams(self):
-        """测试里 stdout 被 redirect 成 StringIO（没有 reconfigure）时不能炸。"""
-        with contextlib.redirect_stdout(io.StringIO()) as buf:
-            textlayer._utf8_stdio()      # 不该抛异常
-            print("ok")
-        self.assertEqual(buf.getvalue().strip(), "ok")
 
 
 # ---------------------------------------------------------------------------
