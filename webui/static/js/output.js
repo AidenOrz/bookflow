@@ -30,7 +30,7 @@ const QA_LEVEL = {
 };
 
 // 质检问题的类型名 -> 人话。键是**稳定枚举**（后端 qa.py 的代码名），
-// 值与 docs/AGENTS.md 的 problems.kind 用词对齐，两边不各起一套名字。
+// 值与 docs/AGENT_CONTRACT.md 的 problems.kind 用词对齐，两边不各起一套名字。
 // 缺项时直接显示原代码名，不隐藏——一个没人认得的类型也比一行空白好。
 const QA_KIND_LABELS = {
   EMPTY_PAGE: "整页无文字", SPARSE_PAGE: "页面过空", SHORT_LINE: "可疑短行",

@@ -57,7 +57,7 @@ crop_png 默认 `context=5` 对拼图太大。用 lacan 的前 20 条实测（30
 **索引里刻意不写生成时间**：同样的输入重跑要得到逐字节相同的索引，这样才能用
 「文件没变」判断幂等（与 decisions.write() 同一个思路），回归测试也才好断言。
 
-## 索引 schema（稳定；改动必须同步 README/AGENTS.md 与 tests/test_review_sheet.py）
+## 索引 schema（稳定；改动必须同步 README/docs/AGENT_CONTRACT.md 与 tests/test_review_sheet.py）
 
     {"schema": "bookflow.review_sheet", "schema_version": 1,
      "run": "runs/lacan",              # 相对仓库根的 run 路径

@@ -32,7 +32,8 @@ PDF→EPUB 其实是**两个异质任务**：像素→文字（OCR，占 80% 工
 | [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | **依赖与解释器（唯一事实源）**：装什么、缺了哪个阶段跑不了、怎么用 `doctor` 自检 |
 | [docs/MEMORY.md](docs/MEMORY.md) | 事实速查、约定、踩过的坑（每条都有真实案例） |
 | [webui/API.md](webui/API.md) | WebUI 前后端 API 契约（已冻结） |
-| [AGENTS.md](AGENTS.md) | **给 AI agent 的接入契约**：标准入口、状态 JSON 字段、退出码、协同约定 |
+| [AGENTS.md](AGENTS.md) | **项目级开发与测试规则**：防静默错误铁律、修复权衡原则与强测试自检清单 |
+| [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) | **给 AI agent 的接入契约**：标准入口、状态 JSON 字段、退出码、协同约定 |
 | [PROMPTS.md](PROMPTS.md) | 分级裁决策略与提示词（L0~L3） |
 
 ## 30 秒上手
