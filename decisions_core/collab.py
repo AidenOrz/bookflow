@@ -16,6 +16,11 @@ from .store import locked, read, revision_of, validate, write
 
 _HUMAN_PREFIXES = ("人:", "human:", "human/")
 _FREQ_NOTE_RE = re.compile(r"A「[^」]*」最强词频\s*(\d+)\s*/\s*B「[^」]*」最强词频\s*(\d+)")
+# disagree 把同一行的多处差异聚合成一条**整行覆盖**时，会往 note 里打这个标记
+# （字面量在 disagree.MERGED_SEGMENT_TAG 也有一份，两边必须同步改）。
+# 命中它的条目**禁止**快采自动采用：整行覆盖会把该行每一段都改掉，而各段结论
+# 可能不一致，按 note 里第一对词频去判 A/B 等于把另一段写错。
+_MERGED_SEGMENT_TAG = "多段差异合并"
 
 
 def _is_agent_actor(who, lease_state):
@@ -496,8 +501,16 @@ def collab_stats(doc, freq_threshold=5):
 
 
 def _confident_verdict_of(entry, min_ratio):
-    """从条目的 note 词频信息中判断高置信倾向。返回 (verdict, ratio) 或 (None, None)。"""
-    m = _FREQ_NOTE_RE.search(entry.get("note") or "")
+    """从条目的 note 词频信息中判断高置信倾向。返回 (verdict, ratio) 或 (None, None)。
+
+    多段差异合并出来的整行覆盖**一律返回 (None, None)**：note 里按 `；` 拼了多段
+    词频，正则只会取到第一对，照它判 A/B 再整行覆盖，就把其余段的正确写法一起
+    冲掉了（实测能写出携带新错字的整行）。这类条目本来就该人工看图。
+    """
+    note = entry.get("note") or ""
+    if _MERGED_SEGMENT_TAG in note:
+        return None, None
+    m = _FREQ_NOTE_RE.search(note)
     if not m:
         return None, None
     ha, hb = int(m.group(1)), int(m.group(2))
@@ -589,7 +602,10 @@ def accept_confident(path, base_revision, min_ratio=10.0, only="eyes", dry_run=F
             continue
         pick, got_ratio = _confident_verdict_of(e, ratio_th)
         if not pick:
-            _bump("below_min_ratio")
+            # 分开计数：多段合并的整行覆盖是**结构上禁止快采**，与「词频不够」
+            # 不是一回事，报同一个原因会让统计看不出真正被拦的是什么。
+            _bump("merged_segments" if _MERGED_SEGMENT_TAG in (e.get("note") or "")
+                  else "below_min_ratio")
             continue
         if pick == "B" and not (e.get("B") or ""):
             _bump("empty_b")

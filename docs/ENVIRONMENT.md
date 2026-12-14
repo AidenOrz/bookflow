@@ -150,8 +150,22 @@ bookflow 的 `doctor` / `requirements.txt` 都不包含它——缺失不影响�
 | CLI | `E:\workspace\mineru\.venv\Scripts\mineru-kit.exe` |
 | 模型 | `E:\workspace\mineru\models`（1.95 GB，standard 档） |
 
-它的产物经 `mineru\tools\mineru_to_pagedoc.py` 转成 bookflow 的页级 JSON，
-落到 `work\ocr_mineru\`，再用 `bookflow.py md --ocr-src ocr_mineru` 接进来。
+**MinerU 现在是一等引擎，不需要仓库外的转换器。** 直接让 bookflow 调用它：
+
+~~~powershell
+& $py bookflow.py ocr --work ./run1 --pdf "D:/books/某书.pdf" --ocr-engine mineru
+~~~
+
+`bookflow_lib/stages.py` 会调 `mineru-kit parse --tier standard`，产物由 `run_mineru.py`
+直接写成 bookflow 的页级 JSON 落到 `work\ocr_mineru\`（带 `region` / `para_start` /
+`block_idx`，并标 `has_confidence=false` 表示 MinerU 不提供逐行置信度）。
+
+选源优先级见 [MEMORY.md](MEMORY.md)「选源按用途隔离」与 `bookflow_lib/sources.ocr_dir()`；
+`--ocr-engine` 的路由顺序是 **显式 `--ocr-engine` > 环境变量 `BOOKFLOW_OCR_ENGINE` >
+`manifest.params.ocr_engine` > `auto` 探测**。
+
+`mineru\tools\mineru_to_pagedoc.py` 是**旧的仓库外转换器**，只为复现历史产物保留；
+新流程不要用它（两套转换器的字段口径不同，混用会让 `recount` 与 `stored` 对不上）。
 
 **完整安装步骤、镜像选择、三个真实踩过的坑见**
 [`E:\workspace\mineru\README.md`](../../../mineru/README.md)。

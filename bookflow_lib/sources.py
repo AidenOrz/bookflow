@@ -112,14 +112,36 @@ def ocr_dir(a):
             if f.lower().endswith(".png")} - {None} \
         if os.path.isdir(paths.pages_dir(a.work)) else set()
 
-    if not getattr(a, "ocr_engine", "") and getattr(a, "text_layer", "verify") != "only":
+    # 「沿用上次显式指定的源」这条分支**不能**用 a.ocr_engine 是否为空做门禁：
+    # bookflow.py 的 argparse 给 --ocr-engine 的默认值是 "auto"，而 status/WebUI/crops
+    # 走 build_args() 得到的是 ""。用 ocr_engine 判会让同一条铁律在两个入口上给出
+    # 两个答案——实测 status 报 ocr_mineru、真实 bookflow.py md 却读 ocr_layout，
+    # 分叉方向还被上一版修复反转了。判据改成只看「本次是否显式重新选过引擎」。
+    # 沿用候选必须与 active_dirs() 的口径一致：--text-layer off 时文字层目录压根不该
+    # 参与选源，--text-layer only 时又只该选它。跳过这两类，否则「沿用」会绕过
+    # 用户显式给的 --text-layer 开关（实测 off 时仍读回 ocr_text）。
+    _tl_mode = getattr(a, "text_layer", "verify")
+    if (getattr(a, "text_layer", "verify") not in ("only",)
+            and not getattr(a, "ocr_src", "")
+            and getattr(a, "ocr_engine", "") in ("", "auto", None)):
         mp = (manifest.read(a.work).get("params") or {})
         saved_src = (mp.get("md_src") or "").strip()
+        if _tl_mode == "off" and saved_src == TEXTLAYER_DIR:
+            saved_src = ""            # off 明确排除了文字层，这条记录不能再沿用
+        # md_src_explicit 只由 stage_md 在「命令行确实给了 --ocr-src」时置 True；
+        # ocr / layout 阶段把它清回 False（源可能变了，旧记录不再可信）。
         if mp.get("md_src_explicit") and saved_src:
             sd = os.path.join(paths.work_dir(a.work), saved_src)
             if os.path.isdir(sd) and [f for f in os.listdir(sd) if f.endswith(".json")]:
+                # pages/ 被 stage_prune 删掉后 want 为空，此时**不能**当作「覆盖完整」
+                # 直接沿用：原来的 `if not want or cov >= 1.0` 会让只剩 1 页的残桩
+                # 目录无条件接管全书。want 为空时只做存在性校验，并明确告知无从校验。
+                if not want:
+                    print("  OCR 源: %s（沿用上次 --ocr-src 指定；pages/ 已清理，无法校验覆盖率）"
+                          % sd)
+                    return sd
                 cov, have = _dir_coverage(sd, want)
-                if not want or cov >= 1.0:
+                if cov >= 1.0:
                     print("  OCR 源: %s（沿用上次 --ocr-src 指定）" % sd)
                     return sd
                 print("  警告：上次 --ocr-src 指定的 %s 只覆盖 %d/%d 页，回退按优先级选源"

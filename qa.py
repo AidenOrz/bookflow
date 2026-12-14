@@ -2,28 +2,63 @@
 import re
 import json
 from collections import Counter
+from layout.toc import file_page_no
 
 CJK = re.compile(r"[\u4e00-\u9fff]")
 END = "。！？；：…”』」）)】》"
 
 
+def _page_index(p):
+    """页的对外页号：真实文件页号 - 1（0 基文件页号，保持原 0 基口径）。
+
+    输出里的页号过去直接存 p["idx"]；一旦 dedupe_pages 删过重复页，idx 就整体
+    错位（去重后 idx=2 的文件页可能是 p-005）。这里改为按文件名取真实文件页号
+    再减 1：原有消费方（webui.views._qa_page_no / decisions.from_qa）都按
+    「0 基 + 1」换算，口径不变而指向真实页。页名取不到页号时返回 None 并留痕，
+    不能退回 p["idx"] 把错位请回来。
+    """
+    no = file_page_no(p)
+    if no is None:
+        return None
+    return no - 1
+
+
 def check_pages(pages, cleaned, bw, bh):
     issues = []
+    unknown = []
     for p in pages:
         ls = cleaned[p["idx"]]
         n = len(ls)
         chars = sum(len(L["t"]) for L in ls)
+        pg = _page_index(p)
+        if pg is None:
+            unknown.append(p.get("name") or ("idx%d" % p["idx"]))
+            # 页名取不到文件页号：仍报问题（内容为空/稀疏/短行/低置信不因页码未知消失），
+            # 但 page 字段是 None，并记一条 page_no_unknown 让报告显式可见。
+            pg_out = None
+        else:
+            pg_out = pg
         if n == 0:
-            issues.append(("EMPTY_PAGE", p["idx"], "整页无文字"))
+            issues.append(("EMPTY_PAGE", pg_out, "整页无文字"))
         elif n < 4 and chars < 40:
-            issues.append(("SPARSE_PAGE", p["idx"], "仅 %d 行 / %d 字" % (n, chars)))
+            issues.append(("SPARSE_PAGE", pg_out, "仅 %d 行 / %d 字" % (n, chars)))
         for L in ls:
             t = L["t"].strip()
             if len(t) <= 2 and CJK.search(t) and L["h"] < 3 * bh:
-                issues.append(("SHORT_LINE", p["idx"], t))
+                issues.append(("SHORT_LINE", pg_out, t))
             if L.get("s", 1) < 0.86:
-                issues.append(("LOW_SCORE", p["idx"], "%.2f %s" % (L["s"], t[:28])))
+                issues.append(("LOW_SCORE", pg_out, "%.2f %s" % (L["s"], t[:28])))
     return issues
+
+
+def page_no_unknown_pages(pages):
+    """把 page 名不是 p-NNN.png 的页列出来（供 report 留痕）。"""
+    out = []
+    for p in pages or []:
+        if file_page_no(p) is None:
+            out.append({"idx": p.get("idx"), "name": p.get("name") or "",
+                        "reason": "页名取不到文件页号（只认 p-NNN.png），页码字段置空并计入 page_no_unknown"})
+    return out
 
 
 def check_paragraphs(md):
@@ -186,7 +221,11 @@ def run(md, pages, cleaned, bw, bh):
     if dash_warn:
         cnt["DASH_SUSPECT"] = 1
     text = CJK.findall(md)
-    has_conf = any(p.get("has_confidence", True) is not False for p in pages)
+    # 逐行置信度**不是每个引擎都给**（MinerU 的页 JSON 标 has_confidence=false）。
+    # 报「零低置信行」和报「本引擎不提供置信度」是两件事，混起来会让人以为质量很好。
+    # 混合来源的书（部分页文字层、部分页 MinerU）必须说「部分页不提供」，不能一刀切。
+    conf_pages = sum(1 for p in pages if p.get("has_confidence", True) is not False)
+    has_conf = conf_pages > 0
     low_score = [x for x in pg if x[0] == "LOW_SCORE"][:40] if has_conf else []
     if not has_conf:
         cnt.pop("LOW_SCORE", None)
@@ -196,7 +235,11 @@ def run(md, pages, cleaned, bw, bh):
         "cjk_chars": len(text),
         "total_chars": len(md),
         "issue_counts": dict(cnt),
+        "page_no_unknown": page_no_unknown_pages(pages),
         "low_score_applicable": has_conf,
+        # 有多少页**真的**提供了逐行置信度。等于总页数才是「全本适用」；
+        # 小于总页数说明有一部分页的 LOW_SCORE 根本无从判断（不是「零问题」）。
+        "low_score_pages": conf_pages,
         "low_score": low_score,
         "short_lines": [x for x in pg if x[0] == "SHORT_LINE"][:40],
         "sparse_pages": [x for x in pg if x[0] in ("SPARSE_PAGE", "EMPTY_PAGE")],
@@ -230,19 +273,36 @@ def to_text(rep):
             L.append("   [%s] %s%s" % (k, t, "" if k != "FN_DUP_REF" else " ×%d" % n))
     for item in rep["cross_page_sample"]:
         pi, kind, t1, t2 = item
-        L.append("   [%s] p%03d→p%03d  %r || %r" % (kind, pi + 1, pi + 2, t1, t2))
+        L.append("   [%s] p%s→p%s  %r || %r" % (
+            kind,
+            ("%03d" % pi) if isinstance(pi, int) else "?",
+            ("%03d" % (pi + 1)) if isinstance(pi, int) else "?",
+            t1, t2))
     if rep["short_lines"]:
         L.append("可疑短行（前 40）:")
         for k, p, t in rep["short_lines"]:
-            L.append("   p%03d %r" % (p + 1, t))
+            L.append("   p%s %r" % (("%03d" % (p + 1)) if isinstance(p, int) else "?", t))
     if rep.get("low_score"):
         L.append("低置信行（前 40）:")
         for k, p, t in rep["low_score"]:
-            L.append("   p%03d %s" % (p + 1, t))
+            L.append("   p%s %s" % (("%03d" % (p + 1)) if isinstance(p, int) else "?", t))
+        if rep.get("low_score_applicable") is False:
+            L.append("   （以上仅为部分页：其余页的引擎不提供逐行置信度）")
     elif rep.get("low_score_applicable") is False:
         L.append("低置信行检测：不适用（当前 OCR 引擎未提供逐行置信度）")
+    else:
+        # applicable=true 但清单为空，才是真的「没有低置信行」。
+        # 这里必须**显式**说一句，否则「没检出」与「没检测」在文本上无法区分。
+        npg = rep.get("low_score_pages")
+        if npg is not None and rep.get("pages") and npg < rep["pages"]:
+            L.append("低置信行：0 条（仅 %d/%d 页提供了逐行置信度，其余页无从判断）"
+                     % (npg, rep["pages"]))
     if rep["para_issues"]:
         L.append("段落异常（前 60）:")
         for k, i, t in rep["para_issues"]:
             L.append("   [%s] L%d %r" % (k, i, t))
+    if rep.get("page_no_unknown"):
+        L.append("页码未知（页名取不到文件页号，不猜）：%d 页  %s"
+                 % (len(rep["page_no_unknown"]),
+                    ", ".join(str(x.get("name") or "?") for x in rep["page_no_unknown"][:10])))
     return "\n".join(L)

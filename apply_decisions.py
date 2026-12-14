@@ -262,14 +262,42 @@ def plan(doc, src, y_tol=None, require_single_segment=None):
             item.update(kind="missing", diag=_missing_diag(
                 code, source, src, A, y0, available, len(originals) > 1))
             continue
-        if len(originals) == 1 and "bound_text" not in e:
+        # 文本回退的判据（这段的顺序就是语义，改之前先读完）：
+        #   A 侧（原文唯一）与 B 侧（目标唯一）**同时**命中时不能无条件偏向任何一边：
+        #     · 上一版先判 already，于是「页面上别处恰好已有目标文本」时，真正该改的行
+        #       一个字节不动、writeback 还记 applied —— 报告 M1 的原 bug；
+        #     · 只把顺序倒过来又造出反向错：原行**已应用过**、页上还留着另一处 A 原文、
+        #       裁决坐标又漂移超容差时，会 apply 到那处残留原文行上（实测页
+        #       [(50,"原文"),(200,"目标")] + 裁决 y0=202 会去改第 50 行）。
+        #   裁决里记的 y0 是「当初那一行在页上的位置」，它正好能分辨这两种情形：
+        #   离 y0 更近的那一侧，就是当初真正命中的那一行。
+        def _gap(pair):
+            try:
+                return abs(float(pair[1].get("y0")) - float(y0))
+            except (TypeError, ValueError):
+                return float("inf")
+
+        if len(originals) == 1 and len(targets) == 1 and want != A:
+            do_, dt_ = _gap(originals[0]), _gap(targets[0])
+            if do_ == dt_:                 # 等距：分不清是哪一行，宁可判 missing 交给人
+                pick_already = None
+            else:
+                pick_already = dt_ < do_
+        elif len(targets) == 1 and not originals:
+            pick_already = True            # 只有目标文本：这一条此前已应用过
+        elif len(originals) == 1:
+            pick_already = False           # 只有原文文本：按原文定位
+        else:
+            pick_already = None            # 两侧都没有或都不唯一
+
+        if pick_already:
+            idx, line = targets[0]
+            item.update(kind="already", reason="同页唯一目标行已是目标文本")
+        elif pick_already is False and "bound_text" not in e:
             idx, line = originals[0]
             note_extra = "（同页另有目标文本，按唯一原文定位）" if targets else ""
             item.update(kind="apply", reason="坐标偏移，按同页唯一原文自动定位（y0 %.1f→%.1f）%s"
                         % (float(y0), line["y0"], note_extra))
-        elif len(targets) == 1 and not (A and originals):
-            idx, line = targets[0]
-            item.update(kind="already", reason="同页唯一目标行已是目标文本")
         elif (not targets and not A and e["verdict"] == "C" and "bound_text" not in e
               and original_idx is not None and original_idx not in used):
             # 表格导入的人工整行覆盖只有 y0 和 replacement，没有原文。

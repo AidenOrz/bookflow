@@ -4,7 +4,14 @@
 
 ## 2026-12-14：审阅报告 23 项修复收口（分支 `feat/mineru-standard-adapter`）
 
-围绕 [REVIEW-20261214-两天改动审阅.md](REVIEW-20261214-两天改动审阅.md) 完成逐条核查，除 M20 外 22 项全部落地修复并补全回归测试（M20 遵循「移除冗余双 SHA256、回归追踪交由 Git」决定，改为补充两次 `--fixture --json` 结构指标确定性断言并清理过期文档表述）：
+围绕 [REVIEW-20261214-两天改动审阅.md](REVIEW-20261214-两天改动审阅.md) 提出 23 项，本批提交了第一轮修复。
+
+> **该轮修复经独立复核后判为「只到位三分之一」**，23 项里有 12 项只修了一半、M6/M20 未生效、
+> M11 反而引入新的静默写错路径。完整结论与返工清单见
+> [REVIEW-20261214-审阅复核.md](REVIEW-20261214-审阅复核.md)。第二轮修复（分支 `fix/review-20261214-p0`）
+> 针对 P0 四条重做，现状见该文档 §4 与本节末尾的「第二轮」。
+
+第一轮内容（**注意：其中 M6 / M20 当时并未真正生效**）：
 
 1. **裁决表与状态口径一致性（`906f717`，M1–M5, M12, M23）**：
    - `apply_decisions.plan()` 严格禁止 `y0 is None` 自动落盘（统一走 `missing(code="no_y0")`），并修正同页同时含 `targets` 与 `originals` 时的判据顺序（`originals` 唯一时走 `apply` 而非误判 `already`）；
@@ -17,7 +24,19 @@
    - `layout/toc.py` 移除按 `pos` 全局去重（恢复同位置多级标题共存），独立页码行并回 `pend` 消除 `para_start` 丢页码，全链路使用真实文件页号 `_page_file_no` 处理去重删页后的展示与回绑并记录 `unapplied`；
    - `layout/notes.py` 为行首星号补充 `_prev_ends_sentence` 句末守卫（保留《规训与惩罚》108/110 弹窗率同时拒绝项目符号列表项 `*`），`classify_orphans`/`apply_note_bindings` 按文件页号建索引且兼容历史 `pi + 1` key；
    - `layout/__init__.py`、`make_md.py`、`bench.py` 修复 `review_dir` 逃逸至 `%TEMP%\out` 并在 `report["review_warnings"]` 留痕损坏/未生效人工件；`qa.py`/`status.py` 增加 `low_score_applicable` 标记；`webui/views.py` 为 `save_toc_override`/`save_note_binding` 加 `dec.locked()` 文件锁。
-4. **全量验证**：全部 JS `node --check` 0 错、只读抽验《规训与惩罚》`ocr_mineru` 弹窗率保持 **108/110**、`bench.py --fixture --json` `validate_errors=0`、`tests/run.py --all` **671 passed, 0 failed, 0 errors, 0 skipped**（`fast=539 | slow=132`）。
+4. **全量验证**：全部 JS `node --check` 0 错、只读抽验《规训与惩罚》`ocr_mineru` 弹窗率保持 **108/110**、`bench.py --fixture --json` `validate_errors=0`、`tests/run.py --all` **671 passed**（`fast=539 | slow=132`）。
+
+### 第二轮：复核后返工（分支 `fix/review-20261214-p0`，提交 `3caa224` 起）
+
+针对 [审阅复核](REVIEW-20261214-审阅复核.md) 判定的 P0/P1 项重做。**每条都先验证「回滚后新用例会失败」**，避免再出现第一轮那种「测试全绿但修复没生效」：
+
+1. **选源沿用真正生效（M6）**：`sources.ocr_dir()` 的门禁原本是 `if not a.ocr_engine`，而 argparse 给 `--ocr-engine` 的默认值是 `"auto"`、`build_args()` 给的是 `""` —— 于是 status/WebUI 沿用生效、**真实 `bookflow.py md` 完全不生效**，分叉方向还被反转。改为按「本次是否显式重新选过引擎」判；`stage_md` 保留 `md_src` 粘性（无 `--ocr-src` 但选中同一份源时不把 `md_src_explicit` 打回 False）；`--text-layer off` 排除文字层；`pages/` 被 prune 后不再无条件沿用残桩目录。回归用例改用**真实 CLI 默认值**（`ocr_engine="auto"`）断言。
+2. **文本回退不再误改（M1）**：A 侧（原文唯一）与 B 侧（目标唯一）同时命中时，改按「谁离裁决 `y0` 更近」判定——第一轮把 `already` 无条件排后，造出了「原行已应用、页上另有 A 残留、坐标漂移时去改残留那行」的反向错误。补了 8 种组合的矩阵用例。
+3. **多段合并禁止快采（M11）**：同行多处差异聚合成整行覆盖后，若各段结论不一致即降 `"?"` 并往 `note` 打标记；`decisions_core._confident_verdict_of()` 见到标记直接返回 `(None, None)`，快采的 `skipped_reasons` 单列 `merged_segments`。原缺陷是「`?` 被快采按第一对词频重新判成 A/B 再整行覆盖」，会写出携带新错字的整行。
+4. **换源不再冲掉人工判定（M12）**：`A/B` 一变就重置 `verdict`，不再挂在 `old.status in _HUMAN_STATUSES` 下面——`submit()` 写完盘到 `apply` 之前，人工判定的 status 恰恰还是 `pending`，第一轮漏的就是这一类。
+5. **bench 闸门恢复（M20）**：加回**单字段** `book_md_sha256` 与 `compare.book_md_unchanged`，并解除 `tests/test_bench.py` 的 `assertNotIn` 负向冻结；新增用例证明「同长度换一个汉字」能被发现（结构指标全 0，只有指纹变）。
+6. **断链计数口径统一（M3）**：`status.py` 的人类可读输出改用不截断的 `recount.notes.broken`，不再与 `problems` 报两个数字。
+7. **文档补漏**：`docs/ENVIRONMENT.md` 更正 MinerU 接入方式（一等引擎，非仓库外转换器）、`docs/README.md` 补 `review/toc_overrides.json` 与 `note_bindings.json`、`webui/API.md` 补 `low_score_applicable` / `low_score_pages` / `review_warnings` 契约、`docs/HANDOFF.md:75` 清掉过期的双 SHA256 表述。
 
 ## 2026-12-13（再续）：脚注校验假阻断修复、星号续行配对与 WebUI 告警直达/人工补坐标（分支 `feat/mineru-standard-adapter`）
 
@@ -72,7 +91,7 @@
   - `uses_mineru()` 尊重显式 `--ocr-engine rapidocr` 覆盖，MinerU 书选源优先 `ocr_merged > ocr_mineru` 而不改动旧书优先级；`doctor` 增列可选 `mineru` 检查项；`apply --then` 遇 MinerU 源自动跳过 `layout`。
 - `disagree.py`：新增 `--align page`（整页汉字 `SequenceMatcher` 对齐 + 词频仲裁 + 反向落位回 A 侧 `page@y0`），`stage_disagree` 遇 MinerU 源自动启用；规训全本 383 页实测 `入/人` 方向为 `A=40 / B=3`（彻底消除行级对齐反转）。
 - `webui/crops.py`：支持检索 `ocr_mineru`，并在 `producer == "mineru"` 时按所属最小 `region` 块框扩展上下裁图边界。
-- 回归基线：`bench.py --fixture --json` 双 SHA256 与改前逐字节一致，`tests/test_mineru_layout.py`（8 条）与 `tests/test_mineru_pipeline.py`（9 条）及全仓回归均已验收。
+- 回归基线：`bench.py --fixture --json` 连续两次运行**结构指标完全一致**（`853cf4f` 起不再产出 SHA256，逐字节差异追踪交给 Git），`tests/test_mineru_layout.py` 与 `tests/test_mineru_pipeline.py` 及全仓回归均已验收。
 
 ## 2026-12-12（续）：MinerU vs 现有基线 —— 三本样书全量对比
 

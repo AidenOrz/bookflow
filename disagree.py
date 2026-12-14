@@ -28,6 +28,13 @@ WORD_MIN = 200          # 判定"是常用词"的词频门槛
 RATIO = 3.0             # 两侧词频差多少倍才算分出胜负
 CTX = 2                 # 差异点左右各取几字做窗口
 
+# 一行里有多处差异被聚合成**一条整行覆盖**时，往 note 里打的标记。
+# 用处是让下游快采（decisions_core.accept_confident）认得出来并拒绝自动采用：
+# 整行覆盖会把该行每一段都改掉，而各段结论可能不一致，自动采用等于写进错字。
+# 这个字面量被 decisions_core.collab 引用（它可以 import disagree，反之不行）
+# 会在两侧各写一份；改这里必须同步 decisions_core/collab.py 的同名常量。
+MERGED_SEGMENT_TAG = "多段差异合并"
+
 
 # 与 layout.py 同口径（全角标点算 0.55 而非 1.0）。分歧过滤用 elen 的
 # max_diff 闸门，口径不一会让「……」「①②③」这类标点密集行被误判为长度差超限。
@@ -285,7 +292,17 @@ def _page_candidates(la, lb, dic, stats=None):
         text = "".join(row["changes"].get(k, ch) for k, ch in enumerate(line["t"]))
         uniq_v = set(row["verdicts"])
         verdict = next(iter(uniq_v)) if len(uniq_v) == 1 and uniq_v <= {"A", "B"} else "?"
-        yield line, {"t": text, "s": row["sB"]}, verdict, "；".join(row["whys"])
+        why = "；".join(row["whys"])
+        # 一行里有多处差异时，聚合出来的整行覆盖把**每一段**都改掉了。
+        # 若各段结论一致（全判 A 或全判 B），整行覆盖是安全的，无需额外标记。
+        # 若结论不一致或某段本身判不出，整行覆盖必然把其中一段改错——上面已降 "?"，
+        # 但光降 "?" 不够：decisions_core 的快采只从 note 里取**第一对**词频，会把
+        # 这种混合行重新判成 A 或 B 然后整行覆盖，等于绕过这里的降级。
+        # 所以必须把「本行是合并出来的且结论不可靠」写进 note，让快采看得见并拒绝。
+        if len(row["verdicts"]) > 1 and verdict == "?":
+            why += "；%s【多段差异已合并为整行覆盖，各段结论不一致，禁止快采自动采用】" \
+                   % MERGED_SEGMENT_TAG
+        yield line, {"t": text, "s": row["sB"]}, verdict, why
 
 
 def _line_candidates(la, lb, dic, max_diff):

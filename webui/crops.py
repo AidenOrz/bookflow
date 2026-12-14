@@ -59,21 +59,41 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
     line = None
     lines = []
     search_dirs = []
+    warn = ""
+    args = None
     try:
         import contextlib
         import bookflow
         from bookflow_lib.textlayer_ops import active_dirs
-        args = bookflow.build_args(work=run_root)
+        from webui.views import _bf_args
+        # 选源参数必须与正文侧同源：views._bf_args 会读 manifest.params.text_layer，
+        # 以前这里用 build_args() 固定 text_layer="verify"，--text-layer only 的书上
+        # md 读 ocr_text、crop 却还能切出 ocr_layout 的行，证据栏与正文源分叉。
+        args = _bf_args(run_root)
         with contextlib.redirect_stdout(io.StringIO()):
             chosen = bookflow.ocr_dir(args)
         if chosen:
             search_dirs.append(os.path.basename(os.path.normpath(chosen)))
         search_dirs.extend(active_dirs(args))
+    except (SystemExit, Exception) as e:
+        # 选源失败绝不能静默：这条 except 以前是 pass，注入 ocr_dir 异常后 crop_png
+        # 仍静默成功、why=""，等于退回硬编码顺序而无人知道。这里留痕（stderr 告警 +
+        # 返回值 why 带原因），但仍用 textlayer_ops 的常量顺序兜底裁图，避免 WebUI
+        # 切图直接 500。
+        warn = "选源失败，已退回 textlayer_ops 常量顺序：%s" % (str(e).splitlines()[0] if str(e) else type(e).__name__)
+        sys.stderr.write("警告：" + warn + "\n")
+    # 兜底顺序直接取 textlayer_ops 的唯一事实源常量，不再手抄第四套顺序；
+    # MinerU 书按 MINERU_DIRS（ocr_mineru 在 ocr_text/ocr_layout 之前）。
+    try:
+        from bookflow_lib.textlayer_ops import OCR_DIRS, MINERU_DIRS, uses_mineru
+        fallback = MINERU_DIRS if (args is not None and uses_mineru(args)) else OCR_DIRS
     except (SystemExit, Exception):
-        pass
-    for fallback in ("ocr_layout", "ocr_merged", "ocr_mineru", "ocr_text", "ocr_fix", "ocr"):
-        if fallback not in search_dirs:
-            search_dirs.append(fallback)
+        fallback = ("ocr_layout", "ocr_merged", "ocr_mineru", "ocr_text", "ocr_fix", "ocr")
+    # 注意循环变量别复用上面的 name（页文件名）：否则后面 dec.page_path(d, name)
+    # 会拿到目录名 "ocr" 而不是 "p-001.png"，直接报「页内 y0 附近没有行」。
+    for dname in fallback:
+        if dname not in search_dirs:
+            search_dirs.append(dname)
     if prefer_src and os.path.basename(os.path.normpath(str(prefer_src))):
         ps = os.path.basename(os.path.normpath(str(prefer_src)))
         search_dirs = [ps] + [s for s in search_dirs if s != ps]
@@ -185,7 +205,9 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
         crop = crop.resize((crop.width * scale, crop.height * scale), Image.LANCZOS)
     buf = io.BytesIO()
     crop.save(buf, format="PNG")
-    return buf.getvalue(), ""
+    # 选源失败但兜底裁图成功时，why 仍带回告警文本：调用方可以据此提示/记录，
+    # 不会被误当成「一切正常」。
+    return buf.getvalue(), warn
 
 
 def page_png(run_root, page, box=None):

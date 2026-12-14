@@ -8,6 +8,7 @@
 """
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -163,6 +164,12 @@ def run_benchmark(work_root, mode="work"):
             "ocr_dir": _rel_path(ocr_src),
         },
         "elapsed_ms": round((t1 - t0) * 1000.0, 2),
+        # 成书正文的逐字节指纹：**只留这一个字段**。
+        # 结构指标（cjk_chars / pages / toc_entries / ...）对「同长度换一个字」完全
+        # 无感——实测把「示例哲学导论」改成「龘例哲学导论」，全部指标与 delta 都是 0，
+        # bench 作为「改版面必跑」的闸门就失去了意义。字数不变而正文变，只有哈希能发现。
+        # 只比对这一个值，不比对整棵指标树：页面路径、耗时之类本来就不该逐字节相同。
+        "book_md_sha256": hashlib.sha256(md.encode("utf-8")).hexdigest(),
         "stage_ms": {
             "layout": round((t_lay1 - t_lay0) * 1000.0, 2),
             "fix": round((t_fix1 - t_fix0) * 1000.0, 2),
@@ -210,8 +217,16 @@ def compare_metrics(current, baseline, baseline_path=""):
     cur_qa = current.get("qa_counts") or {}
     base_qa = baseline.get("qa_counts") or {}
 
+    cur_hash = current.get("book_md_sha256") or ""
+    base_hash = baseline.get("book_md_sha256") or ""
     return {
         "baseline": baseline_path,
+        # 正文是否逐字节相同。这是 bench 唯一能发现「字数没变但字变了」的判据：
+        # 结构指标全 0 也可能是把「示例」改成了「龘例」。两边缺这个字段时给 None
+        # （未知），不要给 False——把「没测到」说成「变了」与把「变了」说成「没变」
+        # 是同一种错误，只是方向相反。
+        "book_md_unchanged": (cur_hash == base_hash
+                              if (cur_hash and base_hash) else None),
         "delta": {
             "elapsed_ms": round(float(current.get("elapsed_ms") or 0.0) - float(baseline.get("elapsed_ms") or 0.0), 2),
             "pages": int(current.get("pages") or 0) - int(baseline.get("pages") or 0),

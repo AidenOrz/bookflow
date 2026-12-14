@@ -30,6 +30,103 @@ _TOC_PAGE_SLASH = re.compile(r"(?<![0-9])/\s*(\d{1,4})\s*$")
 # 上一条匹配不到；而"行尾是拉丁字母"在正文里太常见，必须限定"斜杠 + 纯罗马数字"。
 _TOC_PAGE_ROMAN = re.compile(r"(?<![0-9A-Za-z])/\s*([IVXLCDM]{1,7})\s*$")
 
+
+def file_page_no(p):
+    """页 JSON 文件名里的真实文件页号（p-007.png -> 7）；取不到返回 None。
+
+    这是全 layout 唯一的页号解析口。pages 的下标是 dedupe_pages() 删掉重复页
+    之后的 idx，和真实文件页号不是一回事；凡是要输出/回查 PDF 页码的地方都必须
+    走这里，不能自己再抄一份正则。只认生产端约定的 p-NNN.png：像 page-021.png /
+    021.png / scan_0001.png 这类非标准页名宁可返回 None 让上层留痕，也不猜一个
+    看起来像页号的数字把错位悄悄带回来。
+    """
+    m = re.search(r"p-0*(\d+)\.png", p.get("name") or "")
+    return int(m.group(1)) if m else None
+
+
+def file_page_of(pages, pi):
+    """pages 下标 -> 真实文件页号（1 基）。
+
+    取不到文件页号时返回 None，但**不要**悄悄退回 pi+1：
+    调用方（report/qa 等）必须显式留痕，只有确实没有去重可能的内部旧路径
+    才按 pi+1 兼容。因此这里直接返回 None。
+    """
+    if 0 <= pi < len(pages):
+        return file_page_no(pages[pi])
+    return None
+
+
+def resolve_page_binding(pages, page_no):
+    """把人工件里保存的页码解析成 pages 下标，返回 (idx, None) 或 (None, reason)。
+
+    历史原因这里同时存在两套口径：
+      新口径：页码 = 真实文件页号（去重前 PDF 页号）；
+      旧口径：页码 = 去重后 idx + 1（旧版 apply_toc_overrides/apply_note_bindings）。
+    旧 review/*.json 里存的是旧口径。只按文件页号反查会在「某页被去重」的书上静默
+    绑到另一张现存页（文件页号恰好撞上旧 idx+1 时尤其致命），所以这里把两种解释都
+    算出来：都指向同一页才放行；指向不同页或无法确定就返回原因，由调用方落 unapplied
+    并写进 review_warnings，绝不猜。
+    """
+    pages = pages or []
+    if type(page_no) is not int or page_no < 1:
+        return None, "页码必须是正整数，实际为 %r" % (page_no,)
+    if not pages:
+        # 单元测试/旧直调会传空 pages 数组，此时没有文件页号可核对，
+        # 只能按旧 idx+1 口径解释（无去重可言）。
+        return page_no - 1, None
+    by_file = {}
+    dup = set()
+    unknown = []
+    for p in pages:
+        no = file_page_no(p)
+        if no is None:
+            unknown.append(p.get("name") or ("idx%d" % p.get("idx", -1)))
+            continue
+        idx = p["idx"]
+        if no in by_file and by_file[no] != idx:
+            dup.add(no)
+        else:
+            by_file[no] = idx
+    file_idx = None if page_no in dup else by_file.get(page_no)
+    legacy_idx = page_no - 1 if 0 <= page_no - 1 < len(pages) else None
+
+    def label(idx):
+        if idx is None or not (0 <= idx < len(pages)):
+            return "无对应页"
+        no = file_page_no(pages[idx])
+        name = pages[idx].get("name") or "无文件名"
+        pno = ("文件页 %d" % no) if no is not None else "文件页号未知"
+        return "%s（%s，idx %d）" % (pno, name, idx)
+
+    if page_no in dup:
+        return None, "页码 %d 对应多个同名文件页，无法确定，已跳过" % page_no
+    if file_idx is not None and legacy_idx is not None:
+        if file_idx == legacy_idx:
+            return file_idx, None
+        return None, ("页码 %d 有两种解释且指向不同页：按文件页号解释指向 %s，"
+                      "按旧 idx+1 口径指向 %s；无法确定，已跳过"
+                      % (page_no, label(file_idx), label(legacy_idx)))
+    if file_idx is None and legacy_idx is None:
+        extra = ("（另有 %d 页页名取不到文件页号）" % len(unknown)) if unknown else ""
+        return None, "页码 %d 按文件页号与旧 idx+1 口径都无法定位%s" % (page_no, extra)
+    if file_idx is None and unknown:
+        # 文件页号解析不完整时，旧口径候选不能当成唯一证据（可能正是新格式的目标页
+        # 页名取不到页号，而不是旧格式）。
+        return None, ("页码 %d 按文件页号无法定位（%d 页页名取不到文件页号），"
+                      "旧 idx+1 口径指向 %s；无法确定，已跳过"
+                      % (page_no, len(unknown), label(legacy_idx)))
+    if file_idx is not None:
+        return file_idx, None
+    # 只剩旧口径候选：文件页号解释指向不存在（或页名解析失败）的页。旧格式
+    # 页码为 1..len(pages) 时才会走到这里，确实可能是旧 idx+1；但同样可能是
+    # 新格式绑定了一个已不在正文里的文件页。两种解释不一致，按要求宁可落
+    # unapplied 交给人看，也不按旧口径猜一个页绑上去。
+    return None, ("页码 %d 按文件页号无法定位%s，按旧 idx+1 口径指向 %s；"
+                  "两种解释不一致，已跳过" % (
+                      page_no,
+                      ("（%d 页页名取不到文件页号）" % len(unknown)) if unknown else "",
+                      label(legacy_idx)))
+
 # 标题前缀的"层级名次"。名次只用来排序，真实层级由 assign_levels() 映射成
 # 本书实际出现的几档。列表顺序即优先级：`第X节` 必须排在通用 L1 模式之前，
 # 否则它先被 L1_PAT 命中，和 `第X章` 归成同一名次，章与节就被拍平了。
@@ -437,12 +534,8 @@ def aligned_overrides(entries, overrides):
                 yield hits[0], item
 
 
-def _file_page_of(pages, pi):
-    if 0 <= pi < len(pages):
-        no = _page_file_no(pages[pi])
-        if no is not None:
-            return no
-    return pi + 1
+# 兼容旧调用名：三个重复实现统一收口到上面的共用 helper。
+_file_page_of = file_page_of
 
 
 def unmatched_entries(pages, cleaned, entries, matched, toc_ids, bw, bh, offset=None, overrides=None):
@@ -495,7 +588,7 @@ def unmatched_entries(pages, cleaned, entries, matched, toc_ids, bw, bh, offset=
             sc = ratio + 0.2 * titled + 0.25 * heading_score(L, bw, bh) + 0.15 * near
             why = ("同名标题" if ratio == 1 else "标题区高度相似" if titled else
                    "印刷页码附近相似" if near else "正文标题相似")
-            candidates.append({"page": _file_page_of(pages, pi), "line": li, "y0": L.get("y0"),
+            candidates.append({"page": file_page_of(pages, pi), "line": li, "y0": L.get("y0"),
                                "text": L["t"], "score": round(sc, 3), "why": why})
         candidates.sort(key=lambda c: -c["score"])
         out.append({"ei": ei, "title": e["title"], "level": e.get("level", 1),
@@ -508,11 +601,6 @@ def apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides, una
     """保留已命中标题的位置；允许同位置多级标题共存并记录未生效覆写。"""
     by_ei = {m["ei"]: m for m in matched}
     pos_of = {pl: k for k, pl in enumerate(stream)}
-    by_file_no = {}
-    for p in pages or ():
-        no = _page_file_no(p)
-        if no is not None:
-            by_file_no[no] = p["idx"]
     items_raw = overrides.get("items", []) if isinstance(overrides, dict) else (overrides or [])
     for item in items_raw:
         if not isinstance(item, dict) or type(item.get("ei")) is not int:
@@ -545,7 +633,27 @@ def apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides, una
             if ei in by_ei:
                 by_ei[ei].update(title=title, level=level, authoritative=True)
             continue
-        pi = by_file_no.get(item["page"], item["page"] - 1)
+        # 旧实现把非 bind 动作（缺 action 或未知 action）也当成 bind 落盘，
+        # 现按显式动作分流：只有 bind 才需要 page；未知动作要留痕而不是静默当 bind。
+        if item.get("action") != "bind":
+            if unapplied is not None:
+                unapplied.append({"kind": "toc", "ei": ei, "title": title,
+                                  "action": item.get("action"),
+                                  "reason": "目录覆写动作无效，未生效"})
+            continue
+        page_no = item.get("page")
+        if type(page_no) is not int or page_no < 1:
+            if unapplied is not None:
+                unapplied.append({"kind": "toc", "ei": ei, "title": title,
+                                  "page": page_no,
+                                  "reason": "目录绑定缺少有效 page（必须为正整数），未生效"})
+            continue
+        pi, why_page = resolve_page_binding(pages, page_no)
+        if pi is None:
+            if unapplied is not None:
+                unapplied.append({"kind": "toc", "ei": ei, "title": title, "page": page_no,
+                                  "reason": why_page})
+            continue
         rows = cleaned.get(pi, [])
         y0 = item.get("y0")
         if not rows:
@@ -570,15 +678,8 @@ def apply_toc_overrides(pages, cleaned, entries, stream, matched, overrides, una
     return sorted(by_ei.values(), key=lambda m: (m["pos"], m["ei"]))
 
 
-def _page_file_no(p):
-    """页 JSON 文件名里的页号（p-007.png → 7）；取不到返回 None。
-
-    书签给的是 **PDF 页序**，而 pages 列表的下标是"剔了封底、去了重复页之后"
-    的下标——两者可能对不上。名字里的页号是唯一能对上 PDF 的锚点，
-    所以书签条目一律按它还原，不按下标。
-    """
-    m = re.search(r"p-0*(\d+)\.png", p.get("name") or "")
-    return int(m.group(1)) if m else None
+# 旧导出名保留：layout/__init__.py 与既有调用方仍按 _page_file_no 引用。
+_page_file_no = file_page_no
 
 
 def outline_entries(pages, pdf):

@@ -69,7 +69,9 @@ class TestMinerU(unittest.TestCase):
                          ["toc", "text", "display_formula", "figure_title", "footnote"])
         lines = d["lines"]
         self.assertEqual([l["t"] for l in lines[:2]], ["第一章 …（12）", "第二章 34"])
-        self.assertTrue(all(l["para_start"] for l in lines[:3]))
+        # M18: para_start 只属于目录条目首行，续行不再打（否则独立页码被拆出行）
+        self.assertTrue(lines[0]["para_start"])
+        self.assertFalse(lines[1].get("para_start"))
         self.assertEqual(lines[3]["region"], "text")
         self.assertFalse(lines[3].get("para_start"))
         self.assertEqual(lines[-2]["t"], "图一*")
@@ -132,6 +134,106 @@ class TestMinerU(unittest.TestCase):
         with patch.object(sys, "argv", ["run_mineru.py", "--from-middle-json", src, "--dst", dst, "--force"]):
             mineru.main()
         self.assertEqual(pagedoc.read(Path(dst) / "p-002.png.json")["lines"][0]["t"], "第二页")
+
+    def test_offline_page_count_rejects_truncated_and_warns_when_unknown(self):
+        """M9：want 必须有「真实全书页数」来源；拿不到时必须明确告警而不是静默当全本。"""
+        dst = paths.ocr_dir(self.work, "ocr_mineru")
+        doc = {"metadata": {"producer": {"name": "mineru", "version": "4.4.4"},
+                            "document": {"page_count": 4, "page_count_kind": "physical"}},
+               "extensions": {"docvortex_layout": {"pages": [
+                   {"page_idx": i, "width_pt": 144, "height_pt": 240} for i in range(4)]}},
+               "pages": [{"page_idx": i, "blocks": [block("text", "第%d页" % (i + 1), .1, .2)]}
+                         for i in range(2)]}
+        src = os.path.join(self.work, "full4.json")
+        jsonio.write(src, doc)
+        # 不传 --pages：靠 metadata.document.page_count=4 发现只产出 2 页
+        with patch.object(sys, "argv", ["run_mineru.py", "--from-middle-json", src,
+                                        "--dst", dst, "--force"]):
+            with self.assertRaisesRegex(SystemExit, "缺页"):
+                mineru.main()
+
+        # --limit-pages 只转前 N 页：按全本页数截断 want，不能误判缺页
+        with patch.object(sys, "argv", ["run_mineru.py", "--from-middle-json", src,
+                                        "--dst", dst, "--force", "--limit-pages", "2"]):
+            mineru.main()
+
+        # 全本页数与页图 4 对 4 -> 正常
+        doc["pages"].extend({"page_idx": i, "blocks": [block("text", "第%d页" % (i + 1), .1, .2)]}
+                            for i in (2, 3))
+        jsonio.write(src, doc)
+        for i in range(1, 5):
+            Image.new("L", (100, 100)).save(self.pages / ("p-%03d.png" % i))
+        with patch.object(sys, "argv", ["run_mineru.py", "--from-middle-json", src,
+                                        "--pages", str(self.pages), "--dst", dst, "--force"]):
+            mineru.main()
+
+        # 退化边界：metadata 没有 page_count、也没有 pages/，必须打印「无法校验是否全本」
+        bare = {"is_full_document": False,
+                "pages": [{"page_idx": i, "blocks": [block("text", "第%d页" % (i + 1), .1, .2)]}
+                          for i in range(2)],
+                "extensions": {"docvortex_layout": {"pages": [
+                    {"page_idx": i, "width_pt": 144, "height_pt": 240} for i in range(2)]}}}
+        bare_src = os.path.join(self.work, "bare.json")
+        jsonio.write(bare_src, bare)
+        import contextlib
+        buf = io.StringIO()
+        with patch.object(sys, "argv", ["run_mineru.py", "--from-middle-json", bare_src,
+                                        "--dst", dst, "--force"]), contextlib.redirect_stdout(buf):
+            mineru.main()
+        self.assertIn("无法校验是否全本", buf.getvalue())
+
+    def test_toc_para_start_only_first_row(self):
+        """M18：toc 块只有首条伪行带 para_start，续行不带；页码仍随条目保留。"""
+        entries = [{"type": "text", "content": [{"type": "text", "content": t}]}
+                   for t in ("第一章 起源", "第二章 发展", "第三章 结论")]
+        doc = middle([block("index", entries, .01, .09)])
+        d = mineru.convert(doc)[1]
+        toc = [L for L in d["lines"] if L["region"] == "toc"]
+        self.assertEqual(len(toc), 3)
+        self.assertTrue(toc[0]["para_start"])
+        self.assertFalse(any(L.get("para_start") for L in toc[1:]))
+        self.assertTrue(all("章" in L["t"] for L in toc))
+
+    def test_crop_source_order_and_failure_trace(self):
+        """M7：兜底顺序来自 textlayer_ops；ocr_dir 抛异常必须留痕。"""
+        from bookflow_lib import textlayer_ops as tlo
+        Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-001.png")
+        d = paths.ocr_dir(self.work, "ocr_mineru", create=True)
+        pagedoc.write(os.path.join(d, "p-001.png.json"),
+                      pagedoc.stamp(dict(name="p-001.png", w=1000, h=1000,
+                                         lines=[dict(t="正文", x0=50, x1=950, y0=200, y1=240)],
+                                         regions=[]), pagedoc.producer("mineru")))
+        manifest.set_params(self.work, ocr_engine="mineru")
+        png, why = crop_png(self.work, "p-001.png", 200, context=0)
+        self.assertEqual(why, "")
+        self.assertIsNotNone(png)
+
+        # 注入选源异常：不能静默成功，why 必须带原因
+        import webui.crops as crops_mod
+        with patch.object(bf, "ocr_dir", side_effect=RuntimeError("boom")):
+            buf = io.StringIO()
+            import contextlib
+            with contextlib.redirect_stderr(buf):
+                png2, why2 = crop_png(self.work, "p-001.png", 200, context=0)
+        self.assertIn("选源失败", why2)
+        self.assertIn("boom", why2)
+        self.assertIn("警告", buf.getvalue())
+
+    def test_crop_reads_manifest_text_layer(self):
+        """M7：manifest.params.text_layer=only 时 crop 与 md 选源一致（只读 ocr_text）。"""
+        from bookflow_lib.textlayer_ops import active_dirs
+        Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-001.png")
+        self.page("ocr_text", "textlayer", ["文字层文本"])
+        self.page("ocr_layout", "rapidocr", ["布局版"])
+        manifest.set_params(self.work, text_layer="only")
+        png, why = crop_png(self.work, "p-001.png", 200, context=0)
+        self.assertEqual(why, "")
+        self.assertIsNotNone(png)
+        with Image.open(io.BytesIO(png)):
+            pass
+        # 选源顺序必须与 active_dirs 一致：only 下只应有 ocr_text 排第一
+        from webui.views import _bf_args
+        self.assertEqual(active_dirs(_bf_args(self.work)), ("ocr_text",))
 
     def test_probe_and_dependencies(self):
         with patch.dict(os.environ, BOOKFLOW_MINERU_KIT=sys.executable), \
@@ -248,6 +350,21 @@ class TestMinerU(unittest.TestCase):
                          (240, "B", "这里自白，那里自白。"))
         self.assertEqual(doc["source"]["align_stats"]["skipped_delete"], 1)
 
+    def test_merged_segments_are_never_auto_accepted(self):
+        """M11：多段合并出的整行覆盖一旦被判 ?，快采必须拒绝，不能按第一对词频整行改写。
+
+        聚合把一行里所有差异段一起改掉；各段结论不一致时整行覆盖必然改错其中一段。
+        note 里按分号拼了多段词频，快采的正则只取第一对——不拦住就会写出带新错字的整行。
+        结论一致的多段（全判 B）仍应允许快采：那种整行覆盖是安全的。
+        """
+        from decisions_core.collab import _confident_verdict_of
+        tag = disagree.MERGED_SEGMENT_TAG
+        mixed = "disagree 页级；A「人」最强词频 0 / B「入」最强词频 90000；" + tag + "【结论不一致】"
+        self.assertEqual(_confident_verdict_of({"note": mixed}, 10.0), (None, None),
+                         "多段合并且结论不一致 -> 结构上禁止快采")
+        ok = "disagree 页级；A「人」最强词频 10 / B「入」最强词频 90000"
+        self.assertEqual(_confident_verdict_of({"note": ok}, 10.0), ("B", 9000.0))
+
     def test_work_dirs_md_src_persistence_and_crop_consistency(self):
         import status as status_mod
         from bookflow_lib import sources as bf_sources
@@ -275,6 +392,32 @@ class TestMinerU(unittest.TestCase):
         mp = manifest.read(self.work)["params"]
         self.assertEqual((mp["md_src"], mp["md_src_explicit"]), ("ocr_mineru", True))
         self.assertEqual(os.path.basename(bf.ocr_dir(bf.build_args(work=self.work))), "ocr_mineru")
+
+        # M6 的关键回归：**必须用真实 CLI 的默认值**（argparse 给 --ocr-engine 的默认
+        # 是 "auto"）来断言，不能只用 build_args() 的 ""。上一版修复的门禁写成
+        # `if not a.ocr_engine`，于是 status/WebUI（""）沿用生效、真实 bookflow.py md
+        # （"auto"）完全不生效——状态报的源与成书实际读的源反而分叉，而这个用例因为
+        # 用了 "" 恰好通过，给了「已修」的假保证。
+        explicit_args = bf.build_args(work=self.work, ocr_engine="auto")
+        self.assertEqual(os.path.basename(bf.ocr_dir(explicit_args)), "ocr_mineru",
+                         "真实 CLI 默认 --ocr-engine auto 下也必须沿用显式源")
+
+        # 粘性：不带 --ocr-src 再跑一次 stage_md，选中的仍是那份显式源时，
+        # md_src_explicit 必须保持 True。上一版把它写成 False，一次裸 md 就把
+        # 「上次显式指定的源」这条记录冲掉了，而且顺手把 md_src 改成新选的目录。
+        a_again = bf.build_args(work=self.work, ocr_engine="auto")
+        with patch.object(bf, "sh"):
+            bf.stage_md(a_again)
+        mp2 = manifest.read(self.work)["params"]
+        self.assertEqual((mp2["md_src"], mp2["md_src_explicit"]), ("ocr_mineru", True),
+                         "裸 md 沿用了同一份源时，粘性不能被冲掉")
+
+        # --text-layer off 时 ocr_text 必须彻底不参与选源（哪怕它被显式记过）
+        manifest.set_params(self.work, md_src="ocr_text", md_src_explicit=True)
+        off_args = bf.build_args(work=self.work, ocr_engine="auto", text_layer="off")
+        self.assertNotEqual(os.path.basename(bf.ocr_dir(off_args)), "ocr_text",
+                            "--text-layer off 时不得沿用文字层目录")
+        manifest.set_params(self.work, md_src="ocr_mineru", md_src_explicit=True)
 
         # 若未走显式持久化（如旧书 report.params.src != chosen），status 显式告警 ocr_source_mismatch
         manifest.set_params(self.work, md_src_explicit=False)

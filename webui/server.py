@@ -368,7 +368,11 @@ class Handler(BaseHTTPRequestHandler):
             data, why = crop_png(root, q.get("page"), q.get("y0"), q.get("height"), **kw)
             if data is None:
                 return _err(self, why, 404)
-            return self._send_bytes(data, "image/png")
+            # why 非空 = 选源失败后靠兜底顺序出的图。图还是要给（不然证据栏整个空掉），
+            # 但必须让调用方看得见这件事：走 `X-Crop-Warning` 头透出去，
+            # 否则「唯一事实源失效」又变回静默——那正是这次要消灭的形态。
+            extra = {"X-Crop-Warning": urllib.parse.quote(why)} if why else None
+            return self._send_bytes(data, "image/png", extra=extra)
 
         if rest == ["page"] and method == "GET":
             data, why = page_png(root, q.get("page"), q.get("box"))

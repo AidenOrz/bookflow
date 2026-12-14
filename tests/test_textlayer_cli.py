@@ -410,6 +410,29 @@ class TestMergeKeepStatus(unittest.TestCase):
         self.assertEqual(e["status"], "pending")
         self.assertEqual(e["verdict"], "?")
 
+    def test_changed_text_resets_pending_human_verdict_too(self):
+        """M12：人工刚判完、还没 apply 的条目（status 仍是 pending）也必须被重置。
+
+        submit() 写完盘到 apply 之前，人工判定的 status 就是 "pending"。上一版修复把
+        「A/B 变了就重置 verdict」这条挂在 `old.status in _HUMAN_STATUSES` 下面，于是
+        恰恰漏掉了这一类：换引擎重跑 verify 时 A/B 对调，人工判的 B 仍留着，下次
+        apply 会把该行整行覆盖成另一侧的文本。
+        """
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L1", "note": "人工判的",
+                              "status": "pending", "by": "人:小王"}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "乙", "B": "甲", "verdict": "?",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["verdict"], "?", "pending 状态的人工 B 也必须重置")
+        self.assertIsNone(e["replacement"])
+        self.assertEqual(e["by"], "人:小王", "署名要保留，人才能认出这条曾被判过")
+
     def test_human_veto_survives_machine_question(self):
         """人工否决(A) + 机器这次判不出(?) -> 仍是 A，不能被降级成 ?。"""
         old = {"version": 1, "source": {}, "match": {},
