@@ -248,6 +248,21 @@ class TestMinerU(unittest.TestCase):
                          (240, "B", "这里自白，那里自白。"))
         self.assertEqual(doc["source"]["align_stats"]["skipped_delete"], 1)
 
+    def test_merged_segments_are_never_auto_accepted(self):
+        """M11：多段合并出的整行覆盖一旦被判 ?，快采必须拒绝，不能按第一对词频整行改写。
+
+        聚合把一行里所有差异段一起改掉；各段结论不一致时整行覆盖必然改错其中一段。
+        note 里按分号拼了多段词频，快采的正则只取第一对——不拦住就会写出带新错字的整行。
+        结论一致的多段（全判 B）仍应允许快采：那种整行覆盖是安全的。
+        """
+        from decisions_core.collab import _confident_verdict_of
+        tag = disagree.MERGED_SEGMENT_TAG
+        mixed = "disagree 页级；A「人」最强词频 0 / B「入」最强词频 90000；" + tag + "【结论不一致】"
+        self.assertEqual(_confident_verdict_of({"note": mixed}, 10.0), (None, None),
+                         "多段合并且结论不一致 -> 结构上禁止快采")
+        ok = "disagree 页级；A「人」最强词频 10 / B「入」最强词频 90000"
+        self.assertEqual(_confident_verdict_of({"note": ok}, 10.0), ("B", 9000.0))
+
     def test_work_dirs_md_src_persistence_and_crop_consistency(self):
         import status as status_mod
         from bookflow_lib import sources as bf_sources
@@ -275,6 +290,32 @@ class TestMinerU(unittest.TestCase):
         mp = manifest.read(self.work)["params"]
         self.assertEqual((mp["md_src"], mp["md_src_explicit"]), ("ocr_mineru", True))
         self.assertEqual(os.path.basename(bf.ocr_dir(bf.build_args(work=self.work))), "ocr_mineru")
+
+        # M6 的关键回归：**必须用真实 CLI 的默认值**（argparse 给 --ocr-engine 的默认
+        # 是 "auto"）来断言，不能只用 build_args() 的 ""。上一版修复的门禁写成
+        # `if not a.ocr_engine`，于是 status/WebUI（""）沿用生效、真实 bookflow.py md
+        # （"auto"）完全不生效——状态报的源与成书实际读的源反而分叉，而这个用例因为
+        # 用了 "" 恰好通过，给了「已修」的假保证。
+        explicit_args = bf.build_args(work=self.work, ocr_engine="auto")
+        self.assertEqual(os.path.basename(bf.ocr_dir(explicit_args)), "ocr_mineru",
+                         "真实 CLI 默认 --ocr-engine auto 下也必须沿用显式源")
+
+        # 粘性：不带 --ocr-src 再跑一次 stage_md，选中的仍是那份显式源时，
+        # md_src_explicit 必须保持 True。上一版把它写成 False，一次裸 md 就把
+        # 「上次显式指定的源」这条记录冲掉了，而且顺手把 md_src 改成新选的目录。
+        a_again = bf.build_args(work=self.work, ocr_engine="auto")
+        with patch.object(bf, "sh"):
+            bf.stage_md(a_again)
+        mp2 = manifest.read(self.work)["params"]
+        self.assertEqual((mp2["md_src"], mp2["md_src_explicit"]), ("ocr_mineru", True),
+                         "裸 md 沿用了同一份源时，粘性不能被冲掉")
+
+        # --text-layer off 时 ocr_text 必须彻底不参与选源（哪怕它被显式记过）
+        manifest.set_params(self.work, md_src="ocr_text", md_src_explicit=True)
+        off_args = bf.build_args(work=self.work, ocr_engine="auto", text_layer="off")
+        self.assertNotEqual(os.path.basename(bf.ocr_dir(off_args)), "ocr_text",
+                            "--text-layer off 时不得沿用文字层目录")
+        manifest.set_params(self.work, md_src="ocr_mineru", md_src_explicit=True)
 
         # 若未走显式持久化（如旧书 report.params.src != chosen），status 显式告警 ocr_source_mismatch
         manifest.set_params(self.work, md_src_explicit=False)

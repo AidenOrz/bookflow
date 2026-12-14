@@ -112,6 +112,35 @@ class LocateTests(unittest.TestCase):
         item, = self.plan(dec.make_decision(1, 200, "他进了房间。", "他进了屋子。", "B"))
         self.assertEqual((item["kind"], item["matched_by"], item["line"]["y0"]), ("apply", "text", 50))
 
+    def test_fallback_matrix_prefers_side_nearest_to_y0(self):
+        """M1 四组合完整矩阵：A 侧与 B 侧同时命中时，按「谁离裁决 y0 更近」判。
+
+        这里是本项目最容易出一半修复的地方——上一版把「already 优先」倒成「originals
+        优先」，修掉了「该改的不改」，却造出「不该改的改了」（原行已应用、页上另有 A
+        残留、坐标漂移超容差时会去改残留那行）。两个方向都必须有断言挡着。
+        """
+        T, S = "他进了屋子。", "他进了房间。"
+        cases = [
+            # (页上的行, 裁决 y0, 期望 kind, 期望命中 y0, 说明)
+            ([(10, T), (50, S)], 200, "apply", 50, "两侧都在：原文更近 → 按原文定位"),
+            ([(10, "别的行"), (50, T)], 200, "already", 50, "只有目标文本：此前已应用"),
+            ([(10, "别的行"), (50, S)], 200, "apply", 50, "只有原文文本：按原文定位"),
+            ([(10, "别的行"), (50, "另一些行")], 200, "missing", None, "两侧都没有"),
+            ([(50, S), (200, T)], 202, "already", 200,
+             "原行已应用 + 别处有 A 残留 + 漂移：必须 already 而非改残留行"),
+            ([(10, S), (50, S)], 200, "missing", None, "页内两行文本相同：歧义不猜"),
+            ([(50, S), (150, T)], 100, "missing", None, "A/B 等距：分不清就不动"),
+        ]
+        for rows, y0, kind, line_y0, why in cases:
+            with self.subTest(why=why):
+                page_at(self.src, rows)
+                item, = self.plan(dec.make_decision(1, y0, S, T, "B"))
+                self.assertEqual(item["kind"], kind, why)
+                if line_y0 is None:
+                    self.assertIsNone(item["line"], why)
+                else:
+                    self.assertEqual(item["line"]["y0"], line_y0, why)
+
     def test_relocate_collision_conflicts_and_invalid_round_trip(self):
         path = os.path.join(self.src, "decisions.json")
         e = dec.make_decision(1, 20, "原文", "目标", "B", need_line_confirm=True)

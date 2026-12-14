@@ -301,15 +301,24 @@ def _merge_keep_status(old_doc, new_doc):
             e["note"] = old.get("note") or ""
         if e.get("verdict") == "C" and not e.get("replacement"):
             e["verdict"], e["replacement"] = "?", None
+        # A/B 一侧换了文本，旧判定的依据就没了。这条判据必须**只看 A/B 是否变**，
+        # 不能挂在 `old.status in _HUMAN_STATUSES` 下面：submit() 写完盘、apply 之前
+        # 人工判定的 status 还是 "pending"，那才是最需要保护的一类条目——实测上一版
+        # 修复漏了它，换引擎重跑 verify 后人工判的 B 仍留着，下次 apply 会把该行
+        # 整行覆盖成另一侧（文字层）的文本。verdict=C 是人工手写的整行替换，
+        # 不依赖 A/B，按既有测试的约定保留。
+        text_changed = ((old.get("A") or "") != (e.get("A") or "")
+                        or (old.get("B") or "") != (e.get("B") or ""))
+        if text_changed and old_v in ("A", "B"):
+            e["verdict"], e["replacement"] = "?", None
         if old.get("status") in _HUMAN_STATUSES:
             if (old.get("A") or "") == (e.get("A") or "") and \
                     (old.get("B") or "") == (e.get("B") or ""):
                 e["status"] = old["status"]
             else:
                 e["status"] = "pending"
-                if old_v in ("A", "B"):
-                    e["verdict"], e["replacement"] = "?", None
-                stale.append(e["key"])
+        if text_changed and old_v != "?":
+            stale.append(e["key"])
     if stale:
         more = (" 等 %d 条" % (len(stale) - _MERGE_WARN_MAX)
                 if len(stale) > _MERGE_WARN_MAX else "")
@@ -495,11 +504,16 @@ def stage_md(a):
     if getattr(a, "conservative_fix", False):
         cmd.append("--conservative-fix")
     facade("sh", sh)(cmd)
-    stage_manifest.params(
-        a.work,
-        md_src=os.path.basename(os.path.normpath(src)),
-        md_src_explicit=bool(getattr(a, "ocr_src", "")),
-    )
+    picked = os.path.basename(os.path.normpath(src))
+    explicit = bool(getattr(a, "ocr_src", ""))
+    prev = (manifest.read(a.work).get("params") or {})
+    # 关键的粘性：本次没给 --ocr-src，但选中的正是上次显式指定的那份源，
+    # 说明这一趟是「沿用」而不是「重新选」。此时若把 md_src_explicit 写成 False，
+    # 一次裸 `bookflow.py md` 就会把粘性弄丢——上一版修复正是这么把好源记录冲掉的。
+    if not explicit and bool(prev.get("md_src_explicit")) \
+            and (prev.get("md_src") or "").strip() == picked:
+        explicit = True
+    stage_manifest.params(a.work, md_src=picked, md_src_explicit=explicit)
 
 
 def stage_audit(a):

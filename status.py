@@ -1038,8 +1038,15 @@ def to_text(st):
                      % (it.get("page") if it.get("page") is not None else "-",
                         it.get("line"), it.get("kind"), it.get("text")))
         nd = rc.get("notes") or {}
-        if nd.get("issues"):
-            L.append("   脚注闭合问题 %d 处" % len(nd["issues"]))
+        # 必须报**不截断**的总数：recount.notes.issues 有 20 条上限，拿 len() 当条数
+        # 会让同一条命令同时打出两个数字（实测「20 处」与「[阻断] 25 处」并存），
+        # 正是 AGENTS.md §1 那条铁律（清单一有上限，别把截断值当真实数量）。
+        n_broken = nd.get("broken")
+        if n_broken is None:
+            n_broken = len(nd.get("issues") or [])
+        if n_broken:
+            more = "（清单只列前 %d 条）" % len(nd["issues"]) if nd.get("truncated") else ""
+            L.append("   脚注闭合问题 %d 处%s" % (n_broken, more))
     else:
         L.append("   %s" % (rc.get("why") or "没有重算"))
 
