@@ -249,23 +249,43 @@ def _han_page(lines):
     return "".join(chars), positions
 
 
-def _page_candidates(la, lb, dic):
-    """按整页汉字对齐，候选只替换当前差异的汉字，保留 A 侧断行与标点。"""
+def _page_candidates(la, lb, dic, stats=None):
+    """按整页汉字对齐，同一 A 行多个替换聚合成单条整行覆盖，并统计漏/衍字。"""
     ha, pos_a = _han_page(la)
     hb, pos_b = _han_page(lb)
+    by_row = {}
     for tag, i1, i2, j1, j2 in SequenceMatcher(None, ha, hb, autojunk=False).get_opcodes():
-        if tag != "replace" or not (1 <= i2 - i1 <= 3 and 1 <= j2 - j1 <= 3):
+        if tag == "equal":
+            continue
+        if tag == "insert":
+            if stats is not None:
+                stats["skipped_insert"] = stats.get("skipped_insert", 0) + 1
+            continue
+        if tag == "delete":
+            if stats is not None:
+                stats["skipped_delete"] = stats.get("skipped_delete", 0) + 1
+            continue
+        if not (1 <= i2 - i1 <= 3 and 1 <= j2 - j1 <= 3):
+            if stats is not None:
+                stats["skipped_long_replace"] = stats.get("skipped_long_replace", 0) + 1
             continue
         verdict, why = _judge_segment(ha, hb, i1, i2, j1, j2, dic)
-        # 同一差异跨 A 行时按行落点，不能把第二行的字写进第一行。
-        edits = {}
+        # 同一差异跨 A 行时按行落点，同一行多处差异再按 A 行 idx 聚合。
+        s_b = lb[pos_b[j1][0]].get("s")
         for k, (idx, offset) in enumerate(pos_a[i1:i2]):
             end = j2 if i1 + k + 1 == i2 else j1 + k + 1
-            edits.setdefault(idx, {})[offset] = hb[j1 + k:min(end, j2)]
-        for idx, changes in edits.items():
-            line = la[idx]
-            text = "".join(changes.get(k, ch) for k, ch in enumerate(line["t"]))
-            yield line, {"t": text, "s": lb[pos_b[j1][0]].get("s")}, verdict, why
+            row = by_row.setdefault(idx, {"changes": {}, "verdicts": [], "whys": [], "sB": s_b})
+            row["changes"][offset] = hb[j1 + k:min(end, j2)]
+            row["verdicts"].append(verdict)
+            if why and why not in row["whys"]:
+                row["whys"].append(why)
+    for idx in sorted(by_row):
+        row = by_row[idx]
+        line = la[idx]
+        text = "".join(row["changes"].get(k, ch) for k, ch in enumerate(line["t"]))
+        uniq_v = set(row["verdicts"])
+        verdict = next(iter(uniq_v)) if len(uniq_v) == 1 and uniq_v <= {"A", "B"} else "?"
+        yield line, {"t": text, "s": row["sB"]}, verdict, "；".join(row["whys"])
 
 
 def _line_candidates(la, lb, dic, max_diff):
@@ -309,13 +329,14 @@ def main():
     warn_if_not_two_engines(eng_a, eng_b)
 
     cands = []
+    align_stats = {"skipped_insert": 0, "skipped_delete": 0, "skipped_long_replace": 0}
     for name in common:
         da = pagedoc.read(fa[name])
         db = pagedoc.read(fb[name])
         la, lb = da["lines"], db["lines"]
         if [L["t"] for L in la] == [L["t"] for L in lb]:
             continue
-        pairs = (_page_candidates(la, lb, dic) if a.align == "page"
+        pairs = (_page_candidates(la, lb, dic, stats=align_stats) if a.align == "page"
                  else _line_candidates(la, lb, dic, a.max_diff))
         for A, B, verdict, why in pairs:
             cands.append({
@@ -330,22 +351,30 @@ def main():
     vb = sum(1 for c in cands if c["verdict"] == "B")
     vq = n - va - vb
     print("不一致 %d 处：词表判 A 对 %d，判 B 对 %d，需裁决 %d" % (n, va, vb, vq))
+    if a.align == "page" and any(align_stats.values()):
+        print("  页级对齐跳过：插字 %d / 漏字 %d / 长替换 %d（仅统计不自动改）"
+              % (align_stats["skipped_insert"], align_stats["skipped_delete"],
+                 align_stats["skipped_long_replace"]))
 
     # 来源元信息与候选**写在同一个文件里**（而不是只写报告首行）：
     # decisions.py 的 load_any 认这个形状后会把 source 原样带进裁决表，
     # 于是「这份队列是哪两个引擎对出来的」永远跟着数据走，不会只剩一句终端输出。
+    source_meta = {
+        "a": os.path.basename(os.path.normpath(a.a)),
+        "b": os.path.basename(os.path.normpath(a.b)),
+        "a_path": os.path.abspath(a.a),
+        "b_path": os.path.abspath(a.b),
+        "a_engine": eng_a,
+        "b_engine": eng_b,
+        "pages_compared": len(common),
+        "command": sys.argv,
+    }
+    if a.align == "page":
+        source_meta["align"] = "page"
+        source_meta["align_stats"] = align_stats
     doc = {
         "version": 1,
-        "source": {
-            "a": os.path.basename(os.path.normpath(a.a)),
-            "b": os.path.basename(os.path.normpath(a.b)),
-            "a_path": os.path.abspath(a.a),
-            "b_path": os.path.abspath(a.b),
-            "a_engine": eng_a,
-            "b_engine": eng_b,
-            "pages_compared": len(common),
-            "command": sys.argv,
-        },
+        "source": source_meta,
         "candidates": cands,
     }
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
@@ -374,6 +403,10 @@ def main():
         lines.append("分桶：实质文字 %d ｜ 符号/数字 %d ｜ 断行对齐 %d"
                      % (len(buckets["han"]), len(buckets["symbol"]),
                         len(buckets["align"])))
+    if a.align == "page" and any(align_stats.values()):
+        lines.append("页级对齐跳过：插字 %d / 漏字 %d / 长替换 %d（仅统计不自动改）"
+                     % (align_stats["skipped_insert"], align_stats["skipped_delete"],
+                        align_stats["skipped_long_replace"]))
     lines.append("")
     for c in cands[:400]:
         lines.append("  [%s] %-12s %s\n        A: %s\n        B: %s" %

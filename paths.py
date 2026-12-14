@@ -49,12 +49,12 @@ LAYOUT_TIERED = "tiered"
 LAYOUT_FLAT = "flat"
 
 # 中间产物目录：全部落在 <run>/work/ 下，prune 阶段可以整片删。
-WORK_DIRS = ("pages", "ocr", "ocr_fix", "ocr_alt", "ocr_medium", "ocr_merged",
-             "ocr_layout", "ocr_text", "ocr_text_raw")
+WORK_DIRS = ("pages", "ocr", "ocr_mineru", "ocr_fix", "ocr_alt", "ocr_medium",
+             "ocr_merged", "ocr_layout", "ocr_text", "ocr_text_raw")
 
 # 四个既有工作目录里出现过的目录名。用于识别「这是不是一棵旧的平铺工作目录」。
-FLAT_MARKERS = ("pages", "out", "ocr", "ocr_fix", "ocr_layout", "ocr_merged",
-                "ocr_text", "ocr_text_raw", "ocr_alt", "ocr_medium")
+FLAT_MARKERS = ("pages", "out", "ocr", "ocr_mineru", "ocr_fix", "ocr_layout",
+                "ocr_merged", "ocr_text", "ocr_text_raw", "ocr_alt", "ocr_medium")
 
 # 本模块就放在仓库根，所以仓库根 == 模块所在目录。
 # （写成 dirname(dirname(...)) 会指到仓库的**上一级**——实测第一次就是这么错的，

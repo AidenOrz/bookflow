@@ -415,7 +415,7 @@ def stage_ocr(a):
     if a.force:
         cmd.append("--force")
     facade("sh", sh)(cmd)
-    stage_manifest.params(a.work, ocr_engine=engine)
+    stage_manifest.params(a.work, ocr_engine=engine, md_src_explicit=False)
     return ocr
 
 
@@ -482,6 +482,7 @@ def stage_layout(a):
     if a.force:
         cmd.append("--force")
     facade("sh", sh)(cmd)
+    stage_manifest.params(a.work, md_src_explicit=False)
 
 
 def stage_md(a):
@@ -493,6 +494,11 @@ def stage_md(a):
     if getattr(a, "conservative_fix", False):
         cmd.append("--conservative-fix")
     facade("sh", sh)(cmd)
+    stage_manifest.params(
+        a.work,
+        md_src=os.path.basename(os.path.normpath(src)),
+        md_src_explicit=bool(getattr(a, "ocr_src", "")),
+    )
 
 
 def stage_audit(a):
@@ -831,7 +837,7 @@ def _resolve_apply_src(a):
             return os.path.basename(os.path.normpath(d))
     except SystemExit:
         pass
-    for name in ("ocr_merged", "ocr_fix", "ocr", "ocr_mineru"):
+    for name in active_dirs(a):
         d = paths.ocr_dir(a.work, name)
         if os.path.isdir(d) and _page_jsons(d):
             return name
@@ -989,8 +995,8 @@ def stage_prune(a):
     """删掉体积大、可重生成的中间产物（pages/ 占绝大部分）。"""
     targets = {
         "pages": 450,
-        "ocr": 2, "ocr_fix": 2, "ocr_alt": 2, "ocr_medium": 2, "ocr_merged": 2,
-        "ocr_text": 2, "ocr_text_raw": 2,
+        "ocr": 2, "ocr_mineru": 2, "ocr_fix": 2, "ocr_alt": 2,
+        "ocr_medium": 2, "ocr_merged": 2, "ocr_text": 2, "ocr_text_raw": 2,
     }
     want = a.keep.split(",") if a.keep else []
     freed = 0.0

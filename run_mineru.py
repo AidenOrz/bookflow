@@ -145,10 +145,13 @@ def convert(doc, pages_dir=None, limit_pages=0):
 
 
 def _read_middle(path):
-    if path.suffix.lower() == ".zip":
-        with zipfile.ZipFile(path) as archive:
-            return json.loads(archive.read("middle_json.json"))
-    return jsonio.read(path)
+    try:
+        if path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(path) as archive:
+                return json.loads(archive.read("middle_json.json"))
+        return jsonio.read(path)
+    except (zipfile.BadZipFile, KeyError, ValueError, OSError) as exc:
+        sys.exit("无法读取 MinerU middle_json（%s）：%s" % (path, exc))
 
 
 def _parse(a):
@@ -157,11 +160,19 @@ def _parse(a):
         sys.exit("找不到 mineru-kit，请指定 --mineru-kit 或 BOOKFLOW_MINERU_KIT")
     span = "1-%d" % a.limit_pages if a.limit_pages else "all"
     with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run([kit, "parse", "-p", span, "-f", "middle_json", "--tier", "standard",
-                        "-o", tmp, a.pdf], check=True)
-        for p in Path(tmp).rglob("*.json"):
-            return jsonio.read(p)
-    sys.exit("MinerU 未产出 middle_json")
+        r = subprocess.run([kit, "parse", "-p", span, "-f", "middle_json", "--tier", "standard",
+                            "-o", tmp, a.pdf], check=False)
+        for p in sorted(Path(tmp).rglob("*.json")):
+            try:
+                doc = jsonio.read(p)
+            except (ValueError, OSError):
+                continue
+            if isinstance(doc, dict) and isinstance(doc.get("pages"), list):
+                return doc
+        rc = getattr(r, "returncode", 0)
+        if rc not in (0, None):
+            sys.exit("MinerU 解析失败（退出码 %s）且未产出有效 middle_json" % rc)
+    sys.exit("MinerU 未产出有效 middle_json")
 
 
 def main():
@@ -178,7 +189,8 @@ def main():
     doc = _read_middle(a.from_middle_json) if a.from_middle_json else None
     images = page_image_index(pages_dir=a.pages) if a.pages else {}
     if doc is not None:
-        want = {p.get("page_idx", i) + 1 for i, p in enumerate(doc["pages"])}
+        doc_pages = {p.get("page_idx", i) + 1 for i, p in enumerate(doc.get("pages") or [])}
+        want = set(images) if images else doc_pages
     else:
         count = pdf_page_count(a.pdf)
         want = set(range(1, count + 1)) if count else set(images)
@@ -190,7 +202,8 @@ def main():
         return
     result = convert(doc if doc is not None else _parse(a), a.pages, a.limit_pages)
     if not result or want - result.keys():
-        sys.exit("MinerU 产出不完整，缺页：%s" % sorted(want - result.keys()))
+        sys.exit("MinerU 产出不完整，缺页：%s（--from-middle-json 仅适用于全本产物）"
+                 % sorted(want - result.keys()))
     for d in result.values():
         pagedoc.write(os.path.join(a.dst, d["name"] + ".json"), d)
     print("MinerU standard：%d 页 -> %s" % (len(result), a.dst))

@@ -439,6 +439,7 @@ def _qa(root):
     q = (rep.get("qa") or {})
     lay = (rep.get("layout") or {})
     page_map = lay.get("page_map") or []
+    rep_params = rep.get("params") or {}
 
     stored = {}
     for k, cap in TRUNCATED_LISTS.items():
@@ -451,6 +452,7 @@ def _qa(root):
         "cross_page_breaks": q.get("cross_page_breaks"),
         "notes": q.get("notes") or {},
         "dashes": q.get("dashes") or {},
+        "src": (rep_params.get("src") or "").strip(),
     }
     # 脚注锚定率：layout.notes 是"连上/孤立"，qa.notes 是"引用/定义是否闭合"。
     # 两个都报，因为它们的失败方式不同：前者是漏连（可接受），后者是断链（不可接受）。
@@ -770,6 +772,13 @@ def collect(run_id, repo=None, with_doctor=False):
     if chosen and chosen not in [d["name"] for d in ocr]:
         problems.append({"level": "warn", "kind": "ocr_source",
                          "say": "当前选源 %s 不在已存在的目录里" % chosen})
+    report_src = (qa_state.get("stored") or {}).get("src") or ""
+    if chosen and report_src and report_src != chosen:
+        problems.append({
+            "level": "warn", "kind": "ocr_source_mismatch",
+            "say": "当前成书（report.json）由 %s 生成，但默认选源会读取 %s；直接重跑 md 将换源"
+                   % (report_src, chosen),
+        })
 
     # 2) 新鲜度：选中的源比顺位更低的目录还旧 —— 说明回填过却没重跑 layout。
     #    实测后果：裁决一条都没进成书，而退出码全程为 0。

@@ -116,7 +116,20 @@ class TestMinerU(unittest.TestCase):
         with zipfile.ZipFile(src, "w") as z:
             z.writestr("middle_json.json", json.dumps(doc))
         dst = self.page("ocr_mineru", "mineru", [])
-        with patch.object(sys, "argv", ["run_mineru.py", "--from-middle-json", src, "--dst", dst]):
+        # pages/ 有 2 张图而 zip 只有 1 页有效输出（p-001 为空 blocks 但有 page_idx=0，如果删除第 0 页则缺页）
+        doc_half = {"pages": [{"page_idx": 1, "blocks": [block("text", "第二页", .1, .2)]}],
+                    "extensions": {"docvortex_layout": {"pages": [{}, {"width_pt": 144, "height_pt": 240}]}}}
+        half_zip = os.path.join(self.work, "half.zip")
+        with zipfile.ZipFile(half_zip, "w") as z:
+            z.writestr("middle_json.json", json.dumps(doc_half))
+        Image.new("L", (100, 100)).save(self.pages / "p-001.png")
+        Image.new("L", (100, 100)).save(self.pages / "p-002.png")
+        with patch.object(sys, "argv", ["run_mineru.py", "--from-middle-json", half_zip,
+                                        "--pages", str(self.pages), "--dst", dst, "--force"]):
+            with self.assertRaisesRegex(SystemExit, "缺页"):
+                mineru.main()
+        # 页数齐全时正常落地（即使不传 --pages）
+        with patch.object(sys, "argv", ["run_mineru.py", "--from-middle-json", src, "--dst", dst, "--force"]):
             mineru.main()
         self.assertEqual(pagedoc.read(Path(dst) / "p-002.png.json")["lines"][0]["t"], "第二页")
 
@@ -192,8 +205,8 @@ class TestMinerU(unittest.TestCase):
         self.assertEqual(manifest.read(self.work)["stages"]["layout"]["status"], "skipped")
 
     def test_page_alignment_and_apply_plan(self):
-        text = "读者进入书房，翻开《高惜传》。①"
-        src = self.page("ocr_merged", "mineru", [text])
+        l1, l2 = "读者进入书房，", "翻开《高惜传》。①"
+        src = self.page("ocr_merged", "mineru", [l1, l2])
         self.page("ocr_alt", "rapidocr", ["读者进", "人书房翻开高", "僧传"])
         with patch.object(bf, "check_dict"), patch.object(bf, "sh") as sh:
             bf.stage_disagree(self.a)
@@ -204,13 +217,73 @@ class TestMinerU(unittest.TestCase):
         out = Path(paths.report_dir(self.work)) / "disagree.json"
         cands = jsonio.read(out)["candidates"]
         self.assertEqual([c["verdict"] for c in cands], ["A", "B"])
-        self.assertEqual([c["B"] for c in cands], [text.replace("入", "人"), text.replace("惜", "僧")])
+        self.assertEqual([c["B"] for c in cands], [l1.replace("入", "人"), l2.replace("惜", "僧")])
         self.assertEqual(jsonio.read(out.with_suffix(".han.json"))["candidates"], cands)
-        for c in cands:
-            self.assertEqual((c["page"], c["y0"], c["A"]), ("p-001.png", 200, text))
+        self.assertEqual((cands[0]["page"], cands[0]["y0"], cands[0]["A"]), ("p-001.png", 200, l1))
+        self.assertEqual((cands[1]["page"], cands[1]["y0"], cands[1]["A"]), ("p-001.png", 240, l2))
         items, _ = apply_decisions.plan(decisions.from_disagree(cands), src)
         self.assertEqual([i["kind"] for i in items], ["skip", "apply"])
-        self.assertEqual(items[1]["new"], text.replace("惜", "僧"))
+        self.assertEqual(items[1]["new"], l2.replace("惜", "僧"))
+
+    def test_page_alignment_aggregates_row_and_tracks_skips(self):
+        # M10 + M11: 同行多处替换聚合成 1 条整行覆盖（混合 verdict 降 ?），漏字/衍字记入 align_stats
+        line_mix = "他进入书房，很自巳。"
+        line_both = "这里白白，那里白白。"
+        src = self.page("ocr_merged", "mineru", [line_mix, line_both, "多了一个字"])
+        self.page("ocr_alt", "rapidocr", ["他进人书房，很自己。", "这里自白，那里自白。", "多了个字"])
+        out = Path(paths.report_dir(self.work)) / "disagree.json"
+        txt = Path(paths.report_dir(self.work)) / "disagree.txt"
+        cmd = ["disagree.py", "--a", paths.ocr_dir(self.work, "ocr_merged"),
+               "--b", paths.ocr_dir(self.work, "ocr_alt"),
+               "--out", str(out), "--txt", str(txt), "--align", "page"]
+        with patch.object(sys, "argv", cmd), patch.object(disagree, "load_dict",
+                return_value={"进入": 800, "自己": 800, "自白": 800}):
+            disagree.main()
+        doc = jsonio.read(out)
+        cands = doc["candidates"]
+        self.assertEqual(len(cands), 2)
+        self.assertEqual((cands[0]["y0"], cands[0]["verdict"], cands[0]["B"]),
+                         (200, "?", "他进人书房，很自己。"))
+        self.assertEqual((cands[1]["y0"], cands[1]["verdict"], cands[1]["B"]),
+                         (240, "B", "这里自白，那里自白。"))
+        self.assertEqual(doc["source"]["align_stats"]["skipped_delete"], 1)
+
+    def test_work_dirs_md_src_persistence_and_crop_consistency(self):
+        import status as status_mod
+        from bookflow_lib import sources as bf_sources
+        self.assertTrue(set(bf_sources._PDF_DERIVED_DIRS) <= set(paths.WORK_DIRS))
+        self.assertIn("ocr_mineru", paths.WORK_DIRS)
+
+        # M7: MinerU 书同时有 ocr_text 与 ocr_mineru 时，crop 必须优先读取 ocr_mineru
+        Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-001.png")
+        regions = [dict(x0=50, x1=950, y0=100, y1=340)]
+        self.page("ocr_text", "textlayer", ["文字层文本"])
+        self.page("ocr_mineru", "mineru", ["正文"], regions)
+        manifest.set_params(self.work, ocr_engine="mineru")
+        png, reason = crop_png(self.work, "p-001.png", 200, context=0)
+        self.assertEqual(reason, "")
+        with Image.open(io.BytesIO(png)) as crop:
+            self.assertEqual(crop.height, 256)
+
+        # M6: stage_md 持久化 md_src + md_src_explicit，ocr_dir 沿用，mismatch 显式告警
+        Image.new("RGB", (100, 100), "white").save(self.pages / "p-001.png")
+        self.page("ocr_layout", "pp_doc_layoutv3", ["布局版"])
+        manifest.set_params(self.work, ocr_engine="")
+        a_md = bf.build_args(work=self.work, ocr_src="ocr_mineru")
+        with patch.object(bf, "sh"):
+            bf.stage_md(a_md)
+        mp = manifest.read(self.work)["params"]
+        self.assertEqual((mp["md_src"], mp["md_src_explicit"]), ("ocr_mineru", True))
+        self.assertEqual(os.path.basename(bf.ocr_dir(bf.build_args(work=self.work))), "ocr_mineru")
+
+        # 若未走显式持久化（如旧书 report.params.src != chosen），status 显式告警 ocr_source_mismatch
+        manifest.set_params(self.work, md_src_explicit=False)
+        rep_dir = paths.report_dir(self.work, create=True)
+        os.makedirs(rep_dir, exist_ok=True)
+        jsonio.write(os.path.join(rep_dir, "report.json"),
+                     {"params": {"src": "ocr_mineru"}, "qa": {"issue_counts": {}}, "layout": {}})
+        st = status_mod.book_status(self.work)
+        self.assertIn("ocr_source_mismatch", [p["kind"] for p in st["problems"]])
 
     def test_crop_smallest_region(self):
         Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-001.png")

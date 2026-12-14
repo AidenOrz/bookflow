@@ -57,15 +57,18 @@ def detect_mineru():
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
                            capture_output=True, text=True, check=True, timeout=5)
-        vram = max(map(int, r.stdout.split()), default=0)
+        vals = list(map(int, r.stdout.split()))
+        vram = max(vals) if vals else None
     except (OSError, subprocess.SubprocessError, ValueError):
-        vram = 0
-    gpu_ok = vram >= 6000
+        vram = None
+    gpu_ok = vram is not None and vram >= 6000
     reason = ""
     if not kit:
         reason = "找不到 mineru-kit，请设置 BOOKFLOW_MINERU_KIT"
     elif not gpu_ok:
-        reason = "MinerU standard 需要至少 6000 MiB 显存（检测到 %d MiB）" % vram
+        reason = ("MinerU standard 需要至少 6000 MiB 显存（未检测到 NVIDIA GPU / nvidia-smi）"
+                  if vram is None else
+                  "MinerU standard 需要至少 6000 MiB 显存（检测到 %d MiB）" % vram)
     return {"available": bool(kit), "kit": kit, "vram_mib": vram, "gpu_ok": gpu_ok, "reason": reason}
 
 

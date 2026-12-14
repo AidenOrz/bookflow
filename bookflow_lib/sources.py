@@ -100,13 +100,31 @@ def _dir_coverage(d, want):
 
 
 def ocr_dir(a):
-    """按优先级挑 OCR 结果目录；显式 --ocr-src 优先。"""
+    """按优先级挑 OCR 结果目录；显式 --ocr-src 优先，次选上次持久化的显式源。"""
     if getattr(a, "ocr_src", ""):
         d = os.path.join(paths.work_dir(a.work), a.ocr_src)
         if not os.path.isdir(d):
             sys.exit("--ocr-src 指定的目录不存在: %s" % d)
         print("  OCR 源: %s（--ocr-src 指定）" % d)
         return d
+
+    want = {_page_no(f) for f in os.listdir(paths.pages_dir(a.work))
+            if f.lower().endswith(".png")} - {None} \
+        if os.path.isdir(paths.pages_dir(a.work)) else set()
+
+    if not getattr(a, "ocr_engine", "") and getattr(a, "text_layer", "verify") != "only":
+        mp = (manifest.read(a.work).get("params") or {})
+        saved_src = (mp.get("md_src") or "").strip()
+        if mp.get("md_src_explicit") and saved_src:
+            sd = os.path.join(paths.work_dir(a.work), saved_src)
+            if os.path.isdir(sd) and [f for f in os.listdir(sd) if f.endswith(".json")]:
+                cov, have = _dir_coverage(sd, want)
+                if not want or cov >= 1.0:
+                    print("  OCR 源: %s（沿用上次 --ocr-src 指定）" % sd)
+                    return sd
+                print("  警告：上次 --ocr-src 指定的 %s 只覆盖 %d/%d 页，回退按优先级选源"
+                      % (saved_src, have, len(want)))
+
     dirs = facade("active_dirs", active_dirs)(a)
     picked = None
     for name in dirs:
@@ -125,9 +143,6 @@ def ocr_dir(a):
 
     name, d = picked
 
-    want = {_page_no(f) for f in os.listdir(paths.pages_dir(a.work))
-            if f.lower().endswith(".png")} - {None} \
-        if os.path.isdir(paths.pages_dir(a.work)) else set()
     if want:
         if name == TEXTLAYER_DIR:
             cov, _n = _dir_coverage(d, want)

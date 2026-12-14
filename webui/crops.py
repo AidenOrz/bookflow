@@ -58,10 +58,26 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
 
     line = None
     lines = []
-    search_dirs = ("ocr_layout", "ocr_merged", "ocr_fix", "ocr_text", "ocr", "ocr_mineru")
+    search_dirs = []
+    try:
+        import contextlib
+        import bookflow
+        from bookflow_lib.textlayer_ops import active_dirs
+        args = bookflow.build_args(work=run_root)
+        with contextlib.redirect_stdout(io.StringIO()):
+            chosen = bookflow.ocr_dir(args)
+        if chosen:
+            search_dirs.append(os.path.basename(os.path.normpath(chosen)))
+        search_dirs.extend(active_dirs(args))
+    except (SystemExit, Exception):
+        pass
+    for fallback in ("ocr_layout", "ocr_merged", "ocr_mineru", "ocr_text", "ocr_fix", "ocr"):
+        if fallback not in search_dirs:
+            search_dirs.append(fallback)
     if prefer_src and os.path.basename(os.path.normpath(str(prefer_src))):
         ps = os.path.basename(os.path.normpath(str(prefer_src)))
-        search_dirs = tuple([ps] + [s for s in search_dirs if s != ps])
+        search_dirs = [ps] + [s for s in search_dirs if s != ps]
+    search_dirs = tuple(dict.fromkeys(search_dirs))
     for src_dir in search_dirs:
         d = os.path.join(work, src_dir)
         if not os.path.isdir(d):
