@@ -258,14 +258,18 @@ def plan(doc, src, y_tol=None, require_single_segment=None):
                      if i not in used]
         targets = [(i, line) for i, line in available if line.get("t") == want]
         originals = [(i, line) for i, line in available if A and line.get("t") == A]
-        if len(targets) == 1:
+        if code == "no_y0":
+            item.update(kind="missing", diag=_missing_diag(
+                code, source, src, A, y0, available, len(originals) > 1))
+            continue
+        if len(originals) == 1 and "bound_text" not in e:
+            idx, line = originals[0]
+            note_extra = "（同页另有目标文本，按唯一原文定位）" if targets else ""
+            item.update(kind="apply", reason="坐标偏移，按同页唯一原文自动定位（y0 %.1f→%.1f）%s"
+                        % (float(y0), line["y0"], note_extra))
+        elif len(targets) == 1 and not (A and originals):
             idx, line = targets[0]
             item.update(kind="already", reason="同页唯一目标行已是目标文本")
-        elif not targets and len(originals) == 1 and "bound_text" not in e:
-            idx, line = originals[0]
-            before = "未知" if y0 is None else "%.1f" % float(y0)
-            item.update(kind="apply", reason="坐标偏移，按同页唯一原文自动定位（y0 %s→%.1f）"
-                        % (before, line["y0"]))
         elif (not targets and not A and e["verdict"] == "C" and "bound_text" not in e
               and original_idx is not None and original_idx not in used):
             # 表格导入的人工整行覆盖只有 y0 和 replacement，没有原文。

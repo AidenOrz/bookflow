@@ -663,6 +663,27 @@ class TestStatusCollabAndCompare(unittest.TestCase):
         self.assertEqual(cmp["metrics"]["cjk_chars"]["delta"], 8)
         self.assertEqual(cmp["metrics"]["para_total"]["delta"], -1)
 
+    def test_note_broken_untruncated_and_invalid_partition(self):
+        root = _mk_run(self.d, name="broken-inv")
+        defs = "\n\n".join("[^fn%d]: 注文%d" % (i, i) for i in range(1, 26))
+        _write_report(root, md="正文段落。\n\n" + defs,
+                      qa={"issue_counts": {}, "notes": {"refs": 0, "defs": 25,
+                          "issues": [["FN_NO_REF", 0, "fn%d" % i] for i in range(1, 26)]}})
+        dec.write(paths.decisions_path(root), dec.merge([
+            dec.make_decision("p-001.png", 100.0, A="甲", B="乙", verdict="?", status="invalid"),
+            dec.make_decision("p-002.png", 200.0, A="丙", B="丁", verdict="?"),
+            dec.make_decision("p-003.png", None, A="戊", B="己", verdict="?", tag="t3"),
+        ]))
+        got = st.collect(root, repo=self.d)
+        d_st = got["decisions"]
+        self.assertEqual((d_st["total"], d_st["locatable"], d_st["unlocatable"], d_st["invalid"]),
+                         (3, 1, 1, 1))
+        self.assertEqual(got["qa"]["recount"]["notes"]["broken"], 25)
+        self.assertTrue(got["qa"]["recount"]["notes"]["truncated"])
+        nb = [p for p in got["problems"] if p["kind"] == "note_broken"]
+        self.assertTrue(nb and "25 处" in nb[0]["say"])
+        self.assertEqual(st.qa_snapshot(got)["note_broken"], 25)
+
 
 if __name__ == "__main__":
     unittest.main()

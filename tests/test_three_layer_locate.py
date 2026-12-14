@@ -51,7 +51,7 @@ class LocateTests(unittest.TestCase):
         page_at(self.src, [(20, "不相关"), (30, "原文"), (40, "坐标正确"), (50, "新行")])
         items = self.plan(dec.make_decision(1, 20, "原文", "改后", "B"),
                           dec.make_decision(1, 40, "坐标正确", "修正", "B"),
-                          dec.make_decision(1, None, "旧行", "新行", "B"))
+                          dec.make_decision(1, 60, "旧行", "新行", "B"))
         self.assertEqual([(i["kind"], i["matched_by"], i["line"]["y0"]) for i in items],
                          [("apply", "text", 30), ("apply", "y0", 40), ("already", "text", 50)])
         self.assertIn("20.0→30.0", items[0]["reason"])
@@ -93,14 +93,24 @@ class LocateTests(unittest.TestCase):
                 self.assertEqual(set(diag["candidates"][0]), {"y0", "text", "sim", "dist"})
 
     def test_absent_coordinates_and_page(self):
-        page_at(self.src, [(100, "新内容")])
-        missing, absent, invalid = self.plan(dec.make_decision(1, None, "原文", "目标", "B"),
-                                             dec.make_decision(2, 10, "原文", "目标", "B"),
-                                             dec.make_decision(3, 10, "原文", "目标", "B", status="invalid"))
-        self.assertEqual(missing["diag"]["code"], "no_y0")
+        page_at(self.src, [(100, "新内容"), (140, "原文"), (180, "目标")])
+        missing, missing_target, absent, invalid = self.plan(
+            dec.make_decision(1, None, "原文", "目标未命中", "B", tag="m1"),
+            dec.make_decision(1, None, "不存在原文", "目标", "B", tag="m2"),
+            dec.make_decision(2, 10, "原文", "目标", "B"),
+            dec.make_decision(3, 10, "原文", "目标", "B", status="invalid"),
+        )
+        self.assertEqual((missing["kind"], missing["diag"]["code"]), ("missing", "no_y0"))
+        self.assertEqual((missing_target["kind"], missing_target["diag"]["code"]), ("missing", "no_y0"))
         self.assertIsNone(missing["diag"]["candidates"][0]["dist"])
         self.assertEqual(absent["diag"]["code"], "no_page")
         self.assertEqual((invalid["kind"], invalid["reason"]), ("skip", "已标记为失效"))
+
+    def test_originals_win_when_unrelated_target_exists_on_page(self):
+        # M1: 页面上别处恰有目标文本，但真正要改的原文行坐标漂移时，必须走 apply 而非 already
+        page_at(self.src, [(10, "他进了屋子。"), (50, "他进了房间。")])
+        item, = self.plan(dec.make_decision(1, 200, "他进了房间。", "他进了屋子。", "B"))
+        self.assertEqual((item["kind"], item["matched_by"], item["line"]["y0"]), ("apply", "text", 50))
 
     def test_relocate_collision_conflicts_and_invalid_round_trip(self):
         path = os.path.join(self.src, "decisions.json")
@@ -204,3 +214,34 @@ class LocateRoutes(ServerCase):
         page_at(work, [(200, "以《一个英国鸦片服用者的"), (260, "自白》闻名。")], page=2)
         doc2 = src_mod.from_audit(audit_items, None, work)
         self.assertIsNone(doc2["decisions"][0]["y0"])
+
+    def test_invalid_and_rebound_survive_merge_and_submit_guard(self):
+        import runs as runs_mod
+        from bookflow_lib import stages as stages_mod
+        path = os.path.join(self.tmp, "merge-invalid", "review", "decisions.json")
+        u_inv = dec.make_decision(1, None, "原一", "改一", "?", level="L3", tag="inv")
+        u_reb = dec.make_decision(1, None, "", "", "?", level="L3", tag="reb")
+        p_norm = dec.make_decision(1, 10, "原正常", "改正常", "?")
+        rev = dec.write(path, dec.merge([u_inv, u_reb, p_norm]))["revision"]
+        r1 = dec.relocate(path, u_inv["key"], "invalidate", rev, actor="人:小王")
+        r2 = dec.relocate(path, u_reb["key"], "rebind", r1["revision"], y0=80, text="自白闻名。", actor="人:小王")
+        self.assertEqual(r2["entry"]["rebound_from"], [u_reb["key"]])
+
+        # submit 禁止直接覆盖 invalid 条目，pending_decisions 排除 invalid
+        sub = dec.submit(path, [{"key": u_inv["key"], "verdict": "B"}], base_revision=r2["revision"])
+        self.assertFalse(sub["ok"])
+        run_root = os.path.dirname(os.path.dirname(path))
+        self.assertEqual(runs_mod.pending_decisions(run_root), (2, 3))
+
+        # 重新生成同名旧候选再 merge，invalid 不复活，已重绑旧 tag 不重复生成
+        fresh = dec.merge([
+            dec.make_decision(1, None, "原一", "改一", "?", level="L3", tag="inv"),
+            dec.make_decision(1, None, "", "", "?", level="L3", tag="reb"),
+            dec.make_decision(1, 10, "原正常", "改正常", "?"),
+        ])
+        merged = stages_mod._merge_keep_status(dec.read(path), fresh)
+        by_k = {e["key"]: e for e in merged["decisions"]}
+        self.assertNotIn(u_reb["key"], by_k)
+        self.assertIn(r2["entry"]["key"], by_k)
+        self.assertEqual(by_k[u_inv["key"]]["status"], "invalid")
+        self.assertEqual(by_k[u_inv["key"]]["by"], "人:小王")

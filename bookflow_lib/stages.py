@@ -54,8 +54,8 @@ from .textlayer_ops import (
     uses_mineru,
 )
 
-# 旧 status 里代表"这条已经被人处理过"的两种取值（apply_decisions 回写的）
-_HUMAN_STATUSES = ("applied", "missing")
+# 旧 status 里代表"这条已经被人处理过"的取值（apply_decisions 回写 / 人工标记失效）
+_HUMAN_STATUSES = ("applied", "missing", "invalid")
 # "原文变了、需要重新核对"的告警里最多列几个 key（再多终端就没法看了）
 _MERGE_WARN_MAX = 10
 MINERU_LAYOUT_DETAIL = "MinerU standard 已内置版面与高精度识别"
@@ -263,8 +263,15 @@ def stage_textlayer(a):
 def _merge_keep_status(old_doc, new_doc):
     """合并两份裁决表时**保留旧条目上人工做过的判断**，并让 status 与时态一致。"""
     import decisions as dec
-    before = {e.get("key"): e for e in (old_doc or {}).get("decisions") or []}
+    old_items = (old_doc or {}).get("decisions") or []
+    before = {e.get("key"): e for e in old_items}
+    retired = {rk for e in old_items for rk in (e.get("rebound_from") or [])}
     merged = dec.merge(old_doc, new_doc)
+    if retired:
+        merged["decisions"] = [
+            e for e in merged["decisions"]
+            if not (e.get("key") in retired and e.get("key") not in before)
+        ]
     stale = []
     for e in merged["decisions"]:
         old = before.get(e["key"])
@@ -276,10 +283,18 @@ def _merge_keep_status(old_doc, new_doc):
                 e[meta_k] = old[meta_k]
         if old.get("history"):
             e["history"] = list(old["history"])
+        if old.get("rebound_from"):
+            e["rebound_from"] = list(old["rebound_from"])
         if old.get("level") == "L3" or old.get("conflict_locked"):
             e["level"] = "L3"
         if old.get("conflict_locked"):
             e["conflict_locked"] = True
+        if old.get("status") == "invalid":
+            for fld in ("page", "y0", "A", "B", "verdict", "replacement", "note"):
+                if fld in old:
+                    e[fld] = old[fld]
+            e["status"] = "invalid"
+            continue
         if old_v != "?" or old.get("status") in _HUMAN_STATUSES or old.get("conflict_locked"):
             e["verdict"] = old_v
             e["replacement"] = old.get("replacement")
@@ -292,6 +307,8 @@ def _merge_keep_status(old_doc, new_doc):
                 e["status"] = old["status"]
             else:
                 e["status"] = "pending"
+                if old_v in ("A", "B"):
+                    e["verdict"], e["replacement"] = "?", None
                 stale.append(e["key"])
     if stale:
         more = (" 等 %d 条" % (len(stale) - _MERGE_WARN_MAX)

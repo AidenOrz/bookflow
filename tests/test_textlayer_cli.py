@@ -394,6 +394,22 @@ class TestMergeKeepStatus(unittest.TestCase):
         # 新候选的 A/B 仍要刷新，人才能看见"原文变了"
         self.assertEqual(e["A"], "甲甲")
 
+    def test_changed_text_resets_ab_verdict_to_question(self):
+        """A/B 文本对调或变化时，旧 A/B verdict 不能继续挂在新行上，必须重置为 ?。"""
+        old = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "甲", "B": "乙", "verdict": "B",
+                              "replacement": None, "level": "L1", "note": "旧判",
+                              "status": "applied"}]}
+        new = {"version": 1, "source": {}, "match": {},
+               "decisions": [{"key": "p-001.png@100", "page": "p-001.png", "y0": 100.0,
+                              "A": "乙", "B": "甲", "verdict": "?",
+                              "replacement": None, "level": "L1", "note": "",
+                              "status": "pending"}]}
+        e = bookflow._merge_keep_status(old, new)["decisions"][0]
+        self.assertEqual(e["status"], "pending")
+        self.assertEqual(e["verdict"], "?")
+
     def test_human_veto_survives_machine_question(self):
         """人工否决(A) + 机器这次判不出(?) -> 仍是 A，不能被降级成 ?。"""
         old = {"version": 1, "source": {}, "match": {},

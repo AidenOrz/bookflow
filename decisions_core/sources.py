@@ -247,10 +247,13 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
 
         if not hits:
             cross = find_cross_line(ocr_dir, page, wrong, right) if page is not None else None
+            orig_page = page
+            nearby_note = ""
             if not cross:
                 nearby = _find_nearby_audit_page(ocr_dir, page, wrong, h.get("ctx"))
                 if nearby:
                     page, plain = nearby
+                    nearby_note = "邻页回溯 %s→%s" % (page_name(orig_page), page_name(page))
                     hits = [L for L in plain if wrong in (L.get("t") or "")]
                     if not hits:
                         cross = find_cross_line(ocr_dir, page, wrong, right)
@@ -262,7 +265,9 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
                 if g is None:
                     g = grouped[k] = {"page": page, "y0": L.get("y0"),
                                       "A": L.get("t") or "", "B": L.get("t") or "",
-                                      "pairs": [], "freq": [], "cross": []}
+                                      "pairs": [], "freq": [], "cross": [], "nearby": []}
+                if nearby_note:
+                    g["nearby"].append(nearby_note)
                 g["cross"].append({
                     "wrong": wrong, "right": right, "new": new,
                     "note": "跨行定位：「%s」→「%s」（词被行长切断，%s）；"
@@ -273,6 +278,8 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
                                else "错字是后半截，落在下一行"),
                 })
                 continue
+        else:
+            nearby_note = ""
         if not hits:
             if page is None:
                 why = "缺页码映射（report.json 的 layout.page_map），无法定位到页"
@@ -293,7 +300,8 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
                 page_name(page), None, A="", B="", verdict="?", replacement=None,
                 level="L3", need_line_confirm=True,
                 note="未定位到具体实例：%s；必须人工整行确认后再改「%s」→「%s」"
-                     % (why or "本页有多处同词，上下文对不上", wrong, right),
+                     % (why or "本页有多处同词，上下文对不上", wrong, right)
+                     + ("（%s）" % nearby_note if nearby_note else ""),
                 tag=pos if pos is not None else i))
             continue
         L = plain[li]
@@ -303,7 +311,9 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
         g = grouped.get(k)
         if g is None:
             g = grouped[k] = {"page": page, "y0": L.get("y0"), "A": t, "B": t,
-                              "pairs": [], "freq": [], "cross": []}
+                              "pairs": [], "freq": [], "cross": [], "nearby": []}
+        if nearby_note:
+            g["nearby"].append(nearby_note)
         g["B"] = g["B"][:off] + right + g["B"][off + len(wrong):]
         g["pairs"].append("%s→%s" % (wrong, right))
         g["freq"].append(h.get("freq"))
@@ -320,6 +330,8 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
     for k, g in grouped.items():
         pairs = "、".join(g["pairs"])
         note = "audit 词表建议 %s；需看图确认" % pairs if pairs else "需看图确认"
+        if g.get("nearby"):
+            note += "（" + "、".join(dict.fromkeys(g["nearby"])) + "）"
         if g.get("multi"):
             note += "；本页有 %d 处该词，按上下文定位到第 %s 处" % (
                 g["multi"], "、".join(str(x) for x in (g.get("where") or [1])))

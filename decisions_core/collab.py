@@ -60,6 +60,9 @@ def _apply_updates_in_memory(doc, updates, lease_state, actor="", default_actor=
         if e is None:
             errors.append("键不存在：%s" % k)
             continue
+        if (e.get("status") or "pending") == "invalid":
+            errors.append("键 %s 已标记为失效，不能直接裁决（请先重新指定行）" % k)
+            continue
         v = u.get("verdict")
         repl = u.get("replacement")
         if v not in VERDICTS and v != "":
@@ -142,7 +145,8 @@ def _apply_updates_in_memory(doc, updates, lease_state, actor="", default_actor=
                     "remaining_pending": None, "stop_hints": []}, False
 
     rem = sum(1 for item in (doc.get("decisions") or [])
-              if (item.get("verdict") or "?") == "?")
+              if (item.get("verdict") or "?") == "?"
+              and (item.get("status") or "pending") != "invalid")
     rate = round(float(judged_non_q) / judged_total, 4) if judged_total else None
     hints = []
     if 0 < rem < 5:
@@ -293,6 +297,11 @@ def relocate(path, key, action, base_revision, y0=None, lease_token=None,
                 n += 1
             e.update(key=new_key, page=target_page, y0=float(y0),
                      need_line_confirm=False, status="pending")
+            if new_key != key:
+                rebound_from = list(e.get("rebound_from") or [])
+                if key not in rebound_from:
+                    rebound_from.append(key)
+                e["rebound_from"] = rebound_from
             if text is not None:
                 if not (e.get("A") or ""):
                     e["A"] = text
@@ -434,6 +443,8 @@ def collab_stats(doc, freq_threshold=5):
     by_groups = {}
 
     for e in items:
+        if (e.get("status") or "pending") == "invalid":
+            continue
         ak = _actor_kind(e)
         actors[ak] = actors.get(ak, 0) + 1
         lv = e.get("level") or "L1"

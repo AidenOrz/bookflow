@@ -359,12 +359,13 @@ def _decisions(root):
         st = e.get("status") or "pending"
         stats[v] = stats.get(v, 0) + 1
         status[st] += 1
-        if e.get("page") and e.get("y0") is not None:
-            locatable += 1
-        elif st != "invalid":
-            unlocatable += 1
-        if v == "?" and st != "invalid":
-            pending_active += 1
+        if st != "invalid":
+            if e.get("page") and e.get("y0") is not None:
+                locatable += 1
+            else:
+                unlocatable += 1
+            if v == "?":
+                pending_active += 1
         if e.get("by"):
             by[str(e["by"])] += 1
     src = doc.get("source") or {}
@@ -377,9 +378,10 @@ def _decisions(root):
         "pending": pending_active,
         "stats": stats,
         "status": dict(status),
-        # 能切片的条数 = 有 page + y0 的条数；unlocatable 仅计仍待处理的未定位项（不含 invalid）。
+        # 能切片的条数 = 非失效且有 page + y0 的条数；total == locatable + unlocatable + invalid。
         "locatable": locatable,
         "unlocatable": unlocatable,
+        "invalid": int(status.get("invalid", 0)),
         "source": {"a": src.get("a") or "", "b": src.get("b") or "",
                    "queue_from": src.get("queue_from") or "",
                    "a_engine": src.get("a_engine") or {},
@@ -498,6 +500,7 @@ def _qa(root):
     for k, i, t in paras[:40]:
         sample.append({"kind": k, "line": i, "page": page_of_line(i),
                        "text": str(t)[:60]})
+    fn_refs, fn_defs = _qa._note_refs_and_defs(md)
     out["recount"] = {
         "available": True,
         "elapsed_ms": round(ms, 1),
@@ -505,7 +508,10 @@ def _qa(root):
         "para_total": len(paras),
         "para_kinds": dict(kinds),
         "para_sample": sample,
-        "notes": {"refs": len(notes), "issues": [list(x) for x in notes[:20]]},
+        "notes": {"refs": len(fn_refs), "defs": len(fn_defs),
+                  "broken": len(notes),
+                  "issues": [list(x) for x in notes[:20]],
+                  "truncated": len(notes) > 20},
         "dashes": {"yi": n_yi, "dash": n_dash, "suspect": bool(dash_warn)},
     }
     # 与 report.json 的差：这是"清单被截断"与"快照过期"两种原因叠加后的结果，
@@ -517,6 +523,18 @@ def _qa(root):
         "truncated": len(paras) > stored_para,
     }
     return out
+
+
+def _note_broken_count(qa_state):
+    """统一读取脚注引用/定义不闭合总数，避免 recount 20 条上限与 stored 口径打架。"""
+    rc = (qa_state or {}).get("recount") or {}
+    if rc.get("available"):
+        n = rc.get("notes") or {}
+        if "broken" in n and n["broken"] is not None:
+            return int(n["broken"])
+        return len(n.get("issues") or [])
+    st_n = ((qa_state or {}).get("stored") or {}).get("notes") or {}
+    return len(st_n.get("issues") or [])
 
 
 # ---------------------------------------------------------------------------
@@ -777,14 +795,12 @@ def collect(run_id, repo=None, with_doctor=False):
                    "（清单有上限，别把 %d 当成真实数量）"
                    % (delta["para_report"], delta["para_recount"],
                       delta["para_report"])})
-    recount_qa = qa_state.get("recount") or {}
-    notes_qa = (recount_qa.get("notes") if recount_qa.get("available")
-                else (qa_state.get("stored") or {}).get("notes")) or {}
-    if notes_qa.get("issues"):
+    n_broken = _note_broken_count(qa_state)
+    if n_broken:
         # 脚注断链比"漏连"严重得多：阅读器会弹出空白框。
         problems.append({"level": "error", "kind": "note_broken",
                          "say": "脚注引用/定义不闭合 %d 处（阅读器会弹出空白框）"
-                                % len(notes_qa["issues"])})
+                                % n_broken})
     anchor = (qa_state.get("stored") or {}).get("note_anchor")
     if anchor and anchor["rate"] < 0.8:
         problems.append({"level": "warn", "kind": "note_anchor",
@@ -1078,7 +1094,7 @@ def qa_snapshot(st):
         "missing": int(st_map.get("missing") or 0),
         "cjk_chars": int(stored.get("cjk_chars") or 0),
         "para_total": int(para_total or 0),
-        "note_broken": len(notes_st.get("issues") or []),
+        "note_broken": _note_broken_count(qa),
         "note_anchor_rate": anchor.get("rate"),
     }
 

@@ -458,7 +458,9 @@ def pending_decisions(run_root):
     except (ValueError, OSError):
         return 0, 0
     items = doc.get("decisions") or []
-    return sum(1 for e in items if (e.get("verdict") or "?") == "?"), len(items)
+    return sum(1 for e in items
+               if (e.get("verdict") or "?") == "?"
+               and (e.get("status") or "pending") != "invalid"), len(items)
 
 
 def summary(run_id, repo=None):
