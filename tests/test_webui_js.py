@@ -22,6 +22,10 @@ import subprocess
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import sys  # noqa: E402
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+from tests._tiers import slow  # noqa: E402
 PROOFREAD_JS = os.path.join(ROOT, "webui", "static", "js", "proofread.js")
 
 NODE = shutil.which("node")
@@ -145,6 +149,7 @@ def _probe():
 
 @unittest.skipUnless(NODE, "node 不在 PATH（前端用例需要它，后端不需要）")
 @unittest.skipUnless(os.path.exists(PROOFREAD_JS), "前端源码不在（只装后端的环境）")
+@slow("node")
 class TestActorIdentity(unittest.TestCase):
     """署名与身份：姓名不许藏前缀，迁移不许把 agent 升格成人。"""
 
@@ -237,6 +242,7 @@ class TestActorIdentity(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node 不在 PATH（前端用例需要它，后端不需要）")
 @unittest.skipUnless(os.path.exists(PROOFREAD_JS), "前端源码不在（只装后端的环境）")
+@slow("node")
 class TestLeaseOwnership(unittest.TestCase):
     """锁归属：判据是 token，不是署名。"""
 
@@ -270,6 +276,7 @@ class TestLeaseOwnership(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node 不在 PATH（前端用例需要它，后端不需要）")
 @unittest.skipUnless(os.path.exists(PROOFREAD_JS), "前端源码不在（只装后端的环境）")
+@slow("node")
 class TestOnlyFilterAndEmptyRecovery(unittest.TestCase):
     """分类过滤标签与空态切换恢复三栏的防回归断言。"""
 
@@ -287,6 +294,7 @@ class TestOnlyFilterAndEmptyRecovery(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node 不在 PATH（前端用例需要它，后端不需要）")
 @unittest.skipUnless(os.path.exists(PROOFREAD_JS), "前端源码不在（只装后端的环境）")
+@slow("node")
 class TestGridSizePrefs(unittest.TestCase):
     """网格快扫大小调节：边界钳制、样式映射、预设匹配与分页保持。"""
 

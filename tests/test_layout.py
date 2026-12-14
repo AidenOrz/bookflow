@@ -23,6 +23,7 @@ sys.path.insert(0, ROOT)
 import fix          # noqa: E402
 import layout       # noqa: E402
 import qa           # noqa: E402
+from tests._tiers import slow  # noqa: E402
 
 
 def synth_page(idx, lines, w=2480, h=3508):
@@ -495,6 +496,7 @@ class TestDashHealthCheck(unittest.TestCase):
         self.assertEqual(qa.check_dashes(""), (0, 0, False))
 
 
+@slow("cli")
 class TestPipelineFloor(unittest.TestCase):
     """md 阶段的两条底线：重复段落要能检出；空输入必须报错而不是写 0 字节。"""
 

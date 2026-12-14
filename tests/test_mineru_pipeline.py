@@ -376,18 +376,47 @@ class TestMinerU(unittest.TestCase):
                          (240, "B", "这里自白，那里自白。"))
         self.assertEqual(doc["source"]["align_stats"]["skipped_delete"], 1)
 
-    def test_merged_segments_are_never_auto_accepted(self):
-        """M11：多段合并出的整行覆盖一旦被判 ?，快采必须拒绝，不能按第一对词频整行改写。
+    def test_build_args_matches_real_cli_defaults(self):
+        """build_args() 默认值必须与真实 CLI argparse 同源，杜绝入口分叉。"""
+        ap = bf.build_parser()
+        parsed = ap.parse_args(["status"])
+        built = bf.build_args()
+        for k, v in vars(parsed).items():
+            if k in ("stage", "pdf", "from_"):
+                continue
+            self.assertEqual(getattr(built, k), v, "字段 %s 默认值与 CLI argparse 漂移" % k)
+        self.assertEqual(built.ocr_engine, "auto")
 
-        聚合把一行里所有差异段一起改掉；各段结论不一致时整行覆盖必然改错其中一段。
-        note 里按分号拼了多段词频，快采的正则只取第一对——不拦住就会写出带新错字的整行。
-        结论一致的多段（全判 B）仍应允许快采：那种整行覆盖是安全的。
+    def test_merged_segments_are_never_auto_accepted(self):
+        """M11 穿透测试：disagree 真实产出的多段混合整行覆盖，在快采链路中必须被拦截。
+
+        不只是测私有函数，直接把 disagree.main() 产出的真实 candidate 喂给
+        decisions.from_disagree() -> decisions_core.accept_confident()，防止两端标记脱节。
         """
-        from decisions_core.collab import _confident_verdict_of
-        tag = disagree.MERGED_SEGMENT_TAG
-        mixed = "disagree 页级；A「人」最强词频 0 / B「入」最强词频 90000；" + tag + "【结论不一致】"
-        self.assertEqual(_confident_verdict_of({"note": mixed}, 10.0), (None, None),
-                         "多段合并且结论不一致 -> 结构上禁止快采")
+        from decisions_core.collab import _confident_verdict_of, accept_confident
+        line_mix = "他进入书房，很自巳。"
+        line_both = "这里白白，那里白白。"
+        self.page("ocr_merged", "mineru", [line_mix, line_both])
+        self.page("ocr_alt", "rapidocr", ["他进人书房，很自己。", "这里自白，那里自白。"])
+        out = Path(paths.report_dir(self.work)) / "disagree.json"
+        txt = Path(paths.report_dir(self.work)) / "disagree.txt"
+        cmd = ["disagree.py", "--a", paths.ocr_dir(self.work, "ocr_merged"),
+               "--b", paths.ocr_dir(self.work, "ocr_alt"),
+               "--out", str(out), "--txt", str(txt), "--align", "page"]
+        with patch.object(sys, "argv", cmd), patch.object(disagree, "load_dict",
+                return_value={"进入": 90000, "自己": 90000, "自白": 90000}):
+            disagree.main()
+        cands = jsonio.read(out)["candidates"]
+        dp = paths.decisions_path(self.work)
+        decisions.write(dp, decisions.merge(decisions.from_disagree(cands)))
+        res = accept_confident(dp, base_revision=0, min_ratio=10.0, only="eyes")
+        self.assertEqual(res["skipped_reasons"].get("merged_segments"), 1)
+        by_y0 = {e["y0"]: e for e in decisions.read(dp)["decisions"]}
+        self.assertEqual(by_y0[200]["verdict"], "?", "多段混合结论的整行覆盖不得被快采改判")
+        self.assertEqual(by_y0[240]["verdict"], "B", "多段结论一致的条目仍应保留")
+        # 边界补测：直接传带标记/不带标记的 note
+        mixed = "disagree 页级；A「人」最强词频 0 / B「入」最强词频 90000；" + disagree.MERGED_SEGMENT_TAG
+        self.assertEqual(_confident_verdict_of({"note": mixed}, 10.0), (None, None))
         ok = "disagree 页级；A「人」最强词频 10 / B「入」最强词频 90000"
         self.assertEqual(_confident_verdict_of({"note": ok}, 10.0), ("B", 9000.0))
 

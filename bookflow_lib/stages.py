@@ -61,29 +61,32 @@ _MERGE_WARN_MAX = 10
 MINERU_LAYOUT_DETAIL = "MinerU standard 已内置版面与高精度识别"
 
 
+_CLI_DEFAULTS = None
+
+
+def _cli_defaults():
+    """从真实 CLI argparse 解析器提取默认值，消除测试/WebUI 与 CLI 的默认值漂移。"""
+    global _CLI_DEFAULTS
+    if _CLI_DEFAULTS is None:
+        import bookflow as _bf
+        ap = _bf.build_parser()
+        d = {}
+        for act in ap._actions:
+            if act.dest and act.dest != "help":
+                d[act.dest] = act.default
+        # CLI 入口 parse_args 后规整/派生的运行期字段默认值
+        d["pdf"] = ""
+        d["from_"] = "disagree"
+        d["review_from"] = ""
+        d["_explicit_textlayer"] = False
+        d["stage"] = ""
+        _CLI_DEFAULTS = d
+    return dict(_CLI_DEFAULTS)
+
+
 def build_args(**kw):
-    """造一个阶段函数认识的 args 命名空间（测试与 WebUI 共用）。"""
-    defaults = {
-        "work": "", "pdf": "", "title": "", "author": "", "publisher": "",
-        "cover": "", "dpi": 300, "procs": 5, "device": "auto", "model": "small",
-        "toc_depth": 3, "ocr_src": "", "force": False, "new_run": False, "keep": "",
-        "no_layout": False, "text_layer": "verify", "pages": "",
-        "ocr_engine": "", "ocr_alt": "", "from_": "disagree", "out": "", "merge": False,
-        "do_import": "", "only": "eyes", "conservative_fix": False,
-        "limit_pages": 0, "port": 0, "no_open": False,
-        "as_json": False, "all_runs": False, "check": False, "compare": "",
-        "start": 0, "n": 20, "list_only": False, "out_dir": "",
-        "tiles": False, "review_from": "",
-        "pending": False, "group": "", "by": "",
-        "parse": False, "sheet": "",
-        "input_file": "", "base_revision": None, "lease_token": "",
-        "actor": "", "force_l3": False,
-        "accept_confident": False, "min_ratio": 10.0, "dry_run": False,
-        "group_verdict": "",
-        "src": "", "decisions": "", "do_apply": False, "then": "",
-        "dst": "", "engine": "auto", "lang": "chi_sim", "psm": 3, "tessdata": "",
-        "_explicit_textlayer": False, "stage": "",
-    }
+    """造一个与真实 CLI argparse 默认值同源的 args 命名空间（测试与 WebUI 共用）。"""
+    defaults = _cli_defaults()
     defaults.update(kw)
     return argparse.Namespace(**defaults)
 

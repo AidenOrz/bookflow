@@ -7,8 +7,7 @@
 
 ## 1. 输入身份、选源与单一事实源（防静默出错）
 
-- **解释器先核后断**：PATH 上的 `python`（如 anaconda）未必装有 OCR 依赖；断言缺包前必先跑 `bookflow.py doctor` 核对实际解释器路径。
-- **物理存在 ≠ 阶段完好**：不能用目录非空判断阶段完成（`ocr_text` 仅含 `_textlayer.meta`、渲染或布局只产 1 页却压住全书都会造成静默丢页）。选源必须比**页号集合覆盖率**，进度以 `manifest.json` 为唯一事实源。
+- **物理存在 ≠ 阶段完好**：进度与覆盖率以 `manifest.json` + `pages/` 页号集合为准（详细规则见 [../AGENTS.md](../AGENTS.md)）。
 - **输入身份只认内容哈希**：路径、文件名、页数相同不代表同一本书。WebUI 同 ID 重传或 CLI 换书必须由 `guard_pdf_identity()` 比对 `input.sha256`（且须在删除旧文件或覆写 `manifest` 之前计算）；渲染前清旧页图，否则旧书多出的尾页会变成新书正文。
 - **选源按用途隔离，不信表面元数据**：
   - 出正文：显式 `--ocr-src`（`stage_md` 持久化 `md_src_explicit`，重跑 `ocr`/`layout` 时清除）> `active_dirs`（MinerU 书 `ocr_merged > ocr_mineru > ocr_text`；传统书 `ocr_layout > ocr_merged > ocr_text > ocr_fix > ocr`）；加新鲜度告警，避免旧 `ocr_layout` 静默覆盖新回填的 `ocr_merged`。
@@ -45,10 +44,8 @@
 - **文字层没有识别错 ≠ 没有编码错**：PDF 字体映射会把 `——` 编成两个「一」，归一化后相同，且「一一」自身合法，必须独立出候选且**永不自动落笔**；体检按位置最长前缀去重扣除。
 - **同页同词去歧义**：`audit` 候选的 `ctx` 锚点固定在第 20 字符（不可 `find`），靠等长窗口相似度明显领先才定位；同词或跨行切断词认不出即标 `need_line_confirm` 并锁死 `? + L3`，跨行词先判错在前半截还是后半截。
 - **第二 OCR 必须真异构**：同引擎换档位共享字形先验；推荐 Windows 原生 WinRT（`winocr`，需对汉字及双中文标点去空格、`（一） A` 留空格，按 `round(y0/10), x0` 排序）或 Tesseract 5；`disagree` 默认只将 `.han` 送入人工队列，`.symbol`/`.align` 作诊断。
-- **跨引擎比较必须用页级字符对齐，禁止用行级坐标配对**：`disagree._align_lines_by_y` 假设两侧行框来自同一套切分。接入 MinerU 这类「只给块框、不给行框」的引擎时，转换器只能按块高等分造行，y 落在块的等分带里，配出来大半不是同一句话——实测僧官 1650 条候选里等长（真字级）只有 244 条，可判率 16.8%；而真双引擎（rapid vs WinOCR）是 44.8%。
-  更危险的是**它会反转结论**：同一批 `入/人` 数据，行级配对得出「MinerU 错 53 处」，页级字符对齐得出「MinerU 对 53 处、基线对 3 处」（词表仲裁）。判据取自 `audit.load_dict`：`进入`/`自己` 在词表里，`进人`/`自已` 不在。跨粒度引擎要接 `disagree`，先做页级对齐，或干脆绕开它走独立证据源。
-- **段落断句依赖行级 x0，块级引擎天然不满足**：bookflow 靠「首行缩进 > 0.9 字宽」断段。引擎若只输出块框（MinerU 的 `middle_json`/`structured_content` 都没有行级 bbox），转换器按块高等分造出的行 x0 全相同，整块被并成一段——实测规训 76.5% 的页正文行 x0 种类 <= 2（基线 2.9%），平均段长 761 字、最长 13993 字。
-  这类引擎的**原生块就是段落**，别按行切开：MinerU 原生 markdown 规训 978 块，与基线 1167 段同量级。硬塞进行级契约等于自毁结构，正解是给 `pagedoc` 加块级段落标记，而不是猜缩进。
+- **跨引擎比较必须用页级字符对齐，禁止用行级坐标配对**：`disagree._align_lines_by_y` 假设两侧行框同源。块级引擎（如 MinerU）转换出的等分伪行 y 坐标与行级引擎不对齐，强行按 y 配对不仅字级可判率极低，还会因错位配对 + 词频仲裁导致**结论方向反转**；必须先做页级字符对齐（`disagree --align page` + `audit.load_dict`），或绕开走独立证据源。
+- **段落断句依赖行级 x0，块级引擎天然不满足**：按块高等分造出的伪行 x0 全相同，依赖「首行缩进 > 0.9 字宽」的断段规则会把整块甚至跨块文字并成超长段。此类引擎原生块就是段落，必须在 `pagedoc` 携带块级 `para_start` 标记而非猜缩进。
 - **脚注宁可少连不可错连**：仅当本页正文恰 1 个该注号且注区恰 1 条同号时内联弹窗，否则降级章末 `endnote`；星号注靠正文计数 + 注区缩进切块双校验，且从圈号通道剔除防重复。`epub3` 内引用 ID 须文件内唯一，属性位必须走 `esc_attr()`（转双引号）。
 
 ---
@@ -79,7 +76,7 @@
 - **UTF-8 与句柄安全**：Windows 子进程默认 GBK，所有打印中文的脚本入口必调 `stdio.utf8_stdio()`（测试扫源码守卫）；JSON/产物写盘一律走 `jsonio` 或 `.tmp` + `os.replace` 原子替换；子进程清理 `kill_tree()` 必带超时与兜底 `proc.kill()`。
 - **页图命名补零容错与坐标换算**：`pdftoppm` 对 <100 页书不补零，JSON 与页图一律按页号对齐（`page_path` / `_page_image`）；裁图须按页图实际宽高与 JSON `(w, h)` 等比换算。
 - **可选阶段不阻塞成书与自检**：`ESSENTIAL` 仅含 `render/ocr/md/audit/epub`；`textlayer`/`layout`/`verify`/`ocr2` 失败仅告警或降级，绝不将整书置 `blocked`。
-- **快慢分级测试与基准回归**：默认新单测归 `fast`（仅重型 HTTP/CLI/PIL/WinRT 标 `@slow`）；改前端必跑 `node --check webui/static/js/*.js`；改版面必跑 `bench.py --fixture --json`（保留单字段 `book_md_sha256` 捕捉同长度换字，不设 `page_map_sha256`）与 `tests/run.py`。
+- **快慢分级测试与基准回归**：新单测默认归 `fast`（起子进程/HTTP/PIL/Node/WinRT 标 `@slow`）；`bench.py` 保留单字段 `book_md_sha256` 捕捉同长度换字（不设 `page_map_sha256`），门禁命令见 [../AGENTS.md](../AGENTS.md)。
 
 ---
 

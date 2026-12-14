@@ -30,6 +30,7 @@ sys.path.insert(0, ROOT)
 import apply_decisions as ap      # noqa: E402
 import decisions as dec           # noqa: E402
 import jsonio                     # noqa: E402
+from tests._tiers import slow     # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -962,6 +963,7 @@ class TestCliCompat(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(summary(out)["dry_run"])
 
+    @slow("cli")
     def test_cli_subprocess_default_dry_run(self):
         """进程级确认：不带 --apply 时退出码 0 且一个字节都没改。"""
         with tempfile.TemporaryDirectory() as d:
@@ -1067,6 +1069,7 @@ class TestSubmitAndLock(unittest.TestCase):
                 self.assertTrue(os.path.exists(lock_p))
             self.assertFalse(os.path.exists(lock_p))
 
+    @slow("cli")
     def test_submit_cli_and_bookflow_judge_roundtrip(self):
         with tempfile.TemporaryDirectory() as d:
             root, dp = self._mk_doc(d, n=2)
@@ -1090,6 +1093,7 @@ class TestSubmitAndLock(unittest.TestCase):
             self.assertEqual(doc["decisions"][0]["verdict"], "B")
             self.assertEqual(doc["decisions"][0]["by"], "agent:claude")
 
+    @slow("cli")
     def test_submit_cli_conflict_returns_exit_2(self):
         with tempfile.TemporaryDirectory() as d:
             root, dp = self._mk_doc(d, n=1)
