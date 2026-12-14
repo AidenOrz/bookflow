@@ -46,7 +46,9 @@ class TestLayout(unittest.TestCase):
             self.assertEqual(layout.heading_score(title, 10, 30), 1.0)
 
     def test_candidates_skip_toc_join_and_rank(self):
-        pages = [{"idx": i} for i in range(3)]
+        # unmatched_entries 候选输出真实文件页号；用规范 p-NNN.png 页名造页，
+        # 不依赖「页名缺失时猜 pi+1」这条已被移除的静默回退。
+        pages = [{"idx": i, "name": "p-%03d.png" % (i + 1)} for i in range(3)]
         rows = {0: [line("长江水系")], 1: [line("长江", 200, "doc_title"), line("水系")],
                 2: [line(t) for t in ("长江下游", "长江沿岸", "长江水道", "完全无关")]}
         entries = [{"title": "序言"}, {"title": "长江水系", "page": 1}]
@@ -213,6 +215,133 @@ class TestLayout(unittest.TestCase):
         q_res = qa.run(md_d, [dict(idx=0, has_confidence=False)], {0: []}, 25.0, 30.0)
         self.assertFalse(q_res["low_score_applicable"])
         self.assertIn("不适用", qa.to_text(q_res))
+
+    def test_legacy_page_numbers_conflict_never_silently_bind(self):
+        """旧 idx+1 人工件在去重书上与文件页号冲突时必须落 unapplied，不能静默绑错页。"""
+        pages = [dict(idx=i, name="p-%03d.png" % n, w=1000, h=1400, lines=[])
+                 for i, n in enumerate((1, 4, 5, 6, 9, 10))]
+        cleaned = {i: [line("正文行。", 250)] for i in range(len(pages))}
+        note = dict(id="fn1", n=1, mark="①", text="目标孤立注。")
+        # 文件页 10 -> idx 5，旧口径 idx+1=6；而文件页 6 正好是 idx 3。
+        orphan = {5: [note]}
+
+        # 旧格式 body_page=6：两种解释指向不同页 -> 拒绝并说明两种解释
+        unapplied, subs = [], {}
+        got = layout.apply_note_bindings(
+            pages, {5: [note]}, subs, orphan, cleaned,
+            dict(version=1, items=[dict(key="p10|①|目标孤立注。", body_page=6, body_y0=250)]),
+            unapplied=unapplied)
+        self.assertEqual((got, subs), (0, {}))
+        self.assertEqual(unapplied[0]["kind"], "note")
+        self.assertIn("文件页 6", unapplied[0]["reason"])
+        self.assertIn("文件页 10", unapplied[0]["reason"])
+        self.assertIn("已跳过", unapplied[0]["reason"])
+
+        # 新格式 body_page=10：只按文件页号解释，落到文件页 10 所在 idx 5
+        unapplied2, subs2 = [], {}
+        orphan2 = {5: [note]}
+        got2 = layout.apply_note_bindings(
+            pages, {5: [note]}, subs2, orphan2, cleaned,
+            dict(version=1, items=[dict(key="p10|①|目标孤立注。", body_page=10, body_y0=250)]),
+            unapplied=unapplied2)
+        self.assertEqual((got2, unapplied2), (1, []))
+        self.assertEqual(list(subs2), [(5, 0)])
+
+        # toc_overrides 同两场景
+        entries = [dict(title="开卷", page=4, level=1)]
+        stream = [(i, 0) for i in range(len(pages))]
+        bad = []
+        res = layout.apply_toc_overrides(
+            pages, cleaned, [dict(e) for e in entries], stream, [],
+            dict(version=1, items=[dict(ei=0, orig_title="开卷", action="bind", page=6)]),
+            unapplied=bad)
+        self.assertEqual((res, bad[0]["kind"]), ([], "toc"))
+        self.assertIn("无法确定", bad[0]["reason"])
+        good = []
+        res2 = layout.apply_toc_overrides(
+            pages, cleaned, [dict(e) for e in entries], stream, [],
+            dict(version=1, items=[dict(ei=0, orig_title="开卷", action="bind", page=10)]),
+            unapplied=good)
+        self.assertEqual((good, res2[0]["page"]), ([], 5))
+
+    def test_unknown_page_name_is_traced_and_file_page_projection_after_dedupe(self):
+        """页名不是 p-NNN.png 必须留痕；去重后 tree/qa 页码按真实文件页号。"""
+        import qa
+        import shutil
+        import tempfile
+        from decisions_core import sources as dec_sources
+        with tempfile.TemporaryDirectory(prefix=".tmp-m22-") as root:
+            paths.ensure_tiered(root)
+            src = paths.ocr_dir(root, "ocr_fix", create=True)
+            out = paths.report_dir(root)
+
+            def put(name, *lines):
+                jsonio.write(os.path.join(src, name + ".json"),
+                             dict(name=name, w=1000, h=1400, lines=lines))
+
+            # 去重书：文件页 2、3、4 连续重复 -> 保留 2，删 3、4；文件页 7 落到 idx 4。
+            put("p-001.png", line("目录"), line("第一章 目标 /7", 320))
+            for n in (2, 3, 4):
+                put("p-%03d.png" % n, line("重复页内容用于触发去重。", 250))
+            put("p-005.png")
+            put("p-006.png", line("普通页正文，足够长不会稀疏。", 250))
+            put("p-007.png", line("第一章 目标", 250, "paragraph_title"),
+                line("正文目标在这里。", 350), line("短", 400))
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                md, rep, cleaned, pages = layout.build(
+                    src, dict(out_dir=out, review_dir="", title="t"))
+            self.assertEqual([p["name"] for p in pages],
+                             ["p-001.png", "p-002.png", "p-005.png",
+                              "p-006.png", "p-007.png"])
+            hit = [m for m in rep["matched_detail"] if m["title"] == "第一章 目标"][0]
+            self.assertEqual((hit["page"], hit["page_idx"]), (6, 4))
+            q = qa.run(md, pages, cleaned, rep["bw"], rep["bh"])
+            self.assertIn(("EMPTY_PAGE", 4), [(k, p) for k, p, _t in q["sparse_pages"]])
+
+            # report_view 投影 tree 为 0 基文件页号，qa issue 为 1 基文件页号
+            report = dict(rep, matched=rep["matched_detail"], qa=q,
+                          book={"title": "t"})
+            report["layout"] = {k: v for k, v in rep.items()
+                                if k not in ("entries", "matched_detail")}
+            jsonio.write(os.path.join(out, "report.json"), report)
+            import server as ws
+            view = ws.report_view(root)
+            self.assertEqual(view["toc"]["tree"][0]["page"], 6)
+            empty = [i for i in view["qa"]["issues"] if i["kind"] == "EMPTY_PAGE"]
+            self.assertEqual(empty[0]["page"], 5)
+            # 人工件留痕投影
+            self.assertIn("review_warnings", view)
+            report["layout"]["review_warnings"] = [
+                {"kind": "note", "key": "p7|①|注", "reason": "测试"}]
+            jsonio.write(os.path.join(out, "report.json"), report)
+            self.assertEqual(ws.report_view(root)["review_warnings"][0]["kind"], "note")
+
+            # from_qa 的 0 基+1 链路仍指向真实文件：probe 用文件页 7 的短行
+            self.assertTrue(q["short_lines"])
+            # 短行拍页：短行可能落在前页（p-001 目录文字也是短行），
+            # 这里只验所有 short_lines 的页号都落在真实文件页号集合里，
+            # 并且目标页 p-007（文件页 7 -> 0 基 6）承载的短行能被 from_qa 反查到。
+            self.assertTrue(all(p in (0, 1, 4, 5, 6) for _k, p, _t in q["short_lines"]))
+            self.assertTrue(os.path.exists(os.path.join(src, "p-007.png.json")))
+            dqa = dec_sources.from_qa(os.path.join(out, "report.json"), src)
+            keys = [e.get("page") for e in dqa.get("decisions") or []]
+            self.assertIn("p-007.png", keys)
+
+            # 页名非 p-NNN.png：警告可见、页码字段为空而不是猜 pi+1
+            bad_src = os.path.join(root, "bad_ocr")
+            os.makedirs(bad_src)
+            jsonio.write(os.path.join(bad_src, "page-021.png.json"),
+                         dict(name="page-021.png", w=1000, h=1400,
+                              lines=[line("正文内容。", 250)]))
+            with contextlib.redirect_stdout(io.StringIO()):
+                _md, rep_u, _cl, pages_u = layout.build(
+                    bad_src, dict(out_dir=out, review_dir="", title="t"))
+            self.assertTrue(any(w["kind"] == "page_no_unknown"
+                                for w in rep_u["review_warnings"]))
+            self.assertEqual(rep_u["page_no_unknown"][0]["file"], "page-021.png")
+            qu = qa.run(_md, pages_u, _cl, rep_u["bw"], rep_u["bh"])
+            self.assertEqual(qu["page_no_unknown"][0]["name"], "page-021.png")
 
 
 class TestBindingsApi(ServerCase):

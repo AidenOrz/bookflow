@@ -14,6 +14,7 @@ import jsonio
 import pagedoc
 import paths
 
+from .toc import file_page_no
 from .assemble import (
     BACK_COVER,
     _body_title,
@@ -336,6 +337,14 @@ def build(src=None, meta=None):
         notes.update(star_notes)
         for key, v in star_subs.items():
             subs[key] = [(s, e, remap.get(nid, nid)) for s, e, nid in v]
+    def page_no_unknown_entries():
+        out = []
+        for p in pages:
+            if file_page_no(p) is None:
+                out.append({"kind": "page_no_unknown", "idx": p.get("idx"),
+                            "file": p.get("name") or "",
+                            "reason": "页名取不到文件页号（只认 p-NNN.png），该页的对外页码置空而不是退回 idx+1"})
+        return out
     bindings = review_items("note_bindings.json")
     if bindings:
         apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings,
@@ -344,6 +353,12 @@ def build(src=None, meta=None):
         for w in review_warnings[:10]:
             if w.get("kind") in ("toc", "note"):
                 print("  警告：人工覆写未生效（%s）：%s" % (w["kind"], w.get("reason")))
+    page_no_unknown = page_no_unknown_entries()
+    if page_no_unknown:
+        review_warnings.extend(page_no_unknown)
+        print("  警告：%d 页页名取不到文件页号，相关页码留空（不猜 idx+1）：%s"
+              % (len(page_no_unknown),
+                 ", ".join(x["file"] or ("idx%d" % x["idx"]) for x in page_no_unknown[:10])))
     orphan_detail, orphan_by_reason = classify_orphans(pages, notes, orphan, cleaned, bw, bh)
     # 图 / 表：不再静默丢弃。plan_regions 决定「插在哪、吃掉哪些行」，
     # emit_images 负责真正把插图裁出来落盘。两者都只在页 JSON 带 regions 字段
@@ -370,10 +385,10 @@ def build(src=None, meta=None):
                 plate = _rows_of(b[3], cleaned)
                 text = group_table_text(plate, bw, bh).strip() if plate else ""
                 if not text:
-                    dropped_names.add((b[2] + 1, b[1]))
+                    dropped_names.add((file_page_no(pages[b[2]]) if 0 <= b[2] < len(pages) else None, b[1]))
                     continue
                 kept.append(("tbl", text, b[2], cap))
-                fallback_to_tbl[(b[2] + 1, b[1])] = True
+                fallback_to_tbl[(file_page_no(pages[b[2]]) if 0 <= b[2] < len(pages) else None, b[1])] = True
                 reg_report["uncropped_figures"] = \
                     reg_report.get("uncropped_figures", 0) + 1
                 gone.update(b[3])
@@ -395,7 +410,23 @@ def build(src=None, meta=None):
         items_out.append(it)
     blocks = assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start,
                       notes=notes, subs=subs, orphan=orphan, ins=ins, gone=gone)
-    md, page_map = to_markdown_with_pages(blocks, meta)
+    # to_markdown_with_pages 需要页 idx -> 真实文件页号（1 基）映射；
+    # 通过 meta 的私有键传入，不改动公开 meta 语义（不写回调用方 meta）。
+    md_meta = dict(meta)
+    md_meta["_page_nos"] = {p["idx"]: file_page_no(p) for p in pages
+                            if file_page_no(p) is not None}
+    md, page_map = to_markdown_with_pages(blocks, md_meta)
+    # 对外投影：matched_detail[].page 保持原来的 0 基口径，但把「去重后 idx」
+    # 换成「真实文件页号 - 1」。内部 matched 的 page 仍是 idx（assemble 用它
+    # 定位 stream），只在写进 report 时投影，避免破坏内部下标契约。
+    def _project_matched(m):
+        pi = m.get("page")
+        no = file_page_no(pages[pi]) if isinstance(pi, int) and 0 <= pi < len(pages) else None
+        out = dict(m)
+        out["page"] = (no - 1) if no is not None else None
+        out["page_idx"] = pi
+        return out
+    matched_detail = [_project_matched(m) for m in matched]
     n_notes = sum(len(v) for v in notes.values())
     n_linked = n_notes - len(orphan_detail)
     report = {
@@ -412,7 +443,7 @@ def build(src=None, meta=None):
                    3: sum(1 for m in matched if m["level"] == 3)},
         "toc_warning": ("未检测到目录条目，成书无章节结构" if not entries else ""),
         "entries": entries,
-        "matched_detail": matched,
+        "matched_detail": matched_detail,
         "chars": len(md),
         # md 字符偏移 → PDF 页码（1 基）。audit.py 用它把命中的字换算成
         # 「PDF 第几页」，校对的人才能直接翻原书。见 to_markdown_with_pages()。
@@ -421,6 +452,7 @@ def build(src=None, meta=None):
                   "orphan": len(orphan_detail), "pages": len(notes),
                   "orphan_by_reason": orphan_by_reason, "orphan_detail": orphan_detail},
         "review_warnings": review_warnings,
+        "page_no_unknown": page_no_unknown,
         # 图 / 表降级的明细：裁了几张、并了几块表、各自吃掉多少行。
         # 这几项是「这次成书为什么和图版对得上」的唯一证据，必须进 report。
         "regions": {

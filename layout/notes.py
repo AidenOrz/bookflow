@@ -12,6 +12,7 @@ from .text import (
     metrics,
     split_note_head,
 )
+from .toc import file_page_no, resolve_page_binding
 
 
 def _absorbed_vf_set(p, bh):
@@ -272,21 +273,35 @@ def note_key(page_1based, mark, text):
     return "p%d|%s|%s" % (page_1based, (mark or "").strip() or "-", prefix)
 
 
-def _file_page_no(pages, pi):
-    if 0 <= pi < len(pages):
-        m = re.search(r"p-0*(\d+)\.png", pages[pi].get("name") or "")
-        if m:
-            return int(m.group(1))
-    return pi + 1
+def _file_page_no(pages, pi, unknown=None):
+    """pages 下标 -> 真实文件页号；取不到时留下告警（旧调用兼容名）。"""
+    no = file_page_no(pages[pi]) if 0 <= pi < len(pages) else None
+    if no is None:
+        if unknown is not None:
+            name = pages[pi].get("name") if 0 <= pi < len(pages) else None
+            unknown.append({"kind": "page_no_unknown", "idx": pi, "file": name or "",
+                            "reason": "页名取不到文件页号，已跳过该页的页码投影（不猜 pi+1）"})
+        return None
+    return no
 
 
 def classify_orphans(pages, notes, orphan, cleaned, bw, bh):
     counts = dict(no_body_mark=0, ambiguous_body_mark=0, missing_note_mark=0, star_page_mismatch=0)
     detail = []
+    page_no_unknown = []
     nearby = {q for pi in orphan for q in (pi, pi - 1, pi + 1)}
     marks = Counter((q, v) for q in nearby for _, _, _, v in _body_marks(cleaned.get(q, [])))
     for pi in sorted(orphan):
-        pno = _file_page_no(pages, pi)
+        pno = _file_page_no(pages, pi, unknown=page_no_unknown)
+        if pno is None:
+            # 页名不是 p-NNN.png：不退回 pi+1（那会把去重造成的错位原样请回来），
+            # 这条注仍按页尾注保留，但页码字段明确留空并留痕给调用方。
+            for it in orphan[pi]:
+                counts["page_no_unknown"] = counts.get("page_no_unknown", 0) + 1
+                detail.append({"id": it["id"], "key": note_key(pi + 1, it.get("mark"), it["text"]),
+                               "page": None, "mark": it.get("mark") or "",
+                               "text": it["text"], "reason": "page_no_unknown"})
+            continue
         spots, texts = _star_page(pages[pi], cleaned, bw, bh)
         numbers = Counter(it.get("n") for it in notes[pi])
         for it in orphan[pi]:
@@ -308,32 +323,49 @@ def classify_orphans(pages, notes, orphan, cleaned, bw, bh):
 def apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings, unapplied=None):
     """仅补挂自动配对剩下的注，插入引用，不替换原文。"""
     items = bindings.get("items", []) if isinstance(bindings, dict) else bindings
-    by_file_no = {}
-    for p in pages or ():
-        m = re.search(r"p-0*(\d+)\.png", p.get("name") or "")
-        if m:
-            by_file_no[int(m.group(1))] = p["idx"]
     by_key = {}
+    alias_keys = {}   # id(注对象) -> 该注的新/旧两套 key
+    consumed_keys = set()   # 已被成功绑定消费的 key（含同一注的别名）
     for pi, group in orphan.items():
         pno = _file_page_no(pages, pi)
+        if pno is None:
+            continue
         for it in group:
             k_pdf = note_key(pno, it.get("mark"), it["text"])
             by_key[k_pdf] = (pi, it)
+            alias_keys.setdefault(id(it), []).append(k_pdf)
             if pno != pi + 1:
                 k_legacy = note_key(pi + 1, it.get("mark"), it["text"])
                 by_key.setdefault(k_legacy, (pi, it))
+                if k_legacy != k_pdf:
+                    alias_keys.setdefault(id(it), []).append(k_legacy)
     applied = 0
     for b in items:
         if not isinstance(b, dict) or not b.get("key"):
             if unapplied is not None:
                 unapplied.append({"kind": "note", "reason": "脚注绑定条目格式无效"})
             continue
-        hit = by_key.pop(b["key"], None)
-        body_pi = by_file_no.get(b["body_page"], b["body_page"] - 1)
-        rows = cleaned.get(body_pi, [])
-        if not hit or not rows:
+        hit = by_key.get(b["key"])
+        body_pi, why_page = resolve_page_binding(pages, b.get("body_page"))
+        if body_pi is None:
             if unapplied is not None:
-                why = "目标正文页没有可用行" if hit else "未找到对应的孤立脚注（可能已被自动关联或原文已变动）"
+                unapplied.append({"kind": "note", "key": b["key"],
+                                  "body_page": b.get("body_page"), "reason": why_page})
+            continue
+        rows = cleaned.get(body_pi, [])
+        if not hit:
+            # 同一条注可能已有另一条绑定（新/旧 key 别名）先它一步成功消费。
+            # 此时旧 key 被清掉不是「未找到」，而是「该注已绑定过」——如实说明。
+            reason = ("该脚注已由另一条绑定生效（同一注的新旧 key 别名）"
+                      if b["key"] in consumed_keys else
+                      "未找到对应的孤立脚注（可能已被自动关联或原文已变动）")
+            if unapplied is not None:
+                unapplied.append({"kind": "note", "key": b["key"],
+                                  "body_page": b.get("body_page"), "reason": reason})
+            continue
+        if not rows:
+            if unapplied is not None:
+                why = "目标正文页没有可用行"
                 unapplied.append({"kind": "note", "key": b["key"], "body_page": b.get("body_page"), "reason": why})
             continue
         pi, it = hit
@@ -347,7 +379,12 @@ def apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings, unapplied
             orphan[pi].remove(it)
             if not orphan[pi]:
                 del orphan[pi]
-        by_key = {k: v for k, v in by_key.items() if v[1] is not it}
+        # 成功消费后清掉这条注的所有别名 key（新文件页号 key 与旧 idx+1 key
+        # 指向同一条注）；不清会让同一注被重复绑定到两页。
+        for k in alias_keys.get(id(it), []):
+            by_key.pop(k, None)
+            consumed_keys.add(k)
+        consumed_keys.add(b["key"])
         applied += 1
     return applied
 

@@ -1033,6 +1033,10 @@ def report_view(run_root):
     matched = rep.get("matched") or []
     notes = lay.get("notes") or {}
     broken_notes = _broken_note_details(run_root, qa, rep)
+    # review_warnings 在 layout.build 的 report 里，make_md.py 把它整体放进
+    # report.json 的 layout 块（老版本或直出 report 时也可能在顶层，两处都读）。
+    review_warnings = rep.get("review_warnings") or lay.get("review_warnings") or []
+    page_no_unknown = rep.get("page_no_unknown") or lay.get("page_no_unknown") or []
     return {
         "book": rep.get("book") or {},
         "pages": lay.get("pages") or rep.get("pages") or 0,
@@ -1061,6 +1065,10 @@ def report_view(run_root):
                "lower_bound": qa_lower_bound(qa)},
         "figures": {"made": figures.get("made", 0),
                     "files": len(figures.get("files") or [])},
+        # 人工覆写件未生效 / 页名取不到文件页号的留痕：原样带 {kind,file/key,reason}，
+        # 前端不展示它就等于把「人工判定被丢弃」藏起来（静默错误）。
+        "review_warnings": review_warnings,
+        "page_no_unknown": page_no_unknown,
     }
 
 

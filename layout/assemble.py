@@ -22,6 +22,7 @@ from .figures import (
 from .heads import unify_title
 from .notes import apply_subs
 from .text import FIG_REGIONS, L1_PAT, PAGE_NO, TBL_REGIONS, char_width, elen, norm
+from .toc import file_page_of
 
 BACK_COVER = re.compile(r"ISBN|图书在版编目|定价|责任编辑")
 
@@ -62,6 +63,9 @@ def plan_regions(pages, cleaned, bw, bh, toc_ids=None):
         return len(rows)
 
     toc_ids = toc_ids or set()
+    def page_no_of(pi):
+        """页 idx -> 真实文件页号（1 基）；页名未知返回 None，不猜 pi+1。"""
+        return file_page_of(pages, pi)
     for p in pages:
         pi = p["idx"]
         rows = cleaned.get(pi) or []
@@ -231,7 +235,7 @@ def plan_regions(pages, cleaned, bw, bh, toc_ids=None):
             ins.setdefault((pi, blk["anchor"]), []).append(ins_entry)
             report["items"].append({
                 "kind": blk["kind"],
-                "page": pi + 1,
+                "page": page_no_of(pi),
                 "name": blk["name"],
                 "caption": cap,
                 "bbox": item_bbox,
@@ -277,6 +281,9 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
     """
     ins = ins or {}
     gone = gone or set()
+    def head_page_no(pi):
+        """标题块页码：真实文件页号（1 基）；未知返回 None，不静默退回 pi+1。"""
+        return file_page_of(pages, pi)
     # 同一个 (页, 行) 上**可能有多条标题**，用 list 而不是 dict。
     #
     # 这不是理论情况：书签里的「第一部分 酷刑」和「第一章 犯人的肉体」指同一页
@@ -377,10 +384,10 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
                 continue      # 计划内联，最后按 `used` 复核（见 assemble 收尾）
             by_chapter.setdefault(owner_of.get(it["id"], -1), []).append(it)
 
-    note_page = {}               # 注 id -> 它所在的 PDF 页码（1 基）
+    note_page = {}               # 注 id -> 它所在的真实文件页码（1 基；未知为 None）
     for pi, items in (notes or {}).items():
         for it in items:
-            note_page[it["id"]] = pi + 1
+            note_page[it["id"]] = file_page_of(pages, pi)
 
     def emit_notes(upto=None):
         """落盘本章脚注。
@@ -445,9 +452,9 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
         for b in items:
             cap = b[3] if len(b) > 3 else ""
             if b[0] in ("fig", "tbl_img"):
-                blocks.append(("img", b[1], b[2] + 1, cap))
+                blocks.append(("img", b[1], file_page_of(pages, b[2]), cap))
             else:
-                blocks.append(("tbl", b[1], b[2] + 1, cap))
+                blocks.append(("tbl", b[1], file_page_of(pages, b[2]), cap))
         placed.add((pi, li))
 
     for (pi, li) in stream[start:]:
@@ -468,7 +475,7 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
                 title = title.strip(" #*")
                 last_head = (pi, title)
                 if title.strip():
-                    blocks.append(("h", m["level"], title, pi + 1))
+                    blocks.append(("h", m["level"], title, head_page_no(pi)))
             prev = None
             continue
         if pi in toc_ids or (pi, li) in consumed:
@@ -565,6 +572,21 @@ def to_markdown_with_pages(blocks, meta):
     """
     out = []
     page_map = []
+    # 页 idx -> 真实文件页号（1 基）映射；由 layout.build 通过 meta 传入。
+    # 直调本函数的单元测试/调用方拿不到映射时退回 pi+1（未去重的书两者相同）。
+    page_nos = meta.get("_page_nos") if isinstance(meta, dict) else None
+    has_map = isinstance(page_nos, dict)
+    if not has_map:
+        page_nos = {}
+
+    def map_page(pi):
+        # layout.build 一定传映射：映射里没有该页 = 页名取不到文件页号，
+        # 返回 None 让调用方留空（不退回 pi+1 静默错位）。
+        # 仅直调本函数的旧调用（未传 _page_nos）保留 pi+1 兼容行为。
+        if pi in page_nos:
+            return page_nos[pi]
+        return None if has_map else pi + 1
+
     pos = [0]                 # 当前已输出字符数（out 拼接后的长度）
 
     def emit(s):
@@ -624,6 +646,7 @@ def to_markdown_with_pages(blocks, meta):
                 if not line:
                     continue
                 if pages_of and j < len(pages_of) and pages_of[j]:
+                    # pn 块的页码在 assemble() 里就已经是 1 基文件页号，这里直接用。
                     page_map.append((pos[0], pages_of[j]))
                 emit("> " + line)
                 emit("")
@@ -646,7 +669,9 @@ def to_markdown_with_pages(blocks, meta):
                     rel = off - lead
                     if rel < 0:
                         rel = 0
-                    page_map.append((base + rel, pi + 1))
+                    pgno = map_page(pi)
+                    if pgno is not None:
+                        page_map.append((base + rel, pgno))
             emit(txt)
             emit("")
     # page_map 必须升序：audit.page_of() 用二分查找。标题块与段落块的偏移

@@ -456,12 +456,20 @@ data: {"job_id":"job-1","status":"done","rc":0}
 
 - `toc.unmatched[]`：`{ei,title,level,printed_page,status,candidates}`。`ei` 从 0 起，`status` 为
   `unmatched` 或 `keep_unmatched`。每项至多 3 个候选 `{page,line,y0,text,score,why}`，按分数降序。
-  `line` 为清洗后行下标；候选、脚注及两条写接口的页码均为 **1 基 PDF 页码**，`tree[].page` 仍为 0 基。
+  `line` 为清洗后行下标；候选、脚注及两条写接口的页码均为 **1 基真实文件页号**
+  （`p-007.png` → 7，去重删页后仍指向真实文件页），`tree[].page` 仍为 0 基真实文件页号
+  （前端展示时 +1）；`qa` 的 `sparse_pages`/`short_lines`/`low_score` 元组第 2 项同为
+  **0 基真实文件页号**（由 `views.py` 投影时 +1）。页名不是 `p-NNN.png` 时这些页码字段
+  为 `null`（不退回 idx+1），并见下方 `review_warnings` / `page_no_unknown`。
 - `notes.orphan_detail[]`：`{id,key,page,mark,text,reason}`。`orphan_by_reason` 按 `no_body_mark`（正文无可用注号）、
   `ambiguous_body_mark`（正文或同页注文编号重复）、`missing_note_mark`（注文缺注号）、
   `star_page_mismatch`（星号与块数不符或非末块缺句末标点）计数。旧报告缺明细时返回 `[]`，缺统计时返回 `{}`。
 - `notes.broken[]`：`{kind,id,count,snippet}`，当实时 `book.md`（或报告快照）存在 `FN_NO_REF` / `FN_NO_DEF` / `FN_DUP_REF` 时列出不闭合脚注摘录，便于成品页直接定位。
 - `toc.overrides` 和 `notes.bindings` 是当前保存的数组，默认 `[]`。保存不会改写成品；依次成功重跑 `md`、`epub` 后生效。
+- `review_warnings[]`：人工覆写件（`toc_overrides.json` / `note_bindings.json`）未生效或页名
+  取不到文件页号的留痕，结构 `{kind, file|key, reason}`；`kind ∈ parse_error|invalid_schema|toc|note|page_no_unknown`。
+  旧格式人工件（页码存旧 idx+1）与文件页号口径解释不一致时落 `toc`/`note` 并写明两种解释各指向哪页，
+  绝不静默绑到错页。`page_no_unknown[]` 另列页名无法解析的页（`{kind,idx,file,reason}`）。
 
 ### POST /api/runs/{id}/toc/override
 按非负整数 `ei` 替换一条设置。`orig_title` 为原题名，目录重排时用于对齐。`action`：
