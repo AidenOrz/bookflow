@@ -502,6 +502,14 @@ data: {"job_id":"job-1","status":"done","rc":0}
 
 - `kind` 保留**原始代码名**（不是"体检问题/段落异常"这种人话分类）：前端与 `status.py`
   都要按它分类，改名等于把两边一起改。
+- **`low_score_applicable`**：逐行置信度不是每个引擎都给（MinerU 的页 JSON 标
+  `has_confidence=false`）。`true` 表示**至少有部分页**提供了置信度，此时 `low_score`
+  为空才是「真的没有低置信行」；`false` 表示全本都不提供，`low_score` 恒空**不代表质量好**。
+  混合来源的书（部分页文字层、部分页 MinerU）看 `low_score_pages` 与 `pages` 是否相等——
+  不相等的部分是「无从判断」，不算零问题。
+- **`review_warnings`**（`report.json` 顶层）：人工覆写件 `review/toc_overrides.json`、
+  `review/note_bindings.json` 里**没能生效**的条目。置空表示「都生效了」，非空表示有人工
+  判定被丢弃——`kind ∈ parse_error\|invalid_schema\|toc\|note`，必须展示，不许静默。
 - **`para_issues` 的页码必须是 `null`**：它的第二列是 `book.md` 的**行号**，不是页码。
   把它当页码显示会指到完全无关的页（实测 lacan 首条行号 4，那一段在扉页，第 4 页上根本没有）。
 - `counts` 是各 kind 的**真实条数**，取 `qa.issue_counts`（qa.py 落盘的全量计数），

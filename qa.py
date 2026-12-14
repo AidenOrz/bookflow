@@ -186,7 +186,11 @@ def run(md, pages, cleaned, bw, bh):
     if dash_warn:
         cnt["DASH_SUSPECT"] = 1
     text = CJK.findall(md)
-    has_conf = any(p.get("has_confidence", True) is not False for p in pages)
+    # 逐行置信度**不是每个引擎都给**（MinerU 的页 JSON 标 has_confidence=false）。
+    # 报「零低置信行」和报「本引擎不提供置信度」是两件事，混起来会让人以为质量很好。
+    # 混合来源的书（部分页文字层、部分页 MinerU）必须说「部分页不提供」，不能一刀切。
+    conf_pages = sum(1 for p in pages if p.get("has_confidence", True) is not False)
+    has_conf = conf_pages > 0
     low_score = [x for x in pg if x[0] == "LOW_SCORE"][:40] if has_conf else []
     if not has_conf:
         cnt.pop("LOW_SCORE", None)
@@ -197,6 +201,9 @@ def run(md, pages, cleaned, bw, bh):
         "total_chars": len(md),
         "issue_counts": dict(cnt),
         "low_score_applicable": has_conf,
+        # 有多少页**真的**提供了逐行置信度。等于总页数才是「全本适用」；
+        # 小于总页数说明有一部分页的 LOW_SCORE 根本无从判断（不是「零问题」）。
+        "low_score_pages": conf_pages,
         "low_score": low_score,
         "short_lines": [x for x in pg if x[0] == "SHORT_LINE"][:40],
         "sparse_pages": [x for x in pg if x[0] in ("SPARSE_PAGE", "EMPTY_PAGE")],
@@ -239,8 +246,17 @@ def to_text(rep):
         L.append("低置信行（前 40）:")
         for k, p, t in rep["low_score"]:
             L.append("   p%03d %s" % (p + 1, t))
+        if rep.get("low_score_applicable") is False:
+            L.append("   （以上仅为部分页：其余页的引擎不提供逐行置信度）")
     elif rep.get("low_score_applicable") is False:
         L.append("低置信行检测：不适用（当前 OCR 引擎未提供逐行置信度）")
+    else:
+        # applicable=true 但清单为空，才是真的「没有低置信行」。
+        # 这里必须**显式**说一句，否则「没检出」与「没检测」在文本上无法区分。
+        npg = rep.get("low_score_pages")
+        if npg is not None and rep.get("pages") and npg < rep["pages"]:
+            L.append("低置信行：0 条（仅 %d/%d 页提供了逐行置信度，其余页无从判断）"
+                     % (npg, rep["pages"]))
     if rep["para_issues"]:
         L.append("段落异常（前 60）:")
         for k, i, t in rep["para_issues"]:

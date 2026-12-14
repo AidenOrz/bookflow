@@ -74,8 +74,10 @@ class TestBenchFixtureAndMetrics(unittest.TestCase):
         self.assertGreaterEqual(r1["regions"]["tables"], 1)
         self.assertGreaterEqual(r1["regions"]["garbled_tables"], 1)
         self.assertEqual(r1["epub"]["validate_errors"], 0)
-        self.assertNotIn("book_md_sha256", r1)
-        self.assertNotIn("page_map_sha256", r1)
+        # 只保留这一个哈希字段（`853cf4f` 当初把两个都删了，副作用见 M20）。
+        # 留它是因为结构指标对「同长度换一个字」完全无感——那正是最该被闸门拦住的一类改动。
+        self.assertIn("book_md_sha256", r1)
+        self.assertNotIn("page_map_sha256", r1, "page_map 不是产物契约的一部分，不设哈希")
 
         # 确保 fixture 目录未残留输出物
         for dirty in ("report", "review", "out"):
@@ -91,7 +93,8 @@ class TestBenchFixtureAndMetrics(unittest.TestCase):
 
             same = self._run_main_json(["--fixture", "--json", "--compare", bp])
             self.assertIn("compare", same)
-            self.assertNotIn("hashes_match", same["compare"])
+            self.assertEqual(same["compare"]["book_md_unchanged"], True,
+                             "同一份输入两次运行，正文必须逐字节相同")
             self.assertEqual(same["compare"]["delta"]["cjk_chars"], 0)
             self.assertEqual(same["compare"]["delta"]["pages"], 0)
             self.assertEqual(same["compare"]["delta"]["regions"], {
@@ -114,6 +117,37 @@ class TestBenchFixtureAndMetrics(unittest.TestCase):
         for k in ("pages", "cjk_chars", "toc_entries", "matched",
                   "notes", "regions", "qa_counts", "epub"):
             self.assertEqual(r1[k], r2[k], msg=k)
+
+    def test_detects_same_length_character_change(self):
+        """M20 的核心：字数不变、只换一个汉字，bench 必须能发现。
+
+        这正是 `853cf4f` 删掉哈希之后丢掉的能力：结构指标在这种改动下全是 0，
+        「改版面必跑 bench」的闸门等于虚设。
+        """
+        base = self._run_main_json(["--fixture", "--json"])
+        self.assertTrue(base.get("book_md_sha256"), "bench 必须产出正文指纹")
+
+        # 换一个字：字数、页数、目录条目数、注释数全都不变。
+        orig_build = bench.layout.build
+        def tampered(src=None, meta=None):
+            md, rep, cleaned, pages = orig_build(src, meta)
+            self.assertIn("符号", md, "fixture 里应有这个词，否则本用例测不到东西")
+            # 同长度换字：「符号」->「符呺」，字数、页数、段落数全不变
+            return md.replace("符号", "符呺", 1), rep, cleaned, pages
+        with mock.patch.object(bench.layout, "build", side_effect=tampered):
+            with tempfile.TemporaryDirectory(prefix=".tmp-bench-h-") as d:
+                bp = os.path.join(d, "baseline.json")
+                with open(bp, "w", encoding="utf-8") as f:
+                    json.dump(base, f, ensure_ascii=False)
+                changed = self._run_main_json(["--fixture", "--json", "--compare", bp])
+
+        # 结构指标察觉不到
+        self.assertEqual(changed["compare"]["delta"]["cjk_chars"], 0)
+        self.assertEqual(changed["compare"]["delta"]["pages"], 0)
+        # 但正文指纹必须不同
+        self.assertNotEqual(changed["book_md_sha256"], base["book_md_sha256"])
+        self.assertIs(changed["compare"]["book_md_unchanged"], False,
+                      "同长度换字必须被判为正文已变")
 
     def test_calls_utf8_stdio_and_error_codes(self):
         """main() 必须调用 stdio.utf8_stdio()，非法参数返回非零退出码。"""
