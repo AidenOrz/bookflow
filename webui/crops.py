@@ -61,15 +61,19 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
     search_dirs = []
     warn = ""
     args = None
+    tl_mode = "verify"
+    tl_dir = "ocr_text"
     try:
         import contextlib
         import bookflow
-        from bookflow_lib.textlayer_ops import active_dirs
+        from bookflow_lib.textlayer_ops import TEXTLAYER_DIR, active_dirs
         from webui.views import _bf_args
+        tl_dir = TEXTLAYER_DIR
         # 选源参数必须与正文侧同源：views._bf_args 会读 manifest.params.text_layer，
         # 以前这里用 build_args() 固定 text_layer="verify"，--text-layer only 的书上
         # md 读 ocr_text、crop 却还能切出 ocr_layout 的行，证据栏与正文源分叉。
         args = _bf_args(run_root)
+        tl_mode = getattr(args, "text_layer", "verify") or "verify"
         with contextlib.redirect_stdout(io.StringIO()):
             chosen = bookflow.ocr_dir(args)
         if chosen:
@@ -96,10 +100,20 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
         for dname in fallback:
             if dname not in search_dirs:
                 search_dirs.append(dname)
+    elif tl_mode != "only" and "ocr_mineru" not in search_dirs:
+        # 历史 run 若 manifest 未记录 ocr_engine="mineru" 但用 ocr_mineru 生成了裁决，
+        # 允许跨到非文字层引擎目录 ocr_mineru 查行，同时保持 --text-layer only/off 隔离。
+        search_dirs.append("ocr_mineru")
     if prefer_src and os.path.basename(os.path.normpath(str(prefer_src))):
         ps = os.path.basename(os.path.normpath(str(prefer_src)))
-        search_dirs = [ps] + [s for s in search_dirs if s != ps]
+        blocked = (not warn) and (
+            (tl_mode == "only" and ps != tl_dir)
+            or (tl_mode == "off" and ps == tl_dir)
+        )
+        if not blocked:
+            search_dirs = [ps] + [s for s in search_dirs if s != ps]
     search_dirs = tuple(dict.fromkeys(search_dirs))
+    best_match = None  # (dist, line, lines, doc)
     for src_dir in search_dirs:
         d = os.path.join(work, src_dir)
         if not os.path.isdir(d):
@@ -111,11 +125,11 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
         if not lp:
             continue
         try:
-            doc = jsonio.read(lp)
+            cand_doc = jsonio.read(lp)
         except (ValueError, OSError):
             continue
         best, bestd = None, None
-        for L in (doc.get("lines") or []):
+        for L in (cand_doc.get("lines") or []):
             try:
                 d0 = abs(float(L.get("y0", 0)) - float(y0))
             except (TypeError, ValueError):
@@ -123,11 +137,13 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
             if bestd is None or d0 < bestd:
                 best, bestd = L, d0
         if best is not None and bestd is not None and bestd <= 2.0:
-            line = best
-            lines = doc.get("lines") or []
-            break
-    if line is None:
+            if best_match is None or bestd < best_match[0]:
+                best_match = (bestd, best, cand_doc.get("lines") or [], cand_doc)
+            if bestd <= 0.05:
+                break
+    if best_match is None:
         return None, "页内 y0=%s 附近没有行" % y0
+    _best_d, line, lines, doc = best_match
 
     try:
         im = Image.open(img_p)

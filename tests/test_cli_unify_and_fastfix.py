@@ -216,6 +216,75 @@ class TestDecisionsExtensions(_Tmp):
         self.assertIn("p-001.png@300", q_by_key)
         self.assertEqual(q_by_key["p-001.png@300"]["A"], "残字")
 
+    def test_single_source_preserves_real_ocr_dir_to_apply_diag(self):
+        """单源 audit/fix/qa 写入真实 ocr_dir 到 decisions.source，并穿透到 apply missing 诊断。"""
+        import argparse
+        import apply_decisions as ap
+        import bookflow
+        root = os.path.join(self.d, "mineru-src")
+        ocr_m = os.path.join(root, "work", "ocr_mineru")
+        ocr_lo = os.path.join(root, "work", "ocr_layout")
+        rep_d = os.path.join(root, "report")
+        os.makedirs(ocr_m, exist_ok=True)
+        os.makedirs(ocr_lo, exist_ok=True)
+        os.makedirs(rep_d, exist_ok=True)
+        _write_page_json(ocr_m, "p-001.png", [
+            {"x0": 10, "y0": 100.0, "x1": 800, "y1": 140.0, "t": "既使如此也要继续。", "s": 0.9},
+            {"x0": 10, "y0": 200.0, "x1": 800, "y1": 240.0, "t": "低置信测试行。", "s": 0.5},
+        ])
+        _write_page_json(ocr_lo, "p-001.png", [
+            {"x0": 10, "y0": 500.0, "x1": 800, "y1": 540.0, "t": "无关邻页行", "s": 0.99},
+        ])
+        rep_p = os.path.join(rep_d, "report.json")
+        jsonio.write_text(os.path.join(rep_d, "book.md"), "既使如此也要继续。\n\n低置信测试行。")
+        jsonio.write(rep_p, {
+            "fix_candidates": [{"rule": "既使→即使", "suggest": "既使→即使", "ctx": "既使如此", "page": 1}],
+            "qa": {"low_score": [["LOW_SCORE", 0, "0.50 低置信测试行。"]]},
+            "layout": {"pages": 1, "page_map": [[0, 1]]},
+        }, indent=1)
+        audit_p = os.path.join(rep_d, "audit.json")
+        jsonio.write(audit_p, [{"wrong": "既使", "right": "即使", "page": 1, "ctx": "既使如此也要继续。"}])
+
+        da = dec.from_audit(jsonio.read(audit_p), rep_p, ocr_m)
+        df = dec.from_fix_candidates(rep_p, ocr_m)
+        dq = dec.from_qa(rep_p, ocr_m)
+        for sub_doc in (da, df, dq):
+            self.assertEqual(sub_doc["source"]["a"], "ocr_mineru")
+            self.assertEqual(sub_doc["source"]["b"], "")
+        # 未传 ocr_dir 时保留历史默认兼容
+        self.assertEqual(dec.from_qa(rep_p, "")["source"]["a"], "ocr_fix")
+
+        # 穿透验证：无 disagree.json 走 stage_decisions(from_="all", ocr_src="ocr_mineru")
+        # 落盘后喂给 apply_decisions.plan(doc, ocr_layout)，missing 诊断必须指明 ocr_mineru -> ocr_layout
+        a = argparse.Namespace(
+            work=root, ocr_src="ocr_mineru", ocr_alt="", text_layer="off",
+            from_="all", merge=False, with_dual=False, out="",
+        )
+        bookflow.stage_decisions(a)
+        saved = dec.read(os.path.join(root, "review", "decisions.json"))
+        self.assertEqual(saved["source"]["a"], "ocr_mineru")
+        self.assertEqual(saved["source"]["b"], "")
+        items, _ = ap.plan(saved, ocr_lo)
+        missing_items = [it for it in items if it["kind"] == "missing"]
+        self.assertTrue(missing_items, "ocr_layout 无匹配行时应产生 missing 项")
+        causes_text = " ".join(" ".join(it["diag"]["causes"]) for it in missing_items)
+        self.assertIn("ocr_mineru → ocr_layout", causes_text)
+        self.assertNotIn("ocr_fix → ocr_layout", causes_text)
+
+        # 同时有 disagree.json 时，disagree 的 a/b/a_engine/b_engine 仍原样保留
+        jsonio.write(os.path.join(rep_d, "disagree.json"), {
+            "source": {"a": "ocr_layout", "b": "ocr_win",
+                       "a_engine": {"producers": {"pp_doc_layoutv3 1.2": 1}, "engines": {}},
+                       "b_engine": {"producers": {"winocr 10": 1}, "engines": {}}},
+            "candidates": [{"page": "p-001.png", "y0": 100.0, "A": "既使如此也要继续。", "B": "即使如此也要继续。",
+                            "verdict": "?", "why": "测试"}],
+        })
+        bookflow.stage_decisions(a)
+        saved_dual = dec.read(os.path.join(root, "review", "decisions.json"))
+        self.assertEqual(saved_dual["source"]["a"], "ocr_layout")
+        self.assertEqual(saved_dual["source"]["b"], "ocr_win")
+        self.assertIn("a_engine", saved_dual["source"])
+
     def test_from_qa_merged_visual_line_and_apply_same_y0_disambiguation(self):
         import apply_decisions as ap
         root = os.path.join(self.d, "qa-merged")

@@ -261,6 +261,96 @@ class TestMinerU(unittest.TestCase):
         from webui.views import _bf_args
         self.assertEqual(active_dirs(_bf_args(self.work)), ("ocr_text",))
 
+    def test_crop_historical_mineru_precision_and_isolation(self):
+        """历史 MinerU run 裁图：跨源精确优先 + 防仅靠邻行误截胡 + 不击穿 only/off 隔离。"""
+        Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-001.png")
+        Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-002.png")
+        Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-003.png")
+        Image.new("RGB", (1000, 1000), "white").save(self.pages / "p-004.png")
+
+        regions = [dict(x0=50, x1=950, y0=100, y1=340)]
+        # p-001：正例 A（guixun 形态）—— manifest 仅记 md_src=ocr_layout、无 ocr_engine，
+        # ocr_layout 有邻行 y0=201.3（<=2px），ocr_mineru 有精确行 y0=200.0 + regions。
+        # 必须命中 ocr_mineru 并触发 MinerU 块高扩展（256px），不能被 ocr_layout 邻行截胡。
+        pagedoc.write(os.path.join(paths.ocr_dir(self.work, "ocr_layout", create=True), "p-001.png.json"),
+                      pagedoc.stamp(dict(name="p-001.png", w=1000, h=1000,
+                                         lines=[dict(t="邻行", x0=50, x1=950, y0=201.3, y1=241.3)],
+                                         regions=[]), pagedoc.producer("pp_doc_layoutv3")))
+        self.page("ocr_mineru", "mineru", ["正文"], regions)
+        manifest.set_params(self.work, md_src="ocr_layout", text_layer="verify")
+
+        png, why = crop_png(self.work, "p-001.png", 200.0, context=0)
+        self.assertEqual(why, "")
+        self.assertIsNotNone(png)
+        with Image.open(io.BytesIO(png)) as crop:
+            self.assertEqual(crop.height, 256, "应命中 ocr_mineru 并触发 MinerU 区域扩展，不应被 ocr_layout 邻行截胡")
+
+        # 陈旧 prefer_src（如旧 decisions.source.a="ocr_fix"）仅有邻行 201.3 时，同样不得截胡 ocr_mineru 的 200.0
+        pagedoc.write(os.path.join(paths.ocr_dir(self.work, "ocr_fix", create=True), "p-001.png.json"),
+                      pagedoc.stamp(dict(name="p-001.png", w=1000, h=1000,
+                                         lines=[dict(t="旧源邻行", x0=50, x1=950, y0=201.3, y1=241.3)],
+                                         regions=[]), pagedoc.producer("rapidocr-repair")))
+        png_ps, why_ps = crop_png(self.work, "p-001.png", 200.0, context=0, prefer_src="ocr_fix")
+        self.assertEqual(why_ps, "")
+        with Image.open(io.BytesIO(png_ps)) as crop:
+            self.assertEqual(crop.height, 256)
+
+        # ocr_layout 纯 miss（仅有 500.0）时同样应跨源命中 ocr_mineru
+        png_miss_lo, why_miss_lo = crop_png(self.work, "p-001.png", 200.0, context=0)
+        self.assertEqual(why_miss_lo, "")
+        self.assertIsNotNone(png_miss_lo)
+
+        # 正例 B（反向不误伤）：ocr_layout 精确 200.0、ocr_mineru 邻行 201.3 -> 选 ocr_layout（高 56px）
+        pagedoc.write(os.path.join(paths.ocr_dir(self.work, "ocr_layout"), "p-002.png.json"),
+                      pagedoc.stamp(dict(name="p-002.png", w=1000, h=1000,
+                                         lines=[dict(t="布局精确", x0=50, x1=950, y0=200.0, y1=240.0)],
+                                         regions=regions), pagedoc.producer("pp_doc_layoutv3")))
+        pagedoc.write(os.path.join(paths.ocr_dir(self.work, "ocr_mineru"), "p-002.png.json"),
+                      pagedoc.stamp(dict(name="p-002.png", w=1000, h=1000,
+                                         lines=[dict(t="MinerU邻行", x0=50, x1=950, y0=201.3, y1=241.3)],
+                                         regions=regions), pagedoc.producer("mineru")))
+        png_b, why_b = crop_png(self.work, "p-002.png", 200.0, context=0)
+        self.assertEqual(why_b, "")
+        with Image.open(io.BytesIO(png_b)) as crop:
+            self.assertEqual(crop.height, 56, "ocr_layout 精确命中时不得被 ocr_mineru 邻行抢走")
+
+        # 重叠平局：两者均精确 200.0 时，无 prefer_src 按优先级选 ocr_layout，有 prefer_src 选指定源
+        pagedoc.write(os.path.join(paths.ocr_dir(self.work, "ocr_mineru"), "p-002.png.json"),
+                      pagedoc.stamp(dict(name="p-002.png", w=1000, h=1000,
+                                         lines=[dict(t="MinerU精确", x0=50, x1=950, y0=200.0, y1=240.0)],
+                                         regions=regions), pagedoc.producer("mineru")))
+        png_tie1, _ = crop_png(self.work, "p-002.png", 200.0, context=0)
+        png_tie2, _ = crop_png(self.work, "p-002.png", 200.0, context=0, prefer_src="ocr_mineru")
+        with Image.open(io.BytesIO(png_tie1)) as c1, Image.open(io.BytesIO(png_tie2)) as c2:
+            self.assertEqual(c1.height, 56)
+            self.assertEqual(c2.height, 256)
+
+        # 负向防泄漏：text_layer=only 下 ocr_text 缺 p-002.png、ocr_mineru 有精确 200.0，
+        # 无论是否传 prefer_src="ocr_mineru" 都必须返回 None
+        self.page("ocr_text", "textlayer", ["仅文字层"])
+        manifest.set_params(self.work, text_layer="only")
+        for ps in ("", "ocr_mineru"):
+            png_only, _why_only = crop_png(self.work, "p-002.png", 200.0, context=0, prefer_src=ps)
+            self.assertIsNone(png_only, "text_layer=only 下不得越界读取 ocr_mineru (prefer_src=%r)" % ps)
+
+        # 负向防泄漏：text_layer=off 下只有 ocr_text 有 p-003.png，无论是否传 prefer_src="ocr_text" 都返回 None；
+        # 同时 p-004.png 仅在 ocr_mineru 存在时，text_layer=off 仍可正常切出（ocr_mineru 不是文字层）
+        pagedoc.write(os.path.join(paths.ocr_dir(self.work, "ocr_text"), "p-003.png.json"),
+                      pagedoc.stamp(dict(name="p-003.png", w=1000, h=1000,
+                                         lines=[dict(t="仅文字层", x0=50, x1=950, y0=200.0, y1=240.0)]),
+                                    pagedoc.producer("textlayer")))
+        pagedoc.write(os.path.join(paths.ocr_dir(self.work, "ocr_mineru"), "p-004.png.json"),
+                      pagedoc.stamp(dict(name="p-004.png", w=1000, h=1000,
+                                         lines=[dict(t="仅MinerU", x0=50, x1=950, y0=200.0, y1=240.0)],
+                                         regions=regions), pagedoc.producer("mineru")))
+        manifest.set_params(self.work, text_layer="off")
+        for ps in ("", "ocr_text"):
+            png_off, _ = crop_png(self.work, "p-003.png", 200.0, context=0, prefer_src=ps)
+            self.assertIsNone(png_off, "text_layer=off 下不得越界读取 ocr_text (prefer_src=%r)" % ps)
+        png_m4, why_m4 = crop_png(self.work, "p-004.png", 200.0, context=0)
+        self.assertEqual(why_m4, "")
+        self.assertIsNotNone(png_m4)
+
     def test_probe_and_dependencies(self):
         with patch.dict(os.environ, BOOKFLOW_MINERU_KIT=sys.executable), \
                 patch.object(env.subprocess, "run") as smi, patch.object(env, "_importable", side_effect=env.BASE_PKGS.__contains__):

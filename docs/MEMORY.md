@@ -16,7 +16,7 @@
   - 混血目录（如 `ocr_text` 含文字层 + OCR 补齐页）必须**逐页统计** `producer`，不可抽样前几页。
 - **凡写盘必须排在布局判定之后**：`is_tiered()` 只认 `work/report/review` 三目录，不认 `manifest.json`；任何写 `commands.jsonl` 或落盘操作必须在 `ensure_tiered()` 之后，防止把新目录或 `flat` 目录判错。
 - **CLI 是唯一事实源，WebUI 只做薄壳转发**：重跑阶段必须从 `manifest.params` 与 `manifest.input` 恢复参数（排除 `force`/`new_run` 一次性意图），禁止在 WebUI 复制执行流、状态判断或裁图坐标逻辑。
-- **正常选源与异常兜底严格分离**：`crops.py` 等消费方正常路径必须只查 `chosen` + `active_dirs(args)`，禁止无条件追加全量 `OCR_DIRS` 击穿 `--text-layer only/off` 隔离；仅在选源抛出异常时启用常量兜底并透出 `X-Crop-Warning` 告警。
+- **正常选源与异常兜底严格分离**：`crops.py` 等消费方正常路径必须只查 `chosen` + `active_dirs(args)`（`text_layer != "only"` 时允许补充非文字层引擎目录 `ocr_mineru`，按精确坐标 `<= 0.05` 优先匹配防跨源误撞），严禁无条件追加全量 `OCR_DIRS` 击穿 `--text-layer only/off` 隔离；仅在选源抛出异常时启用常量兜底并透出 `X-Crop-Warning` 告警。
 - **去重书页码统一走 `file_page_no`，新旧人工件以 `page_basis` 分界**：对外页码统一按文件名 `p-NNN.png` 提取真实文件页号，页名无法解析时置 `None` 并在 `review_warnings` 留痕（不猜 `idx+1`）；WebUI 写入 `toc_overrides`/`note_bindings` 必带 `page_basis: "file"`，无标识旧件若与 `idx+1` 指向冲突则落 `unapplied` 交给人看。
 
 ---

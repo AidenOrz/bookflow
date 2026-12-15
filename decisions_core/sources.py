@@ -20,6 +20,14 @@ from .schema import (
 from .store import normalize
 
 
+def _ocr_source(ocr_dir):
+    """提取真实 OCR 来源目录名供 decisions.source 记录；缺省返回 None 保留旧默认。"""
+    if not ocr_dir:
+        return None
+    name = os.path.basename(os.path.normpath(str(ocr_dir)))
+    return {"a": name, "b": ""} if name else None
+
+
 def from_disagree(disagree_list, source=None):
     """disagree.json（两版分歧）-> decisions。
 
@@ -370,7 +378,7 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
                      % (pairs or "（无）", base,
                         "；".join(c["note"] for c in cross),
                         "、".join(extra) or "结果不一致")))
-    return _doc(out, queue_from="audit")
+    return _doc(out, queue_from="audit", source=_ocr_source(ocr_dir))
 
 
 def _load_page_map_helper(report_json_path):
@@ -543,7 +551,7 @@ def from_fix_candidates(report_json_path, ocr_dir=""):
             verdict="?", replacement=None, level="L1",
             note=note, occ=g["occ"]))
 
-    return _doc(out, queue_from="fix")
+    return _doc(out, queue_from="fix", source=_ocr_source(ocr_dir))
 
 
 def _group_visual_lines(plain):
@@ -743,7 +751,7 @@ def from_qa(report_json_path, ocr_dir=""):
             g["page"], g["y0"], A=g["A"], B="", verdict="?", replacement=None,
             level="L1", note="；".join(dict.fromkeys(g["notes"]))))
 
-    return _doc(out, queue_from="qa")
+    return _doc(out, queue_from="qa", source=_ocr_source(ocr_dir))
 
 
 def _homo_key(s):
