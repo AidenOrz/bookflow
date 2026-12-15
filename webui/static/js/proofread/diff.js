@@ -82,5 +82,8 @@ export function engineCaption(data) {
   if (!a && !b) return "";
   const ea = engineName(src.a_engine);
   const eb = engineName(src.b_engine);
-  return "A 侧 " + (ea || a || "?") + " ｜ B 侧 " + (eb || b || "?");
+  const left = ea || a;
+  const right = eb || b;
+  if (left && !right) return "来源 " + left;
+  return "A 侧 " + (left || "?") + " ｜ B 侧 " + (right || "?");
 }

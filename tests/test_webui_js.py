@@ -27,6 +27,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 from tests._tiers import slow  # noqa: E402
 PROOFREAD_JS = os.path.join(ROOT, "webui", "static", "js", "proofread.js")
+DIFF_JS = os.path.join(ROOT, "webui", "static", "js", "proofread", "diff.js")
 
 NODE = shutil.which("node")
 
@@ -39,6 +40,7 @@ import { stripRolePrefixes, cleanActorName, parseLegacyActor,
          resolveEvidenceView,
          normalizeGridPrefs, gridStyleOf, activeGridPresetId,
          remapGridPage } from %(mod)s;
+import { engineCaption } from %(diffMod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
 function roundTrip(name, kind) {
@@ -59,18 +61,23 @@ const out = {
   gridStyle: %(gridStyleJs)s.map((x) => gridStyleOf(x)),
   gridPreset: %(gridPresetJs)s.map((x) => activeGridPresetId(x)),
   gridRemap: %(gridRemapJs)s.map((t) => remapGridPage(t[0], t[1], t[2], t[3])),
-  evFallback: %(evFallbackJs)s.map((t) => resolveEvidenceView(t[0], t[1]))
+  evFallback: %(evFallbackJs)s.map((t) => resolveEvidenceView(t[0], t[1])),
+  engineCaps: %(engineCapJs)s.map((d) => engineCaption(d))
 };
 process.stdout.write(JSON.stringify(out));
 """
 
 
-def _mod_url():
+def _js_url(path):
     r"""模块 URL：Windows 上 E:\... 直接进 import 会被当成协议，要转 file:///。"""
-    p = PROOFREAD_JS.replace("\\", "/")
+    p = path.replace("\\", "/")
     if not p.startswith("/"):
         p = "/" + p
     return '"file://' + p + '"'
+
+
+def _mod_url():
+    return _js_url(PROOFREAD_JS)
 
 
 def _node_probe(spec):
@@ -93,6 +100,7 @@ def _probe():
     if "r" not in _PROBE_CACHE:
         _PROBE_CACHE["r"] = _node_probe({
             "mod": _mod_url(),
+            "diffMod": _js_url(DIFF_JS),
             "stripJs": json.dumps([
                 "小王", "agent:claude", "人:小王", "human:x", "人:agent:claude",
                 "agent：claude", "AGENT/y", "  agent:  小王  ", "", "人:", "agent:",
@@ -142,6 +150,11 @@ def _probe():
                 [{"page": "p-001.png", "y0": 0}, "crop"],
                 [{"page": "", "y0": None}, "crop"],
                 [{"page": "p-088.png", "y0": None}, "page"],
+            ], ensure_ascii=False),
+            "engineCapJs": json.dumps([
+                {"source": {"a": "ocr_mineru", "b": ""}},
+                {"source": {"a": "ocr_fix", "b": "ocr_tess"}},
+                {"source": {}},
             ], ensure_ascii=False),
         })
     return _PROBE_CACHE["r"]
@@ -355,6 +368,13 @@ class TestGridSizePrefs(unittest.TestCase):
         self.assertEqual(got[2], {"mode": "crop", "fallback": False, "hasY0": True, "canCrop": True})
         self.assertEqual(got[3], {"mode": "crop", "fallback": False, "hasY0": False, "canCrop": False})
         self.assertEqual(got[4], {"mode": "page", "fallback": False, "hasY0": False, "canCrop": False})
+
+    def test_engine_caption_single_and_dual_source(self):
+        self.assertEqual(_probe()["engineCaps"], [
+            "来源 ocr_mineru",
+            "A 侧 ocr_fix ｜ B 侧 ocr_tess",
+            "",
+        ])
 
 
 if __name__ == "__main__":
