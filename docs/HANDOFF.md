@@ -33,9 +33,16 @@
    - 新增 [tools/diff_cov.py](../tools/diff_cov.py)（基于 stdlib `trace` 计算相对 git 基线的增量变更行覆盖率）；升级 `tests/run.py` 默认开启 `BOOKFLOW_STRICT=1` + `ResourceWarning` 升格错误（支持 `--no-strict`），并新增 `--gate` 串联 `mypy`、`node --check`、`bench.py --fixture` 与 `--fast`。
 2. **阶段 B（提交 `7a0ba5a`）—— `hypothesis` 属性测试与状态机测试**：
    - 新增 `tests/test_property_invariants.py`：检验 `apply_decisions.plan()` 幂等与坐标防越界不变量、`DecisionsMachine`（`RuleBasedStateMachine` 覆盖 `submit` / `acquire` / `force` / `release` / 改判升级 `L3` / `apply_group_verdict` / `merge` 不丢已裁决等时序约束）以及 `layout/toc.resolve_page_binding()` 跨口径绑定保护。
-3. **阶段 C（当前）—— Playwright 无头浏览器 E2E 冒烟与文档同步**：
+3. **阶段 C（提交 `ed0aa37`）—— Playwright 无头浏览器 E2E 冒烟、别名分叉修复与文档同步**：
    - 新增 `tests/test_webui_e2e.py`（`@slow("e2e")`）：基于 `sample_book` 夹具在临时工作区生成 `book.md`/`report.json`/`epub`/裁决表并拉起本地 `ThreadingHTTPServer`，用无头 Edge 验证 `#/tasks`、`#/task/runs/sample_book`、`#/task/runs/sample_book/proofread`（含「标点空白」空态与三栏恢复）、`#/task/runs/sample_book/output`（统计/目录/画廊三栏弹窗/Markdown 切换）与 `#/new` 五大核心路由，强制零 `pageerror`、零 `console.error`、零 HTTP >= 500。
+   - 统一 `webui/server.py` 单实例模块别名（解决 `from webui import server` 与 `import server` 双加载导致的 `ws.ROOT` patch 失配与目录泄漏），并在 `tests/test_webui_shell.py` 补回归用例。
    - 同步更新 `docs/architecture.md`、`docs/ENVIRONMENT.md` 与本文件；门禁命令详见 `tests/run.py --gate`、`tests/run.py --all` 与 `tools/diff_cov.py --base main -- --fast`。
+
+### 参数化组合矩阵、增量分支覆盖率与 GitHub Actions CI（同分支续做）
+
+1. **核心决策核参数化组合矩阵（`tests/test_core_matrix.py`）**：基于 `unittest` + `subTest` 覆盖 `apply_decisions.plan()`（status/verdict/多段开关 + 坐标漂移/同页 A 与 B 共存冲突/bound_text + 幂等回查）、`decisions_core/collab`（租约×revision 并发、条目保护、`accept_confident`/`apply_group_verdict` 拦截矩阵）、`bookflow_lib/stages._merge_keep_status()`（保态/重置/防老词频误判穿透 `accept_confident`）与 `layout/toc.resolve_page_binding()`/`layout/notes.apply_note_bindings()`（去重冲突区与别名防重绑）。
+2. **增量分支覆盖率（`tools/diff_cov.py`）**：升级支持 `--engine auto|coverage|trace`（`coverage` 可用时开启 `--branch`）、`--core` 核心模块汇总、`--markdown`（适配 CI Step Summary）与 `--min-line`/`--min-branch`；`tests/test_runner.py` 新增 `TestDiffCov` 单元测试。
+3. **CI 工作流（`.github/workflows/ci.yml`）**：在 `ubuntu-latest` 上安装纯 CPU 依赖运行 `python tests/run.py --gate`，并通过 `tools/diff_cov.py --engine coverage --core --markdown -- --fast` 将增量与核心决策模块行/分支覆盖率写入 Job Summary。
 
 ## 2026-12-14：审阅报告 23 项修复收口（分支 `feat/mineru-standard-adapter`）
 

@@ -186,5 +186,6 @@ bookflow 的 `doctor` / `requirements.txt` 都不包含它——缺失不影响�
 |---|---|---|
 | `mypy`（配合仓库根目录 `mypy.ini`） | 静态类型检查核心契约与边界模块（`tests/run.py --gate` 首关） | 若环境未安装 `mypy`，`--gate` 跳过该检查项；Windows 上建议用 `python -m mypy --config-file mypy.ini ...` 调用，避免部分 `mypy.exe` 启动器的 DLL 重定位问题 |
 | `hypothesis` | 属性测试与有状态协同机测试（`tests/test_property_invariants.py`） | 仅影响对应属性测试文件；无依赖时相关测试跳过 |
+| `coverage` | `tools/diff_cov.py` 启用 `--branch` 统计增量与 `--core` 核心模块分支覆盖率 | 无 `coverage` 时自动退回零依赖 `trace` 行覆盖率（分支项显示 N/A） |
 | `playwright` + 本机 Edge/Chromium | WebUI 5 路由无头浏览器 E2E 冒烟测试（`tests/test_webui_e2e.py`，标记 `@slow("e2e")`） | 未安装 `playwright` 或浏览器不可启动时自动跳过（注意：在受限沙箱管道中无头启动 Edge 可能失败，完整 E2E 需允许子进程通信的权限运行） |
 | Node.js（`node --check`） | 递归语法检查 `webui/static/js/**/*.js`（`tests/run.py --gate` 必跑项之一） | `test_webui_js` / `--gate` 在缺少 `node` 时会跳过对应语法校验 |
