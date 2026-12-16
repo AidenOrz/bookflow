@@ -39,6 +39,9 @@ jobs:
         with:
           node-version: "20"
 
+      - name: Install poppler-utils (pdftotext / pdftoppm / pdfinfo)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+
       - name: Install pure-CPU test & static dependencies
         run: |
           python -m pip install --upgrade pip

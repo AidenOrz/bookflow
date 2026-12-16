@@ -180,10 +180,13 @@ def doctor():
 
     from bookflow_lib.env import detect_mineru
     mineru = detect_mineru()
+    vram_mib = mineru.get("vram_mib")
+    vram_label = ("%d MiB" % vram_mib) if isinstance(vram_mib, (int, float)) else "未检测到显存"
     items.append({"kind": "external", "name": "mineru", "optional": True,
-                  "ok": mineru["available"] and mineru["gpu_ok"], "path": mineru["kit"] or "",
-                  "why": "MinerU standard 识别与版面（%d MiB）" % mineru["vram_mib"],
-                  "stages": ["ocr"], "fix": mineru["reason"]})
+                  "ok": bool(mineru.get("available") and mineru.get("gpu_ok")),
+                  "path": mineru.get("kit") or "",
+                  "why": "MinerU standard 识别与版面（%s）" % vram_label,
+                  "stages": ["ocr"], "fix": mineru.get("reason") or ""})
 
     # Windows 原生 WinRT OCR（零安装第二 OCR 引擎，可选）
     if os.name == "nt":
