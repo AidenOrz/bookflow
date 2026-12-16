@@ -24,8 +24,11 @@ disagree / audit / make_review / apply_decisions）。以前没有任何版本�
 - 不做 schema 校验器（Pydantic 那套）。我们只有 4 个写入方，字段又少，
   过度校验会把「兼容旧数据」变成负担。只校验**版本号能不能认**。
 """
+from __future__ import annotations
+
 import os
 import sys
+from typing import Any, Iterable, Mapping
 
 import jsonio
 
@@ -53,13 +56,36 @@ KNOWN_PRODUCERS = {
 }
 
 
-def producer(name, version=None):
+def producer(name: str, version: str | None = None) -> dict[str, str | None]:
     """构造 producer 字段。version 缺省时尝试从模块里取，取不到就留 None。
 
     producer 只表达**真实生成来源**，加载/渲染/回填都不许改写它——
     这是判断「这份数据是谁产的、该不该信」的唯一依据。
     """
     return {"name": name, "version": version}
+
+
+def producer_name(doc: Mapping[str, Any] | None) -> str:
+    """安全提取页级 JSON 或报告里的 `producer.name`（缺失返回空串）。"""
+    prod = (doc or {}).get("producer")
+    if isinstance(prod, Mapping):
+        return str(prod.get("name") or "").strip()
+    return ""
+
+
+def page_has_confidence(doc: Mapping[str, Any] | None) -> bool:
+    """入口语义查询：该页是否提供可信的逐行置信度。
+
+    显式写了 `has_confidence` 时以显式值为准；老数据缺该字段时，若 `producer.name == "mineru"`
+    也判定为不提供逐行置信度（`False`），其余默认 `True`。
+    """
+    if not isinstance(doc, Mapping):
+        return True
+    if "has_confidence" in doc:
+        return doc.get("has_confidence") is not False
+    if producer_name(doc) == "mineru":
+        return False
+    return True
 
 
 def stamp(doc, prod, **extra):
@@ -90,7 +116,7 @@ def stamp_report(rep, prod=None, **extra):
     return rep
 
 
-def check(doc, path="", strict=True):
+def check(doc: Any, path: str = "", strict: bool = True) -> list[str]:
     """检查一份页级 JSON 的版本能不能认。返回问题列表（空 = 通过）。
 
     `strict=True` 时，**认不出的版本直接拒绝**（宁可报错也不误读）；
@@ -124,7 +150,7 @@ def check(doc, path="", strict=True):
     return probs
 
 
-def read(path, strict=True):
+def read(path: str, strict: bool = True) -> dict[str, Any]:
     """读一份页级 JSON，带版本检查。
 
     用它的地方要能明确区分「文件坏了」和「版本不认识」——
@@ -137,7 +163,7 @@ def read(path, strict=True):
     return doc
 
 
-def write(path, doc):
+def write(path: str, doc: dict[str, Any]) -> None:
     """写一份页级 JSON（原子写，走 jsonio）。"""
     d = os.path.dirname(os.path.abspath(path))
     if d:

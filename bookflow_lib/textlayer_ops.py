@@ -1,8 +1,11 @@
 """bookflow_lib.textlayer_ops — 文字层统计、页数守恒补齐、可用性判定与选源目录列表。"""
+from __future__ import annotations
+
 import json
 import os
 import re
 import sys
+from typing import Any
 
 import jsonio
 import manifest
@@ -219,14 +222,14 @@ def textlayer_state(work):
     return False, "还没有跑过 textlayer 阶段"
 
 
-def uses_mineru(a):
+def uses_mineru(a: Any) -> bool:
     engine = getattr(a, "ocr_engine", "")
     if engine in ("mineru", "rapidocr"):
         return engine == "mineru"
     return manifest.read(a.work)["params"].get("ocr_engine") == "mineru"
 
 
-def active_dirs(a):
+def active_dirs(a: Any) -> tuple[str, ...]:
     """按 --text-layer 过滤选源候选目录。"""
     mode = getattr(a, "text_layer", "verify")
     if mode == "only":

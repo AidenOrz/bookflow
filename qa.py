@@ -2,6 +2,7 @@
 import re
 import json
 from collections import Counter
+import pagedoc
 from layout.toc import file_page_no
 
 CJK = re.compile(r"[\u4e00-\u9fff]")
@@ -224,7 +225,7 @@ def run(md, pages, cleaned, bw, bh):
     # 逐行置信度**不是每个引擎都给**（MinerU 的页 JSON 标 has_confidence=false）。
     # 报「零低置信行」和报「本引擎不提供置信度」是两件事，混起来会让人以为质量很好。
     # 混合来源的书（部分页文字层、部分页 MinerU）必须说「部分页不提供」，不能一刀切。
-    conf_pages = sum(1 for p in pages if p.get("has_confidence", True) is not False)
+    conf_pages = sum(1 for p in pages if pagedoc.page_has_confidence(p))
     has_conf = conf_pages > 0
     low_score = [x for x in pg if x[0] == "LOW_SCORE"][:40] if has_conf else []
     if not has_conf:

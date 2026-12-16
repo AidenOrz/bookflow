@@ -3,6 +3,7 @@
 合并原 `test_smallfixes.py::TestWritesGoThroughJsonio` 与分散在
 `test_pdf_robust.py` / `test_textlayer.py` 中的重复 `TestStdioEncoding`。
 """
+import ast
 import contextlib
 import io
 import os
@@ -120,6 +121,79 @@ class TestStdioEncoding(unittest.TestCase):
             textlayer._utf8_stdio()      # 不该抛异常
             print("ok")
         self.assertEqual(buf.getvalue().strip(), "ok")
+
+
+def _iter_prod_py():
+    for dp, dn, fn in os.walk(ROOT):
+        dn[:] = [d for d in dn if d not in (".git", "runs", "__pycache__", ".venv", "venv", "node_modules", "tests")]
+        for f in sorted(fn):
+            if f.endswith(".py") and not f.startswith(".tmp-"):
+                rel = os.path.relpath(os.path.join(dp, f), ROOT).replace("\\", "/")
+                yield rel, os.path.join(dp, f)
+
+
+class TestArchitectureInvariants(unittest.TestCase):
+    """架构级单一事实源与无副作用守卫（防止规则回流成多头散落）。"""
+
+    def test_status_predicates_not_duplicated(self):
+        """裁决 status 枚举判定必须经由 decisions_core.schema，禁止在外部散写。"""
+        allow_list = {"decisions_core/schema.py", "contracts.py"}
+        allow_cmp = {"decisions_core/schema.py"}
+        for rel, full in _iter_prod_py():
+            with open(full, encoding="utf-8") as f:
+                src = f.read()
+            tree = ast.parse(src, filename=rel)
+            for node in ast.walk(tree):
+                if rel not in allow_list and isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+                    vals = {e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+                    if "invalid" in vals and "applied" in vals:
+                        self.fail("%s:%s 重新定义了含 invalid+applied 的状态集合" % (rel, getattr(node, "lineno", 0)))
+                if rel not in allow_cmp and isinstance(node, ast.Compare):
+                    has_invalid = any(isinstance(c, ast.Constant) and c.value == "invalid"
+                                      for c in [node.left, *node.comparators])
+                    if has_invalid:
+                        self.fail("%s:%s 手写与 'invalid' 的比较，请改用 decisions_core.schema 谓词"
+                                  % (rel, getattr(node, "lineno", 0)))
+
+    def test_ocr_dir_priority_not_hardcoded_elsewhere(self):
+        """OCR 候选目录优先级清单只允许集中在少数基础设施模块中定义。"""
+        allowed = {
+            "bookflow_lib/textlayer_ops.py",
+            "bookflow_lib/sources.py",
+            "paths.py",
+            "runs.py",
+            "tools/migrate_layout.py",
+            "webui/crops.py",
+            "imaging.py",
+        }
+        ocr_names = {"ocr_layout", "ocr_merged", "ocr_mineru", "ocr_text", "ocr_fix"}
+        for rel, full in _iter_prod_py():
+            if rel in allowed:
+                continue
+            with open(full, encoding="utf-8") as f:
+                src = f.read()
+            tree = ast.parse(src, filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+                    vals = {e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+                    if len(vals & ocr_names) >= 3:
+                        self.fail("%s:%s 硬编码了 OCR 目录列表 %r，请改走 textlayer_ops/sources"
+                                  % (rel, getattr(node, "lineno", 0), sorted(vals & ocr_names)))
+
+    def test_resolve_ocr_source_has_no_print_or_exit(self):
+        """纯函数选源器 resolve_ocr_source 不得包含 print() 或 sys.exit() 副作用。"""
+        src = _src_of("bookflow_lib/sources.py")
+        tree = ast.parse(src, filename="bookflow_lib/sources.py")
+        fn = next((n for n in ast.walk(tree)
+                   if isinstance(n, ast.FunctionDef) and n.name == "resolve_ocr_source"), None)
+        self.assertIsNotNone(fn)
+        for sub in ast.walk(fn):
+            if isinstance(sub, ast.Call):
+                if isinstance(sub.func, ast.Name) and sub.func.id == "print":
+                    self.fail("resolve_ocr_source:%s 不允许调用 print()" % sub.lineno)
+                if (isinstance(sub.func, ast.Attribute) and sub.func.attr == "exit"
+                        and isinstance(sub.func.value, ast.Name) and sub.func.value.id == "sys"):
+                    self.fail("resolve_ocr_source:%s 不允许调用 sys.exit()" % sub.lineno)
 
 
 if __name__ == "__main__":

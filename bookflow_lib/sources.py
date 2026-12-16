@@ -137,8 +137,7 @@ def resolve_ocr_source(
     `text_layer` 为 None 时自动继承 `manifest.params.text_layer`（缺省 "verify"）；
     `ocr_engine` 为 None 时按 "auto"（再由 `uses_mineru` 读 `manifest.params.ocr_engine`）。
     """
-    mf_doc = manifest.read(work)
-    mp = mf_doc.get("params") or {}
+    mp = manifest.read_params(work)
     tl_mode = (mp.get("text_layer") or "verify") if text_layer is None else (text_layer or "verify")
     eng = "auto" if ocr_engine is None else ocr_engine
     ns = SimpleNamespace(work=work, ocr_src=ocr_src or "", text_layer=tl_mode, ocr_engine=eng)
@@ -321,9 +320,9 @@ def resolve_for_run(run_root: str, *, prefer_src: str = "", allow_fallback_on_er
     若测试通过 `mock.patch(bookflow, "ocr_dir", ...)` 替换了 `bookflow.ocr_dir`，会透传调用
     并在异常时返回 `SourceResolution(ok=False, error=...)`。
     """
-    mp = manifest.read(run_root).get("params") or {}
+    mp = manifest.read_params(run_root)
     tl_mode = mp.get("text_layer") or "verify"
-    eng = mp.get("ocr_engine") or "auto"
+    eng = "auto"
     ns = SimpleNamespace(work=run_root, ocr_src="", text_layer=tl_mode, ocr_engine=eng)
     is_mineru = uses_mineru(ns)
     dirs = tuple(active_dirs(ns))

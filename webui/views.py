@@ -175,12 +175,12 @@ def _has_pages(d):
 def _bf_args(run_root):
     """造一个与 CLI 默认值同源、且继承 manifest.params 的 args 命名空间。"""
     import bookflow
-    params = (mf.read(run_root).get("params") or {})
+    params = mf.read_params(run_root)
     return bookflow.build_args(
         work=run_root,
         ocr_src="",
         text_layer=params.get("text_layer") or "verify",
-        ocr_engine=params.get("ocr_engine") or "auto",
+        ocr_engine="auto",
     )
 
 

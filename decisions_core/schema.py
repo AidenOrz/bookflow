@@ -181,6 +181,21 @@ def _norm_entry(e):
         d["conflict_locked"] = True
     else:
         d.pop("conflict_locked", None)
+    rb = d.get("rebound_from")
+    if isinstance(rb, list) and rb:
+        clean_rb = [str(x) for x in rb if x]
+        if clean_rb:
+            d["rebound_from"] = clean_rb
+        else:
+            d.pop("rebound_from", None)
+    else:
+        d.pop("rebound_from", None)
+    if "bound_text" in d:
+        bt = d.get("bound_text")
+        if isinstance(bt, str) and bt != "":
+            d["bound_text"] = bt
+        elif bt is None:
+            d.pop("bound_text", None)
     # lease 是顶层协作状态，条目上不该有它；误带进来会跟着条目一起被 merge/写盘。
     d.pop("lease", None)
     return d

@@ -294,7 +294,8 @@ def _merge_keep_status(old_doc, new_doc):
         if old.get("conflict_locked"):
             e["conflict_locked"] = True
         if is_invalid(old):
-            for fld in ("page", "y0", "A", "B", "verdict", "replacement", "note"):
+            for fld in ("page", "y0", "A", "B", "verdict", "replacement", "note",
+                        "occ", "need_line_confirm", "bound_text"):
                 if fld in old:
                     e[fld] = old[fld]
             e["status"] = "invalid"
