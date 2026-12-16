@@ -15,6 +15,7 @@ import jsonio
 import manifest
 import paths
 import stage_manifest
+from decisions_core.schema import HUMAN_PROTECTED_STATUSES, is_human_protected, is_invalid
 
 from ._facade import facade
 from .env import (
@@ -54,8 +55,8 @@ from .textlayer_ops import (
     uses_mineru,
 )
 
-# 旧 status 里代表"这条已经被人处理过"的取值（apply_decisions 回写 / 人工标记失效）
-_HUMAN_STATUSES = ("applied", "missing", "invalid")
+# 旧 status 里代表"这条已经被人处理过"的取值（apply_decisions 回写 / 人工标记失效），同源自 schema
+_HUMAN_STATUSES = HUMAN_PROTECTED_STATUSES
 # "原文变了、需要重新核对"的告警里最多列几个 key（再多终端就没法看了）
 _MERGE_WARN_MAX = 10
 MINERU_LAYOUT_DETAIL = "MinerU standard 已内置版面与高精度识别"
@@ -292,7 +293,7 @@ def _merge_keep_status(old_doc, new_doc):
             e["level"] = "L3"
         if old.get("conflict_locked"):
             e["conflict_locked"] = True
-        if old.get("status") == "invalid":
+        if is_invalid(old):
             for fld in ("page", "y0", "A", "B", "verdict", "replacement", "note"):
                 if fld in old:
                     e[fld] = old[fld]
@@ -300,7 +301,7 @@ def _merge_keep_status(old_doc, new_doc):
             continue
         text_changed = ((old.get("A") or "") != (e.get("A") or "")
                         or (old.get("B") or "") != (e.get("B") or ""))
-        if old_v != "?" or old.get("status") in _HUMAN_STATUSES or old.get("conflict_locked"):
+        if old_v != "?" or is_human_protected(old) or old.get("conflict_locked"):
             # A/B 一侧换了文本，旧判定的依据就没了。这条判据必须**只看 A/B 是否变**，
             # 不能挂在 `old.status in _HUMAN_STATUSES` 下面（submit() 写完盘到 apply 之前
             # 人工判定的 status 还是 "pending"）；且重置时**保留新条目的 note**，不能把
@@ -314,7 +315,7 @@ def _merge_keep_status(old_doc, new_doc):
                 e["note"] = old.get("note") or ""
         if e.get("verdict") == "C" and not e.get("replacement"):
             e["verdict"], e["replacement"] = "?", None
-        if old.get("status") in _HUMAN_STATUSES:
+        if is_human_protected(old):
             if not text_changed:
                 e["status"] = old["status"]
             else:

@@ -520,11 +520,9 @@ class Handler(BaseHTTPRequestHandler):
                 return _err(self, "scope 必须是 decisions 或 book：%r" % (scope,), 400)
             ocr_dir = ""
             if scope == "book":
-                try:
-                    import bookflow
-                    ocr_dir = bookflow.ocr_dir(_bf_args(root))
-                except (SystemExit, Exception):
-                    ocr_dir = ""
+                from bookflow_lib.sources import resolve_for_run
+                res_src = resolve_for_run(root)
+                ocr_dir = res_src.chosen_dir if res_src.ok else ""
                 if not ocr_dir or not os.path.isdir(ocr_dir):
                     return _err(self, "找不到可用的 OCR 目录，无法按全书范围预览规则", 400)
             doc, p_dec = _load_decisions(root)
@@ -563,11 +561,9 @@ class Handler(BaseHTTPRequestHandler):
                 return _err(self, "缺少 confirm=true（批量按规则改写裁决表必须显式确认）", 400)
             ocr_dir = ""
             if scope == "book":
-                try:
-                    import bookflow
-                    ocr_dir = bookflow.ocr_dir(_bf_args(root))
-                except (SystemExit, Exception):
-                    ocr_dir = ""
+                from bookflow_lib.sources import resolve_for_run
+                res_src = resolve_for_run(root)
+                ocr_dir = res_src.chosen_dir if res_src.ok else ""
                 if not ocr_dir or not os.path.isdir(ocr_dir):
                     return _err(self, "找不到可用的 OCR 目录，无法按全书范围应用规则", 400)
             p_dec = paths.decisions_path(root)

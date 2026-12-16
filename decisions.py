@@ -37,6 +37,7 @@ from decisions_core.rules import (
 from decisions_core.schema import (
     DEFAULT_MATCH,
     DEFAULT_SOURCE,
+    HUMAN_PROTECTED_STATUSES,
     INSTANCE_MARGIN,
     INSTANCE_MIN_SCORE,
     LEVELS,
@@ -48,6 +49,10 @@ from decisions_core.schema import (
     _norm_entry,
     _page_path,
     fmt_y,
+    is_active_pending,
+    is_human_protected,
+    is_invalid,
+    is_locatable,
     key_of,
     make_decision,
     page_name,

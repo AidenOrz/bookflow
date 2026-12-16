@@ -22,6 +22,7 @@ import lease as lease_mod  # noqa: E402
 import manifest as mf    # noqa: E402
 import paths             # noqa: E402
 import runs              # noqa: E402
+from decisions_core.schema import is_active_pending, is_invalid  # noqa: E402
 
 from webui.jobs import BOOKFLOW, PY, _server_attr, preset_of  # noqa: E402
 
@@ -123,7 +124,7 @@ def decisions_view(run_root, run_id, only="eyes"):
     groups, unlocated = {}, []
     kind_counts = {"eyes": 0, "noise": 0, "unlocated": 0, "all": 0}
     for e in items:
-        if (e.get("status") or "pending") == "invalid":
+        if is_invalid(e):
             continue
         kind = mt.classify(e)
         if kind == "same":
@@ -156,9 +157,7 @@ def decisions_view(run_root, run_id, only="eyes"):
             _item_view(run_root, run_id, e) for e in rows]})
     out.sort(key=lambda x: -x["count"])
     return {"total": len(items),
-            "pending": sum(1 for e in items
-                           if (e.get("verdict") or "?") == "?"
-                           and (e.get("status") or "pending") != "invalid"),
+            "pending": sum(1 for e in items if is_active_pending(e)),
             "stats": stats, "kind_counts": kind_counts,
             "groups": out, "unlocated": unlocated,
             "source": doc.get("source") or {},
@@ -174,28 +173,42 @@ def _has_pages(d):
 
 
 def _bf_args(run_root):
-    """造一个 bookflow 阶段函数认识的 args 命名空间。"""
+    """造一个与 CLI 默认值同源、且继承 manifest.params 的 args 命名空间。"""
+    import bookflow
     params = (mf.read(run_root).get("params") or {})
-    return argparse.Namespace(work=run_root,
-                              ocr_src="",
-                              text_layer=params.get("text_layer") or "verify")
+    return bookflow.build_args(
+        work=run_root,
+        ocr_src="",
+        text_layer=params.get("text_layer") or "verify",
+        ocr_engine=params.get("ocr_engine") or "auto",
+    )
 
 
 def _apply_target(run_root):
     """回填目标目录 + 为什么选它。返回 (路径, 人话理由, 是否需要人确认)。"""
+    from bookflow_lib.sources import resolve_for_run
+    from bookflow_lib.textlayer_ops import MINERU_DIRS, OCR_DIRS, TEXTLAYER_DIR, uses_mineru
+
     try:
-        import bookflow
-        src = bookflow.ocr_dir(_bf_args(run_root))
-    except (SystemExit, Exception):
-        src = ""
-    if src and _has_pages(src):
-        name = os.path.basename(os.path.normpath(src))
-        return src, "优先级最高的正文源（layout --force 也会读它）", name == "ocr_layout"
+        res = resolve_for_run(run_root)
+    except Exception:
+        res = None
+    if res and res.ok and res.chosen_dir and _has_pages(res.chosen_dir):
+        return res.chosen_dir, "优先级最高的正文源（layout --force 也会读它）", res.chosen_name == "ocr_layout"
     work = paths.work_dir(run_root)
-    for name in ("ocr_merged", "ocr_fix", "ocr"):
+    args = _bf_args(run_root)
+    tl_mode = getattr(args, "text_layer", "verify") or "verify"
+    if tl_mode == "only":
+        fallback = (TEXTLAYER_DIR,)
+    else:
+        base = MINERU_DIRS if uses_mineru(args) else OCR_DIRS
+        fallback = tuple(d for d in base if d != "ocr_layout" and (tl_mode != "off" or d != TEXTLAYER_DIR))
+        if "ocr_mineru" not in fallback:
+            fallback = fallback + ("ocr_mineru",)
+    for name in fallback:
         d = os.path.join(work, name)
         if _has_pages(d):
-            return d, "没有可用的正文源，退回到 %s" % name, name == "ocr_layout"
+            return d, "没有可用的正文源，退回到 %s" % name, False
     return "", "没有可回填的 OCR 目录", False
 
 

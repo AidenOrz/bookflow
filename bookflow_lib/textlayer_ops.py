@@ -6,6 +6,7 @@ import sys
 
 import jsonio
 import manifest
+import page_id
 import paths
 
 TEXTLAYER_MIN_CJK_PER_PAGE = 50
@@ -26,7 +27,7 @@ _CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 
 def _page_jsons(d):
     """目录下的页级 JSON 文件名（按页序），不含任何非页文件。"""
-    return sorted(f for f in os.listdir(d) if f.endswith(".png.json"))
+    return page_id.page_jsons(d)
 
 
 def textlayer_meta(work):
@@ -68,28 +69,16 @@ def textlayer_stats(d):
 
 def page_image_index(work=None, *, pages_dir=None):
     """<work>/pages/ 下页图的 页号 -> 文件名 索引。"""
-    idx = {}
-    d = pages_dir if pages_dir is not None else os.path.join(work, "pages")
-    if not os.path.isdir(d):
-        return idx
-    for f in sorted(os.listdir(d)):
-        if not f.lower().endswith(".png"):
-            continue
-        m = re.search(r"(\d+)", f)
-        if m:
-            idx.setdefault(int(m.group(1)), f)
-    return idx
+    return page_id.page_image_index(work, pages_dir=pages_dir)
 
 
 def _page_no(name):
-    m = re.search(r"(\d+)", name or "")
-    return int(m.group(1)) if m else None
+    return page_id.page_no(name)
 
 
 def _norm_page_name(name):
     """把页级 JSON 文件名归一到 p-NNN.png，用于跨目录对页。"""
-    m = re.search(r"p-0*(\d+)\.png", name or "")
-    return ("p-%03d.png" % int(m.group(1))) if m else name
+    return page_id.norm_page_name(name)
 
 
 def _target_page_name(name, index):

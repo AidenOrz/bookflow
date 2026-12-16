@@ -1,13 +1,19 @@
 """bookflow_lib.sources — OCR 目录选源、覆盖率/新鲜度检查、分歧源守卫与换书 PDF 身份守卫。"""
+from __future__ import annotations
+
 import datetime
 import difflib
 import os
 import shutil
 import sys
 import time
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Callable, Iterable
 
 import jsonio
 import manifest
+import page_id
 import paths
 
 from ._facade import facade
@@ -18,6 +24,7 @@ from .textlayer_ops import (
     _page_no,
     active_dirs,
     textlayer_state,
+    uses_mineru,
 )
 
 # 正文有多少比例与文字层相同时，判定「这个目录的正文其实来自文字层」。
@@ -99,67 +106,120 @@ def _dir_coverage(d, want):
     return float(n) / len(want), n
 
 
-def ocr_dir(a):
-    """按优先级挑 OCR 结果目录；显式 --ocr-src 优先，次选上次持久化的显式源。"""
-    if getattr(a, "ocr_src", ""):
-        d = os.path.join(paths.work_dir(a.work), a.ocr_src)
+@dataclass(frozen=True)
+class SourceResolution:
+    """纯选源结构化结果（无 print / 无 sys.exit 副作用）。"""
+
+    ok: bool
+    chosen_dir: str
+    chosen_name: str
+    candidates: tuple[str, ...]
+    messages: tuple[str, ...]
+    warnings: tuple[str, ...]
+    error: str
+    text_layer_mode: str
+    uses_mineru: bool
+    used_saved_src: bool
+    is_explicit_src: bool
+    is_error_fallback: bool = False
+
+
+def resolve_ocr_source(
+    work: str,
+    *,
+    ocr_src: str = "",
+    text_layer: str | None = None,
+    ocr_engine: str | None = None,
+    active_dirs_fn: Callable[[SimpleNamespace], Iterable[str]] | None = None,
+) -> SourceResolution:
+    """纯函数选源器：返回结构化 SourceResolution，绝不 print、绝不 sys.exit。
+
+    `text_layer` 为 None 时自动继承 `manifest.params.text_layer`（缺省 "verify"）；
+    `ocr_engine` 为 None 时按 "auto"（再由 `uses_mineru` 读 `manifest.params.ocr_engine`）。
+    """
+    mf_doc = manifest.read(work)
+    mp = mf_doc.get("params") or {}
+    tl_mode = (mp.get("text_layer") or "verify") if text_layer is None else (text_layer or "verify")
+    eng = "auto" if ocr_engine is None else ocr_engine
+    ns = SimpleNamespace(work=work, ocr_src=ocr_src or "", text_layer=tl_mode, ocr_engine=eng)
+    is_mineru = uses_mineru(ns)
+
+    if ocr_src:
+        d = os.path.join(paths.work_dir(work), ocr_src)
         if not os.path.isdir(d):
-            sys.exit("--ocr-src 指定的目录不存在: %s" % d)
-        print("  OCR 源: %s（--ocr-src 指定）" % d)
-        return d
+            return SourceResolution(
+                ok=False, chosen_dir="", chosen_name="", candidates=(),
+                messages=(), warnings=(),
+                error="--ocr-src 指定的目录不存在: %s" % d,
+                text_layer_mode=tl_mode, uses_mineru=is_mineru,
+                used_saved_src=False, is_explicit_src=True,
+            )
+        name = os.path.basename(os.path.normpath(d))
+        return SourceResolution(
+            ok=True, chosen_dir=d, chosen_name=name, candidates=(ocr_src,),
+            messages=("  OCR 源: %s（--ocr-src 指定）" % d,), warnings=(),
+            error="", text_layer_mode=tl_mode, uses_mineru=is_mineru,
+            used_saved_src=False, is_explicit_src=True,
+        )
 
-    want = {_page_no(f) for f in os.listdir(paths.pages_dir(a.work))
-            if f.lower().endswith(".png")} - {None} \
-        if os.path.isdir(paths.pages_dir(a.work)) else set()
+    pages_dir = paths.pages_dir(work)
+    want = ({page_id.page_no(f) for f in os.listdir(pages_dir) if f.lower().endswith(".png")} - {None}
+            if os.path.isdir(pages_dir) else set())
+    dirs = tuple((active_dirs_fn or facade("active_dirs", active_dirs))(ns))
 
-    # 「沿用上次显式指定的源」这条分支**不能**用 a.ocr_engine 是否为空做门禁：
-    # bookflow.py 的 argparse 与 build_args() 同源默认都是 "auto"，若用空串判断会
-    # 让正常入口全部失效；这里只看「本次是否显式重新选过引擎」（同时兼容显式传 ""）。
-    # 沿用候选必须与 active_dirs() 的口径一致：--text-layer off 时文字层目录压根不该
-    # 参与选源，--text-layer only 时又只该选它。跳过这两类，否则「沿用」会绕过
-    # 用户显式给的 --text-layer 开关（实测 off 时仍读回 ocr_text）。
-    _tl_mode = getattr(a, "text_layer", "verify")
-    if (getattr(a, "text_layer", "verify") not in ("only",)
-            and not getattr(a, "ocr_src", "")
-            and getattr(a, "ocr_engine", "") in ("", "auto", None)):
-        mp = (manifest.read(a.work).get("params") or {})
+    msgs: list[str] = []
+    warns: list[str] = []
+
+    if tl_mode not in ("only",) and not ocr_src and eng in ("", "auto", None):
         saved_src = (mp.get("md_src") or "").strip()
-        if _tl_mode == "off" and saved_src == TEXTLAYER_DIR:
-            saved_src = ""            # off 明确排除了文字层，这条记录不能再沿用
-        # md_src_explicit 只由 stage_md 在「命令行确实给了 --ocr-src」时置 True；
-        # ocr / layout 阶段把它清回 False（源可能变了，旧记录不再可信）。
+        if tl_mode == "off" and saved_src == TEXTLAYER_DIR:
+            saved_src = ""
         if mp.get("md_src_explicit") and saved_src:
-            sd = os.path.join(paths.work_dir(a.work), saved_src)
+            sd = os.path.join(paths.work_dir(work), saved_src)
             if os.path.isdir(sd) and [f for f in os.listdir(sd) if f.endswith(".json")]:
-                # pages/ 被 stage_prune 删掉后 want 为空，此时**不能**当作「覆盖完整」
-                # 直接沿用：原来的 `if not want or cov >= 1.0` 会让只剩 1 页的残桩
-                # 目录无条件接管全书。want 为空时只做存在性校验，并明确告知无从校验。
                 if not want:
-                    print("  OCR 源: %s（沿用上次 --ocr-src 指定；pages/ 已清理，无法校验覆盖率）"
-                          % sd)
-                    return sd
+                    msgs.append("  OCR 源: %s（沿用上次 --ocr-src 指定；pages/ 已清理，无法校验覆盖率）" % sd)
+                    return SourceResolution(
+                        ok=True, chosen_dir=sd, chosen_name=saved_src, candidates=dirs,
+                        messages=tuple(msgs), warnings=tuple(warns), error="",
+                        text_layer_mode=tl_mode, uses_mineru=is_mineru,
+                        used_saved_src=True, is_explicit_src=False,
+                    )
                 cov, have = _dir_coverage(sd, want)
                 if cov >= 1.0:
-                    print("  OCR 源: %s（沿用上次 --ocr-src 指定）" % sd)
-                    return sd
-                print("  警告：上次 --ocr-src 指定的 %s 只覆盖 %d/%d 页，回退按优先级选源"
-                      % (saved_src, have, len(want)))
+                    msgs.append("  OCR 源: %s（沿用上次 --ocr-src 指定）" % sd)
+                    return SourceResolution(
+                        ok=True, chosen_dir=sd, chosen_name=saved_src, candidates=dirs,
+                        messages=tuple(msgs), warnings=tuple(warns), error="",
+                        text_layer_mode=tl_mode, uses_mineru=is_mineru,
+                        used_saved_src=True, is_explicit_src=False,
+                    )
+                w = "  警告：上次 --ocr-src 指定的 %s 只覆盖 %d/%d 页，回退按优先级选源" % (saved_src, have, len(want))
+                msgs.append(w)
+                warns.append(w.strip())
 
-    dirs = facade("active_dirs", active_dirs)(a)
     picked = None
     for name in dirs:
-        d = os.path.join(paths.work_dir(a.work), name)
+        d = os.path.join(paths.work_dir(work), name)
         if not os.path.isdir(d):
             continue
         jsons = [f for f in os.listdir(d) if f.endswith(".json")]
         if not jsons:
-            print("  警告：%s 是空目录，跳过" % d)
+            w = "  警告：%s 是空目录，跳过" % d
+            msgs.append(w)
+            warns.append(w.strip())
             continue
         picked = (name, d)
         break
     if picked is None:
-        sys.exit("work 目录下没有可用的 OCR 结果（需要 %s 之一）：%s\n  现状：%s"
-                 % ("/".join(dirs), a.work, _describe_dirs(a.work, dirs)))
+        err = ("work 目录下没有可用的 OCR 结果（需要 %s 之一）：%s\n  现状：%s"
+               % ("/".join(dirs), work, _describe_dirs(work, dirs)))
+        return SourceResolution(
+            ok=False, chosen_dir="", chosen_name="", candidates=dirs,
+            messages=tuple(msgs), warnings=tuple(warns), error=err,
+            text_layer_mode=tl_mode, uses_mineru=is_mineru,
+            used_saved_src=False, is_explicit_src=False,
+        )
 
     name, d = picked
 
@@ -167,15 +227,17 @@ def ocr_dir(a):
         if name == TEXTLAYER_DIR:
             cov, _n = _dir_coverage(d, want)
             if cov < 1.0:
-                print("  提示：%s 覆盖 %d/%d 页（文字层只放有正文的页，缺的页由 "
-                      "ensure_textlayer_coverage 用 OCR 补齐，按设计不换源）"
-                      % (TEXTLAYER_DIR, _n, len(want)))
+                msgs.append(
+                    "  提示：%s 覆盖 %d/%d 页（文字层只放有正文的页，缺的页由 "
+                    "ensure_textlayer_coverage 用 OCR 补齐，按设计不换源）"
+                    % (TEXTLAYER_DIR, _n, len(want))
+                )
         else:
             cov, have = _dir_coverage(d, want)
             if cov < 1.0:
                 best = None
                 for other in dirs[dirs.index(name) + 1:]:
-                    od = os.path.join(paths.work_dir(a.work), other)
+                    od = os.path.join(paths.work_dir(work), other)
                     if not os.path.isdir(od):
                         continue
                     oc, oh = _dir_coverage(od, want)
@@ -183,62 +245,164 @@ def ocr_dir(a):
                         best = (other, od, oc, oh)
                         break
                 if best:
-                    print("  换源：%s 只覆盖 %d/%d 页，顺位更低的 %s 覆盖 %d/%d 页，"
-                          "改用后者" % (name, have, len(want), best[0], best[3], len(want)))
+                    msgs.append(
+                        "  换源：%s 只覆盖 %d/%d 页，顺位更低的 %s 覆盖 %d/%d 页，改用后者"
+                        % (name, have, len(want), best[0], best[3], len(want))
+                    )
                     name, d, cov, have = best[0], best[1], best[2], best[3]
                 if cov < 1.0:
                     ranked = [(name, d, cov, have)]
                     for other in dirs[dirs.index(name) + 1:]:
-                        od = os.path.join(paths.work_dir(a.work), other)
+                        od = os.path.join(paths.work_dir(work), other)
                         if not os.path.isdir(od):
                             continue
                         oc, oh = _dir_coverage(od, want)
                         ranked.append((other, od, oc, oh))
                     ranked.sort(key=lambda x: -x[2])
                     if ranked[0][0] != name and ranked[0][2] > cov:
-                        print("  换源：所有候选都不完整，改用覆盖最高的 %s（%d/%d 页）"
-                              % (ranked[0][0], ranked[0][3], len(want)))
+                        msgs.append(
+                            "  换源：所有候选都不完整，改用覆盖最高的 %s（%d/%d 页）"
+                            % (ranked[0][0], ranked[0][3], len(want))
+                        )
                         name, d, cov, have = ranked[0][0], ranked[0][1], ranked[0][2], ranked[0][3]
-                    print("  " + "!" * 68)
-                    print("  没有任何 OCR 结果覆盖整本书：%s 只有 %d/%d 页，"
-                          "%d 页正文会从成书里消失" % (name, have, len(want), len(want) - have))
-                    print("  现状：%s" % "  ".join("%s=%d/%d" % (n, h, len(want))
-                                                  for n, _d, _c, h in ranked))
-                    print("  先补跑 ocr / repair / layout，或加 --ocr-src 指定完整的那份。")
-                    print("  " + "!" * 68)
+                    msgs.append("  " + "!" * 68)
+                    inc = ("没有任何 OCR 结果覆盖整本书：%s 只有 %d/%d 页，%d 页正文会从成书里消失"
+                           % (name, have, len(want), len(want) - have))
+                    msgs.append("  " + inc)
+                    warns.append(inc)
+                    msgs.append("  现状：%s" % "  ".join("%s=%d/%d" % (n, h, len(want))
+                                                          for n, _d, _c, h in ranked))
+                    msgs.append("  先补跑 ocr / repair / layout，或加 --ocr-src 指定完整的那份。")
+                    msgs.append("  " + "!" * 68)
 
     mine = _dir_freshness(d)
     for other in dirs[dirs.index(name) + 1:]:
-        od = os.path.join(paths.work_dir(a.work), other)
+        od = os.path.join(paths.work_dir(work), other)
         if not os.path.isdir(od):
             continue
         theirs = _dir_freshness(od)
         if mine and theirs and theirs > mine:
             fmt = lambda t: datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
-            print("  警告：%s 比 %s 旧（%s < %s），仍按优先级选中 %s。\n"
-                  "        若刚回填过裁决，请先重跑 layout，或用 --ocr-src %s"
-                  % (name, other, fmt(mine), fmt(theirs), name, other))
+            w = ("  警告：%s 比 %s 旧（%s < %s），仍按优先级选中 %s。\n"
+                 "        若刚回填过裁决，请先重跑 layout，或用 --ocr-src %s"
+                 % (name, other, fmt(mine), fmt(theirs), name, other))
+            msgs.append(w)
+            warns.append(w.strip())
             break
     if name == TEXTLAYER_DIR:
         why = []
         for lower in ("ocr_merged", "ocr_fix", "ocr"):
-            od = os.path.join(paths.work_dir(a.work), lower)
+            od = os.path.join(paths.work_dir(work), lower)
             why.append("%s %s" % (lower, "存在" if os.path.isdir(od) else "未生成"))
-        print("  正文源: %s（PDF 自带文字层；优先级高于 %s，且没有人工裁决过的 ocr_merged）"
-              % (TEXTLAYER_DIR, "、".join(why)))
-    elif (getattr(a, "text_layer", "verify") == "verify"
-          and os.path.isdir(paths.ocr_dir(a.work, TEXTLAYER_DIR))
-          and textlayer_state(a.work)[0]):
-        same = _same_text(d, paths.ocr_dir(a.work, TEXTLAYER_DIR))
+        msgs.append("  正文源: %s（PDF 自带文字层；优先级高于 %s，且没有人工裁决过的 ocr_merged）"
+                    % (TEXTLAYER_DIR, "、".join(why)))
+    elif tl_mode == "verify" and os.path.isdir(paths.ocr_dir(work, TEXTLAYER_DIR)) and textlayer_state(work)[0]:
+        same = _same_text(d, paths.ocr_dir(work, TEXTLAYER_DIR))
         if same:
-            print("  正文源: %s（由文字层 %s 加 region 标签派生，正文文本仍是文字层的）"
-                  % (name, TEXTLAYER_DIR))
+            msgs.append("  正文源: %s（由文字层 %s 加 region 标签派生，正文文本仍是文字层的）"
+                        % (name, TEXTLAYER_DIR))
         else:
-            print("  提示：正文源是 %s，不是文字层 %s（文字层在优先级里低于人工裁决过的 "
-                  "ocr_merged；要强制用文字层加 --ocr-src %s）"
-                  % (name, TEXTLAYER_DIR, TEXTLAYER_DIR))
-    print("  OCR 源: %s（按优先级）" % d)
-    return d
+            msgs.append("  提示：正文源是 %s，不是文字层 %s（文字层在优先级里低于人工裁决过的 "
+                        "ocr_merged；要强制用文字层加 --ocr-src %s）"
+                        % (name, TEXTLAYER_DIR, TEXTLAYER_DIR))
+    msgs.append("  OCR 源: %s（按优先级）" % d)
+    return SourceResolution(
+        ok=True, chosen_dir=d, chosen_name=name, candidates=dirs,
+        messages=tuple(msgs), warnings=tuple(warns), error="",
+        text_layer_mode=tl_mode, uses_mineru=is_mineru,
+        used_saved_src=False, is_explicit_src=False,
+    )
+
+
+def resolve_for_run(run_root: str, *, prefer_src: str = "", allow_fallback_on_error: bool = False) -> SourceResolution:
+    """面向 status / WebUI / 裁图 / review_sheet 的统一选源入口。
+
+    自动从 `manifest.params` 继承 `text_layer` 与 `ocr_engine`，与 CLI 实际运行口径一致；
+    若测试通过 `mock.patch(bookflow, "ocr_dir", ...)` 替换了 `bookflow.ocr_dir`，会透传调用
+    并在异常时返回 `SourceResolution(ok=False, error=...)`。
+    """
+    mp = manifest.read(run_root).get("params") or {}
+    tl_mode = mp.get("text_layer") or "verify"
+    eng = mp.get("ocr_engine") or "auto"
+    ns = SimpleNamespace(work=run_root, ocr_src="", text_layer=tl_mode, ocr_engine=eng)
+    is_mineru = uses_mineru(ns)
+    dirs = tuple(active_dirs(ns))
+
+    bf_mod = sys.modules.get("bookflow")
+    patched = getattr(bf_mod, "ocr_dir", None) if bf_mod is not None else None
+    if patched is not None and patched is not ocr_dir:
+        import contextlib
+        import io
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                chosen = patched(ns)
+        except (SystemExit, Exception) as e:
+            err = str(e).splitlines()[0] if str(e) else type(e).__name__
+            return SourceResolution(
+                ok=False, chosen_dir="", chosen_name="", candidates=dirs,
+                messages=(), warnings=(err,), error=err,
+                text_layer_mode=tl_mode, uses_mineru=is_mineru,
+                used_saved_src=False, is_explicit_src=False,
+                is_error_fallback=True,
+            )
+        chosen_str = chosen or ""
+        cname = os.path.basename(os.path.normpath(chosen_str)) if chosen_str else ""
+        msgs = tuple(ln for ln in buf.getvalue().splitlines() if ln.strip())
+        return SourceResolution(
+            ok=bool(chosen_str), chosen_dir=chosen_str, chosen_name=cname, candidates=dirs,
+            messages=msgs, warnings=(), error="" if chosen_str else "没有可用的 OCR 结果",
+            text_layer_mode=tl_mode, uses_mineru=is_mineru,
+            used_saved_src=False, is_explicit_src=False,
+        )
+
+    res = resolve_ocr_source(run_root, text_layer=tl_mode, ocr_engine=eng)
+    if prefer_src:
+        ps = os.path.basename(os.path.normpath(str(prefer_src)))
+        if ps:
+            blocked = (tl_mode == "only" and ps != TEXTLAYER_DIR) or (tl_mode == "off" and ps == TEXTLAYER_DIR)
+            if not blocked:
+                new_cands = (ps,) + tuple(c for c in res.candidates if c != ps)
+                pd = os.path.join(paths.work_dir(run_root), ps)
+                if os.path.isdir(pd) and _page_jsons(pd):
+                    return SourceResolution(
+                        ok=True, chosen_dir=pd, chosen_name=ps, candidates=new_cands,
+                        messages=res.messages, warnings=res.warnings, error="",
+                        text_layer_mode=res.text_layer_mode, uses_mineru=res.uses_mineru,
+                        used_saved_src=res.used_saved_src, is_explicit_src=False,
+                    )
+                return SourceResolution(
+                    ok=res.ok, chosen_dir=res.chosen_dir, chosen_name=res.chosen_name,
+                    candidates=new_cands, messages=res.messages, warnings=res.warnings,
+                    error=res.error, text_layer_mode=res.text_layer_mode,
+                    uses_mineru=res.uses_mineru, used_saved_src=res.used_saved_src,
+                    is_explicit_src=res.is_explicit_src,
+                )
+    if not res.ok and allow_fallback_on_error:
+        from .textlayer_ops import MINERU_DIRS
+        fb = MINERU_DIRS if is_mineru else OCR_DIRS
+        return SourceResolution(
+            ok=False, chosen_dir="", chosen_name="", candidates=fb,
+            messages=res.messages, warnings=res.warnings + ((res.error,) if res.error else ()),
+            error=res.error, text_layer_mode=tl_mode, uses_mineru=is_mineru,
+            used_saved_src=False, is_explicit_src=False,
+        )
+    return res
+
+
+def ocr_dir(a):
+    """按优先级挑 OCR 结果目录（resolve_ocr_source 的 CLI 薄包装）。"""
+    res = resolve_ocr_source(
+        a.work,
+        ocr_src=getattr(a, "ocr_src", "") or "",
+        text_layer=getattr(a, "text_layer", "verify"),
+        ocr_engine=getattr(a, "ocr_engine", "auto"),
+    )
+    for line in res.messages:
+        print(line)
+    if not res.ok:
+        sys.exit(res.error)
+    return res.chosen_dir
 
 
 def _sample_lines(d, max_files=80):

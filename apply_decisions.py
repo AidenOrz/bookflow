@@ -124,7 +124,7 @@ def desired_text(entry, require_single_segment=False):
     require_single_segment=True 时才退回旧行为：只替换 A/B 之间的那一个差异段，
     多段的条目报"跳过"而不是悄悄丢掉。
     """
-    if entry.get("status") == "invalid":
+    if dec.is_invalid(entry):
         return None, "已标记为失效"
     v = entry.get("verdict")
     A = entry.get("A") or ""
@@ -430,7 +430,7 @@ def writeback(doc, items, decisions_path):
                 disk = None
         target = disk if isinstance(disk, dict) else doc
         for e in target.get("decisions") or []:
-            if e.get("status") == "invalid":
+            if dec.is_invalid(e):
                 continue
             if e.get("key") in updated:
                 e["status"] = updated[e["key"]]

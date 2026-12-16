@@ -1,12 +1,17 @@
 """decisions_core.schema — 裁决表常量、主键、条目构造与页文件名映射。"""
-import glob
+from __future__ import annotations
+
 import os
-import re
+from typing import Any, Mapping
+
+import page_id
 
 SCHEMA_VERSION = 1
 VERDICTS = ("A", "B", "C", "?")
 LEVELS = ("L0", "L1", "L2", "L3")
 STATUSES = ("pending", "applied", "missing", "invalid")
+# 代表"这条已经被人/回填明确处理过，合并新候选时必须保留人工判断/失效态"的 status 集合
+HUMAN_PROTECTED_STATUSES = ("applied", "missing", "invalid")
 
 # 默认来源标记：a/b 是两版 OCR 的目录名（disagree.py 的 --a/--b 默认值），
 # queue_from 说明这份裁决表最初从哪路候选转来的（disagree / audit / queue）。
@@ -47,45 +52,34 @@ def key_of(page, y0, tag=""):
     return base + ("#" + str(tag) if tag != "" else "")
 
 
-def page_name(page):
-    """把页码归一成页名：53 -> "p-053.png"。
-
-    统一成页名有两个理由：① decisions.json 的 key 是 page@y0，disagree 那一路的 page
-    本来就带 .png 后缀，audit 那一路是纯数字，不归一则同一行在两份裁决表里 key 不同、
-    merge 去重失效；② apply_decisions 遍历 OCR 目录时拿到的是文件名，比对不必再转换。
-    已经是页名（或非数字）的原样返回。
-    """
-    if page is None:
-        return None
-    if isinstance(page, int) or (isinstance(page, str) and page.isdigit()):
-        return "p-%03d.png" % int(page)
-    return page
+def is_invalid(entry: Mapping[str, Any]) -> bool:
+    """条目是否已人工标记为失效（不参与待办计数、校对展示与回填）。"""
+    return (entry.get("status") or "pending") == "invalid"
 
 
-def page_path(ocr_dir, page):
-    """页名/页码 -> OCR 行级 JSON 路径。兼容 p-015.png.json / p-15.png.json / p-00015.png.json。
+def is_human_protected(entry: Mapping[str, Any]) -> bool:
+    """条目是否处于受保护的已处理状态（合并新候选时不许降级或覆盖）。"""
+    return (entry.get("status") or "pending") in HUMAN_PROTECTED_STATUSES
 
-    公开函数：`apply_decisions.py` 回填时必须用同一套补零容错——它原先直接拼
-    `page + ".json"`，遇到 4 位补零或没补零的页文件一律判 missing，而裁决表本身
-    是靠这里的兼容逻辑生成的，两边口径不一致就会「能生成、不能回填」。
-    """
-    if page is None or not ocr_dir:
-        return None
-    pn = page_name(page)
-    m = re.search(r"(\d+)", os.path.basename(pn or ""))
-    nums = []
-    if m:
-        nums = ["%03d" % int(m.group(1)), "%d" % int(m.group(1))]
-    for n in nums:
-        p = os.path.join(ocr_dir, "p-%s.png.json" % n)
-        if os.path.exists(p):
-            return p
-    if nums:
-        for p in sorted(glob.glob(os.path.join(ocr_dir, "p-*.png.json"))):
-            mm = re.search(r"p-0*(\d+)\.png\.json$", os.path.basename(p))
-            if mm and int(mm.group(1)) == int(nums[0]):
-                return p
-    return None
+
+def is_active_pending(entry: Mapping[str, Any]) -> bool:
+    """条目是否仍待裁决：未失效且 verdict 为 `"?"`。"""
+    return not is_invalid(entry) and (entry.get("verdict") or "?") == "?"
+
+
+def is_locatable(entry: Mapping[str, Any]) -> bool:
+    """条目是否具备切图定位坐标：未失效且有 page 与 y0。"""
+    return not is_invalid(entry) and bool(entry.get("page")) and entry.get("y0") is not None
+
+
+def page_name(page: int | str | None) -> str | None:
+    """把页码归一成页名：53 -> "p-053.png"（委托 page_id.page_name）。"""
+    return page_id.page_name(page)
+
+
+def page_path(ocr_dir: str, page: int | str | None) -> str | None:
+    """页名/页码 -> OCR 行级 JSON 路径（委托 page_id.page_json_path）。"""
+    return page_id.page_json_path(ocr_dir, page)
 
 
 # 旧名兼容：外部脚本/旧笔记里可能仍写 _page_path

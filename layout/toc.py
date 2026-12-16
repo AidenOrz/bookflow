@@ -3,6 +3,8 @@ import re
 from collections import Counter
 from difflib import SequenceMatcher
 
+import page_id
+
 from .heads import split_marker
 from .text import L1_PAT, L2_PAT, L3_PAT, PUNCT_END, TOC_HEAD, char_width, elen, norm
 
@@ -40,8 +42,7 @@ def file_page_no(p):
     021.png / scan_0001.png 这类非标准页名宁可返回 None 让上层留痕，也不猜一个
     看起来像页号的数字把错位悄悄带回来。
     """
-    m = re.search(r"p-0*(\d+)\.png", p.get("name") or "")
-    return int(m.group(1)) if m else None
+    return page_id.file_page_no(p.get("name") or "")
 
 
 def file_page_of(pages, pi):

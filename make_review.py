@@ -3,6 +3,7 @@ import json, glob, os, re, sys, argparse
 import numpy as np
 from PIL import Image, ImageDraw
 import jsonio
+import page_id
 import stdio
 
 stdio.utf8_stdio()      # 后面会把 OCR 原文打给人看，GBK 下会炸（见 stdio 模块头）
@@ -19,25 +20,8 @@ a = ap.parse_args()
 
 
 def page_image(name, pages_dir):
-    """页名 -> pages/ 里真实存在的页图路径。
-
-    **必须容忍补零差异**：pdftoppm 按页数决定补零位数（9 页的书出 p-1.png，
-    310 页的书出 p-001.png），而页级 JSON 一律叫 p-001.png。
-    直接拼 os.path.join(pages, name) 在小书上必然 FileNotFoundError——
-    实测 9 页的 PDF：make_review 崩在 p-002.png，整本 all 流程最后一步失败。
-    """
-    p = os.path.join(pages_dir, name)
-    if os.path.exists(p):
-        return p
-    m = re.search(r"(\d+)", os.path.basename(name or ""))
-    if not m or not os.path.isdir(pages_dir):
-        return None
-    want = int(m.group(1))
-    for f in sorted(os.listdir(pages_dir)):
-        mm = re.search(r"(\d+)", f)
-        if f.lower().endswith(".png") and mm and int(mm.group(1)) == want:
-            return os.path.join(pages_dir, f)
-    return None
+    """页名 -> pages/ 里真实存在的页图路径（委托 page_id.page_image_path 容忍补零差异）。"""
+    return page_id.page_image_path(pages_dir, name)
 
 
 def _line_box(idx, page, y0, tol=2.0):

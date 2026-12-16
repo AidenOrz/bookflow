@@ -11,6 +11,7 @@ if ROOT not in sys.path:
 
 import decisions as dec  # noqa: E402
 import jsonio            # noqa: E402
+import page_id           # noqa: E402
 import paths             # noqa: E402
 
 
@@ -38,72 +39,53 @@ def crop_png(run_root, page, y0, height=None, pad=8, context=5, prefer_src=""):
         return None, "缺少 Pillow，无法裁图"
     work = paths.work_dir(run_root)
     pages = os.path.join(work, "pages")
-    name = os.path.basename(str(page or ""))
+    raw_page = str(page or "").replace("\\", "/")
+    if "/" in raw_page or ":" in raw_page:
+        return None, "找不到页图 %s" % raw_page
+    name = os.path.basename(raw_page)
     if not name.lower().endswith(".png"):
         name += ".png"
-    img_p = _safe_rel(pages, name)
-    if not img_p or not os.path.exists(img_p):
-        m = re.search(r"(\d+)", name)
-        cand = None
-        if m and os.path.isdir(pages):
-            want = int(m.group(1))
-            for f in sorted(os.listdir(pages)):
-                mm = re.search(r"(\d+)", f)
-                if f.lower().endswith(".png") and mm and int(mm.group(1)) == want:
-                    cand = os.path.join(pages, f)
-                    break
-        if not cand:
-            return None, "找不到页图 %s" % name
-        img_p = cand
+    if not _safe_rel(pages, name):
+        return None, "找不到页图 %s" % name
+    img_p = page_id.page_image_path(pages, name)
+    if not img_p:
+        return None, "找不到页图 %s" % name
 
     line = None
     lines = []
     search_dirs = []
     warn = ""
-    args = None
     tl_mode = "verify"
     tl_dir = "ocr_text"
     try:
-        import contextlib
-        import bookflow
-        from bookflow_lib.textlayer_ops import TEXTLAYER_DIR, active_dirs
-        from webui.views import _bf_args
+        from bookflow_lib.sources import resolve_for_run
+        from bookflow_lib.textlayer_ops import MINERU_DIRS, OCR_DIRS, TEXTLAYER_DIR
         tl_dir = TEXTLAYER_DIR
-        # 选源参数必须与正文侧同源：views._bf_args 会读 manifest.params.text_layer，
-        # 以前这里用 build_args() 固定 text_layer="verify"，--text-layer only 的书上
-        # md 读 ocr_text、crop 却还能切出 ocr_layout 的行，证据栏与正文源分叉。
-        args = _bf_args(run_root)
-        tl_mode = getattr(args, "text_layer", "verify") or "verify"
-        with contextlib.redirect_stdout(io.StringIO()):
-            chosen = bookflow.ocr_dir(args)
-        if chosen:
-            search_dirs.append(os.path.basename(os.path.normpath(chosen)))
-        search_dirs.extend(active_dirs(args))
+        res = resolve_for_run(run_root)
+        tl_mode = res.text_layer_mode
+        if res.ok:
+            if res.chosen_name:
+                search_dirs.append(res.chosen_name)
+            search_dirs.extend(res.candidates)
+            if tl_mode != "only" and "ocr_mineru" not in search_dirs:
+                search_dirs.append("ocr_mineru")
+        elif res.is_error_fallback:
+            warn = "选源失败，已退回 textlayer_ops 常量顺序：%s" % (res.error.splitlines()[0] if res.error else "选源失败")
+            sys.stderr.write("警告：" + warn + "\n")
+            fallback = MINERU_DIRS if res.uses_mineru else OCR_DIRS
+            for dname in fallback:
+                if dname not in search_dirs:
+                    search_dirs.append(dname)
+        else:
+            search_dirs.extend(res.candidates)
+            if tl_mode != "only" and "ocr_mineru" not in search_dirs:
+                search_dirs.append("ocr_mineru")
     except (SystemExit, Exception) as e:
-        # 选源失败绝不能静默：这条 except 以前是 pass，注入 ocr_dir 异常后 crop_png
-        # 仍静默成功、why=""，等于退回硬编码顺序而无人知道。这里留痕（stderr 告警 +
-        # 返回值 why 带原因），但仍用 textlayer_ops 的常量顺序兜底裁图，避免 WebUI
-        # 切图直接 500。
         warn = "选源失败，已退回 textlayer_ops 常量顺序：%s" % (str(e).splitlines()[0] if str(e) else type(e).__name__)
         sys.stderr.write("警告：" + warn + "\n")
-    # 兜底顺序只在选源失败（或未能得到任何候选目录）时启用：
-    # 正常路径下 active_dirs(args) 已按 text_layer=only/off/verify 与 MinerU 引擎
-    # 过滤出合法源，绝不能在后面无条件追加整份 OCR_DIRS 把隔离击穿。
-    if warn or not search_dirs:
-        try:
-            from bookflow_lib.textlayer_ops import OCR_DIRS, MINERU_DIRS, uses_mineru
-            fallback = MINERU_DIRS if (args is not None and uses_mineru(args)) else OCR_DIRS
-        except (SystemExit, Exception):
-            fallback = ("ocr_layout", "ocr_merged", "ocr_mineru", "ocr_text", "ocr_fix", "ocr")
-        # 注意循环变量别复用上面的 name（页文件名）：否则后面 dec.page_path(d, name)
-        # 会拿到目录名 "ocr" 而不是 "p-001.png"，直接报「页内 y0 附近没有行」。
-        for dname in fallback:
+        for dname in ("ocr_layout", "ocr_merged", "ocr_mineru", "ocr_text", "ocr_fix", "ocr"):
             if dname not in search_dirs:
                 search_dirs.append(dname)
-    elif tl_mode != "only" and "ocr_mineru" not in search_dirs:
-        # 历史 run 若 manifest 未记录 ocr_engine="mineru" 但用 ocr_mineru 生成了裁决，
-        # 允许跨到非文字层引擎目录 ocr_mineru 查行，同时保持 --text-layer only/off 隔离。
-        search_dirs.append("ocr_mineru")
     if prefer_src and os.path.basename(os.path.normpath(str(prefer_src))):
         ps = os.path.basename(os.path.normpath(str(prefer_src)))
         blocked = (not warn) and (
@@ -235,17 +217,15 @@ def page_png(run_root, page, box=None):
         return None, "缺少 Pillow"
     work = paths.work_dir(run_root)
     pages = os.path.join(work, "pages")
-    name = os.path.basename(str(page or ""))
-    p = _safe_rel(pages, name if name.lower().endswith(".png") else name + ".png")
-    if not p or not os.path.exists(p):
-        m = re.search(r"(\d+)", name)
-        if m and os.path.isdir(pages):
-            want = int(m.group(1))
-            for f in sorted(os.listdir(pages)):
-                mm = re.search(r"(\d+)", f)
-                if f.lower().endswith(".png") and mm and int(mm.group(1)) == want:
-                    p = os.path.join(pages, f)
-                    break
+    raw_page = str(page or "").replace("\\", "/")
+    if "/" in raw_page or ":" in raw_page:
+        return None, "找不到页图"
+    name = os.path.basename(raw_page)
+    rel_name = name if name.lower().endswith(".png") else (name + ".png")
+    p = _safe_rel(pages, rel_name)
+    if not p:
+        return None, "找不到页图"
+    p = page_id.page_image_path(pages, rel_name)
     if not p or not os.path.exists(p):
         return None, "找不到页图"
     try:
