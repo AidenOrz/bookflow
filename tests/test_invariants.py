@@ -10,6 +10,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import typing
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -209,6 +211,17 @@ class TestArchitectureInvariants(unittest.TestCase):
                 mod = (node.module or "").split(".")[0]
                 if mod in ("webui", "server"):
                     self.fail("review_sheet.py:%s 不允许导入 %s" % (node.lineno, node.module))
+
+    def test_contracts_stage_status_covers_manifest_and_missing(self):
+        """contracts.StageStatus 必须覆盖 manifest.STATUSES 及无记录时的 'missing'。"""
+        import contracts
+        import manifest
+
+        allowed = set(typing.get_args(contracts.StageStatus))
+        self.assertTrue(set(manifest.STATUSES).issubset(allowed))
+        with tempfile.TemporaryDirectory() as td:
+            self.assertIn(manifest.stage_status(td, "ocr"), allowed)
+            self.assertIn("missing", allowed)
 
 
 if __name__ == "__main__":

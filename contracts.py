@@ -10,7 +10,7 @@ from typing import Any, Literal, TypedDict
 Verdict = Literal["A", "B", "C", "?"]
 DecisionLevel = Literal["L0", "L1", "L2", "L3"]
 DecisionStatus = Literal["pending", "applied", "missing", "invalid"]
-StageStatus = Literal["ok", "degraded", "failed", "skipped", "running"]
+StageStatus = Literal["ok", "degraded", "failed", "skipped", "running", "missing"]
 TextLayerMode = Literal["verify", "only", "off"]
 OcrEngineChoice = Literal["auto", "mineru", "rapidocr"]
 PageBasis = Literal["file"]
