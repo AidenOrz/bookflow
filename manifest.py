@@ -37,6 +37,7 @@ import os
 from typing import Any
 
 import jsonio
+import runtime_guard
 
 SCHEMA = "bookflow.manifest"
 SCHEMA_VERSION = 1
@@ -125,6 +126,7 @@ def write(run_root: str, doc: dict[str, Any] | None) -> str:
     doc = dict(doc or {})
     doc["schema"] = SCHEMA
     doc["schema_version"] = SCHEMA_VERSION
+    runtime_guard.check_manifest_doc(doc)
     p = paths.manifest_path(run_root)
     d = os.path.dirname(os.path.abspath(p))
     os.makedirs(d, exist_ok=True)

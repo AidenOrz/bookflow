@@ -5,6 +5,8 @@ import json
 import os
 import sys
 import unittest
+import warnings
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -108,6 +110,46 @@ class TestRunnerSelectionAndOutput(unittest.TestCase):
         self.assertIn("diag-stdout-on-fail", f["stdout"])
         self.assertIn("diag-stderr-on-fail", f["stderr"])
         self.assertIn("boom", f["traceback"])
+
+
+class TestRuntimeGuardAndGate(unittest.TestCase):
+    def test_runtime_guard_strict_vs_non_strict(self):
+        import runtime_guard
+
+        with mock.patch.dict(os.environ, {"BOOKFLOW_STRICT": "1"}):
+            self.assertTrue(runtime_guard.is_strict())
+            with self.assertRaises(runtime_guard.BookflowInvariantError):
+                runtime_guard.invariant(False, "bad state", context="unit")
+
+        with mock.patch.dict(os.environ, {"BOOKFLOW_STRICT": "0"}):
+            self.assertFalse(runtime_guard.is_strict())
+            with warnings.catch_warnings(record=True) as rec:
+                warnings.simplefilter("always")
+                ok = runtime_guard.invariant(False, "bad state", context="unit")
+            self.assertFalse(ok)
+            self.assertTrue(any(issubclass(w.category, runtime_guard.BookflowInvariantWarning) for w in rec))
+
+    def test_runtime_guard_manifest_and_review_checks(self):
+        import runtime_guard
+
+        with mock.patch.dict(os.environ, {"BOOKFLOW_STRICT": "1"}):
+            runtime_guard.check_manifest_doc({"schema_version": 1, "stages": {"ocr": {"status": "ok"}}})
+            with self.assertRaises(runtime_guard.BookflowInvariantError):
+                runtime_guard.check_manifest_doc({"schema_version": 1, "stages": {"ocr": {"status": "bogus"}}})
+
+            runtime_guard.check_review_item("toc_overrides", {"action": "bind", "page": 2, "page_basis": "file"})
+            with self.assertRaises(runtime_guard.BookflowInvariantError):
+                runtime_guard.check_review_item("toc_overrides", {"action": "bind", "page": 2})
+
+            with self.assertRaises(runtime_guard.BookflowInvariantError):
+                runtime_guard.check_review_item("note_bindings", {"action": "bind", "body_page": 2})
+
+    def test_gate_and_no_strict_cli_flags(self):
+        args = test_run.parse_args(["--gate", "--json", "--no-strict", "-k", "lease"])
+        self.assertTrue(args.gate)
+        self.assertTrue(args.json)
+        self.assertTrue(args.no_strict)
+        self.assertEqual(args.keyword, ["lease"])
 
 
 if __name__ == "__main__":

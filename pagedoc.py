@@ -139,14 +139,17 @@ def check(doc: Any, path: str = "", strict: bool = True) -> list[str]:
     if sch not in (None, SCHEMA):
         probs.append("%s: schema 不是 %s 而是 %r" % (where, SCHEMA, sch))
     if sch == SCHEMA:
-        try:
-            v = int(ver)
-        except (TypeError, ValueError):
+        if ver is None or isinstance(ver, bool):
             probs.append("%s: schema_version 不是整数（%r）" % (where, ver))
         else:
-            if v != SCHEMA_VERSION:
-                probs.append("%s: schema_version=%d，本代码只认 %d"
-                             % (where, v, SCHEMA_VERSION))
+            try:
+                v = int(ver)
+            except (TypeError, ValueError):
+                probs.append("%s: schema_version 不是整数（%r）" % (where, ver))
+            else:
+                if v != SCHEMA_VERSION:
+                    probs.append("%s: schema_version=%d，本代码只认 %d"
+                                 % (where, v, SCHEMA_VERSION))
     return probs
 
 

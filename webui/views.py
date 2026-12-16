@@ -22,6 +22,7 @@ import lease as lease_mod  # noqa: E402
 import manifest as mf    # noqa: E402
 import paths             # noqa: E402
 import runs              # noqa: E402
+import runtime_guard     # noqa: E402
 from decisions_core.schema import is_active_pending, is_invalid  # noqa: E402
 
 from webui.jobs import BOOKFLOW, PY, _server_attr, preset_of  # noqa: E402
@@ -951,6 +952,8 @@ def save_toc_override(run_root, body):
                 raise ValueError("level 必须为正整数")
             new_item["level"] = body["level"]
 
+    if new_item is not None:
+        runtime_guard.check_review_item("toc_overrides", new_item)
     paths.review_dir(run_root, create=True)
     target = paths.toc_overrides_path(run_root)
     os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -986,6 +989,8 @@ def save_note_binding(run_root, body):
                     raise ValueError("%s 必须为字符串" % field)
                 new_item[field] = body[field]
 
+    if new_item is not None:
+        runtime_guard.check_review_item("note_bindings", new_item)
     paths.review_dir(run_root, create=True)
     target = paths.note_bindings_path(run_root)
     os.makedirs(os.path.dirname(target), exist_ok=True)

@@ -39,3 +39,6 @@
 __pycache__/
 *.pyc
 *.bak
+.mypy_cache/
+.hypothesis/
+.coverage

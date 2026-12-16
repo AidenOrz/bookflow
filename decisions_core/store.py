@@ -232,7 +232,7 @@ def counts(doc):
 # ---------------------------------------------------------------------------
 
 _THREAD_LOCKS_GUARD = threading.Lock()
-_THREAD_LOCKS = {}
+_THREAD_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _thread_lock_for(path):

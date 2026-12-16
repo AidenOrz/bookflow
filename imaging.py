@@ -10,6 +10,7 @@ import jsonio
 import page_id
 import pagedoc
 import paths
+import runtime_guard
 from bookflow_lib.sources import resolve_for_run
 from bookflow_lib.textlayer_ops import MINERU_DIRS, OCR_DIRS, TEXTLAYER_DIR
 from decisions_core.schema import page_path
@@ -53,6 +54,7 @@ def resolve_crop_dirs(run_root: str, *, prefer_src: str = "") -> tuple[tuple[str
             warn = "选源失败，已退回 textlayer_ops 常量顺序：%s" % (
                 res.error.splitlines()[0] if res.error else "选源失败"
             )
+            runtime_guard.warn_fallback("imaging.resolve_crop_dirs", warn)
             sys.stderr.write("警告：" + warn + "\n")
             fallback = MINERU_DIRS if res.uses_mineru else OCR_DIRS
             for dname in fallback:
@@ -66,6 +68,7 @@ def resolve_crop_dirs(run_root: str, *, prefer_src: str = "") -> tuple[tuple[str
         warn = "选源失败，已退回 textlayer_ops 常量顺序：%s" % (
             str(e).splitlines()[0] if str(e) else type(e).__name__
         )
+        runtime_guard.warn_fallback("imaging.resolve_crop_dirs", warn)
         sys.stderr.write("警告：" + warn + "\n")
         for dname in ("ocr_layout", "ocr_merged", "ocr_mineru", "ocr_text", "ocr_fix", "ocr"):
             if dname not in search_dirs:
@@ -196,23 +199,24 @@ def render_line_crop(
             pass
 
     if idx is not None and context:
-        left, right = 0, im_w
+        left: float = 0.0
+        right: float = float(im_w)
         for _a, _b, ln in ordered[max(0, idx - context):idx + context + 1]:
             try:
                 left = min(left, float(ln.get("x0") or 0))
                 right = max(right, float(ln.get("x1") or im_w))
             except (TypeError, ValueError):
                 continue
-        left = max(0, int(left) - 40)
-        right = min(im_w, int(right) + 40)
+        left_i = max(0, int(left) - 40)
+        right_i = min(im_w, int(right) + 40)
     else:
-        left = max(0, int(x0) - 40)
-        right = min(im_w, int(x1) + 40)
+        left_i = max(0, int(x0) - 40)
+        right_i = min(im_w, int(x1) + 40)
 
-    if right <= left or bot <= top:
+    if right_i <= left_i or bot <= top:
         return None, "裁剪区域为空"
 
-    crop = im.crop((left, top, right, bot))
+    crop = im.crop((left_i, top, right_i, bot))
     try:
         draw = ImageDraw.Draw(crop)
         ry0 = int(ly0) - top - pad
@@ -225,7 +229,8 @@ def render_line_crop(
         pass
     scale = 2 if crop.width < 900 else 1
     if scale > 1:
-        crop = crop.resize((crop.width * scale, crop.height * scale), Image.LANCZOS)
+        resampling = getattr(Image, "Resampling", Image).LANCZOS
+        crop = crop.resize((crop.width * scale, crop.height * scale), resampling)
     buf = io.BytesIO()
     crop.save(buf, format="PNG")
     return buf.getvalue(), ""
@@ -293,19 +298,19 @@ def page_png(run_root: str, page: Any, box: Any = None) -> tuple[bytes | None, s
     if not p or not os.path.exists(p):
         return None, "找不到页图"
     try:
-        im = Image.open(p)
+        im_out: Image.Image = Image.open(p)
     except OSError as e:
         return None, "打不开页图：%s" % e
     if box:
         try:
             b = [int(float(x)) for x in str(box).split(",")]
             if len(b) == 4:
-                im = im.crop((
+                im_out = im_out.crop((
                     max(0, b[0]), max(0, b[1]),
-                    min(im.width, b[2]), min(im.height, b[3]),
+                    min(im_out.width, b[2]), min(im_out.height, b[3]),
                 ))
         except (TypeError, ValueError):
             pass
     buf = io.BytesIO()
-    im.save(buf, format="PNG")
+    im_out.save(buf, format="PNG")
     return buf.getvalue(), ""
