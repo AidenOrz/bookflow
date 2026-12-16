@@ -195,6 +195,21 @@ class TestArchitectureInvariants(unittest.TestCase):
                         and isinstance(sub.func.value, ast.Name) and sub.func.value.id == "sys"):
                     self.fail("resolve_ocr_source:%s 不允许调用 sys.exit()" % sub.lineno)
 
+    def test_review_sheet_does_not_import_webui(self):
+        """单向分层守卫：CLI 工具 review_sheet.py 不得反向导入 webui 或 server。"""
+        src = _src_of("review_sheet.py")
+        tree = ast.parse(src, filename="review_sheet.py")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    if top in ("webui", "server"):
+                        self.fail("review_sheet.py:%s 不允许导入 %s" % (node.lineno, alias.name))
+            elif isinstance(node, ast.ImportFrom):
+                mod = (node.module or "").split(".")[0]
+                if mod in ("webui", "server"):
+                    self.fail("review_sheet.py:%s 不允许导入 %s" % (node.lineno, node.module))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,7 +16,6 @@ import manifest
 import page_id
 import paths
 
-from ._facade import facade
 from .textlayer_ops import (
     OCR_DIRS,
     TEXTLAYER_DIR,
@@ -164,7 +163,7 @@ def resolve_ocr_source(
     pages_dir = paths.pages_dir(work)
     want = ({page_id.page_no(f) for f in os.listdir(pages_dir) if f.lower().endswith(".png")} - {None}
             if os.path.isdir(pages_dir) else set())
-    dirs = tuple((active_dirs_fn or facade("active_dirs", active_dirs))(ns))
+    dirs = tuple((active_dirs_fn or active_dirs)(ns))
 
     msgs: list[str] = []
     warns: list[str] = []
@@ -440,7 +439,7 @@ def guard_disagree_source(a, src):
     if getattr(a, "ocr_src", ""):
         return True
     name = os.path.basename(os.path.normpath(src))
-    ov = facade("textlayer_overlap", textlayer_overlap)(a.work, name)
+    ov = textlayer_overlap(a.work, name)
     if ov is None or ov < TEXTLAYER_OVERLAP_MAX:
         return True
     if getattr(a, "force", False):
@@ -529,7 +528,7 @@ def guard_pdf_identity(a):
         print("  " + "!" * 68)
         print("  PDF 内容已更换（%s -> %s），按 %s 作废旧派生产物"
               % (old_sha[:12], new_sha[:12], why))
-        for line in facade("invalidate_for_new_pdf", invalidate_for_new_pdf)(a.work):
+        for line in invalidate_for_new_pdf(a.work):
             print("    作废 %s" % line)
         if new_run:
             doc = manifest.read(a.work)

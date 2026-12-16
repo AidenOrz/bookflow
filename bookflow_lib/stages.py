@@ -158,7 +158,7 @@ def stage_render(a):
 
 def stage_textlayer(a):
     """抽取 PDF 自带文字层 -> <work>/ocr_text/（不跑 OCR）。"""
-    facade("check_pdftotext", check_pdftotext)()
+    check_pdftotext()
     if not getattr(a, "pdf", ""):
         sys.exit("textlayer 阶段需要 --pdf")
     pdf = os.path.realpath(a.pdf)
@@ -334,7 +334,7 @@ def _merge_keep_status(old_doc, new_doc):
 def stage_verify_guarded(a):
     """all 流程里的交叉验证：**失败也不能挡住出书**。"""
     try:
-        facade("stage_verify", stage_verify)(a)
+        stage_verify(a)
     except SystemExit as e:
         msg = e.code if isinstance(e.code, str) else str(e.code)
         print("  " + "!" * 68)
@@ -476,7 +476,7 @@ def stage_layout(a):
     facade("ensure_textlayer_coverage", ensure_textlayer_coverage)(a)
     src = facade("ocr_dir", ocr_dir)(a)
     if not getattr(a, "ocr_src", "") and os.path.basename(os.path.normpath(src)) == "ocr_layout":
-        dirs = tuple(d for d in facade("active_dirs", active_dirs)(a) if d != "ocr_layout")
+        dirs = tuple(d for d in active_dirs(a) if d != "ocr_layout")
         for name in dirs:
             cand = os.path.join(paths.work_dir(a.work), name)
             if os.path.isdir(cand) and [f for f in os.listdir(cand) if f.endswith(".json")]:
@@ -610,7 +610,7 @@ def stage_disagree(a):
     facade("check_dict", check_dict)()
     out = paths.report_dir(a.work, create=True)
     src = facade("ocr_dir", ocr_dir)(a)
-    facade("guard_disagree_source", guard_disagree_source)(a, src)
+    guard_disagree_source(a, src)
     alt_name = getattr(a, "ocr_alt", "") or ""
     if not alt_name:
         for cand in ("ocr_win", "ocr_tess", "ocr_alt"):
@@ -765,7 +765,7 @@ def stage_decisions(a):
 def stage_decisions_guarded(a):
     """all 流程中 audit 后自动收敛候选到 review/decisions.json（失败仅告警，绝不阻塞 epub）。"""
     try:
-        da = facade("build_args", build_args)(
+        da = build_args(
             work=a.work,
             ocr_src=getattr(a, "ocr_src", ""),
             text_layer=getattr(a, "text_layer", "verify"),
@@ -912,7 +912,7 @@ def stage_apply(a):
         if mineru:
             restored["ocr_src"] = src_arg
         layout_rebuilt = False
-        build_args_fn = facade("build_args", build_args)
+        build_args_fn = build_args
 
         def _run_then():
             nonlocal layout_rebuilt
@@ -952,7 +952,7 @@ def stage_apply(a):
                 elif st_name == "audit":
                     print("  -> 后继阶段：audit", flush=True)
                     aa = build_args_fn(**restored)
-                    stage_manifest.stage(work, "audit", lambda: facade("stage_audit", stage_audit)(aa))
+                    stage_manifest.stage(work, "audit", lambda: stage_audit(aa))
                     then_results.append({"stage": "audit", "status": "ok"})
                 else:
                     sys.exit("apply --then 不支持的阶段：%s（支持 layout/md/epub/audit）" % st_name)
