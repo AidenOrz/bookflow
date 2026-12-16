@@ -884,5 +884,18 @@ def serve(host="127.0.0.1", port=0, open_browser=True):
     return 0
 
 
+# 兼容 `from webui import server` 与 `sys.path.insert(..., "webui"); import server`：
+# 两种导入路径必须共享同一个模块对象，避免出现两份独立 ROOT/HUB 状态导致跨模块分叉。
+_this_mod = sys.modules.get(__name__)
+if _this_mod is not None:
+    if __name__ == "webui.server":
+        sys.modules.setdefault("server", _this_mod)
+    elif __name__ == "server":
+        sys.modules.setdefault("webui.server", _this_mod)
+        _pkg = sys.modules.get("webui")
+        if _pkg is not None and not hasattr(_pkg, "server"):
+            setattr(_pkg, "server", _this_mod)
+
+
 if __name__ == "__main__":
     serve()

@@ -175,3 +175,16 @@ bookflow 的 `doctor` / `requirements.txt` 都不包含它——缺失不影响�
 - **装包必须用清华源**。实测同一台机器：阿里云 0.16 MB/s（装到一半卡死），清华 11.9 MB/s。
 - **`-v true` 会让 MinerU 报 `失败=1`、退出码 1，但产物是好的**（`true` 被当成输入文件）。看产物，不看退出码。
 - **6 GB 显存同时只能跑一本**。实测单本稳定占 3.1~3.3 GB；并行第二本会爆显存。
+
+---
+
+## 7. 开发与测试可选工具（不进 `requirements.txt`）
+
+主运行链保持纯标准库（除 §1 必需 OCR/图像依赖），以下工具仅供开发期静态检查、属性测试与浏览器 E2E 自测使用，**缺省不影响 `bookflow` 运行与出书**：
+
+| 工具 / 环境 | 用途 | 缺失时降级行为 |
+|---|---|---|
+| `mypy`（配合仓库根目录 `mypy.ini`） | 静态类型检查核心契约与边界模块（`tests/run.py --gate` 首关） | 若环境未安装 `mypy`，`--gate` 跳过该检查项；Windows 上建议用 `python -m mypy --config-file mypy.ini ...` 调用，避免部分 `mypy.exe` 启动器的 DLL 重定位问题 |
+| `hypothesis` | 属性测试与有状态协同机测试（`tests/test_property_invariants.py`） | 仅影响对应属性测试文件；无依赖时相关测试跳过 |
+| `playwright` + 本机 Edge/Chromium | WebUI 5 路由无头浏览器 E2E 冒烟测试（`tests/test_webui_e2e.py`，标记 `@slow("e2e")`） | 未安装 `playwright` 或浏览器不可启动时自动跳过（注意：在受限沙箱管道中无头启动 Edge 可能失败，完整 E2E 需允许子进程通信的权限运行） |
+| Node.js（`node --check`） | 递归语法检查 `webui/static/js/**/*.js`（`tests/run.py --gate` 必跑项之一） | `test_webui_js` / `--gate` 在缺少 `node` 时会跳过对应语法校验 |

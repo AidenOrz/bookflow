@@ -203,6 +203,21 @@ class TestBuildArgvAndHub(unittest.TestCase):
         ):
             self.assertIsNone(ws.RE_PAGE_PROGRESS.search(noise), noise)
 
+    def test_webui_server_import_aliases_share_single_module(self):
+        """`from webui import server` 与 `import server` 必须共享同一个模块对象。"""
+        from webui import jobs as wj
+        from webui import server as mod_pkg
+        import server as mod_flat
+
+        self.assertIs(mod_pkg, mod_flat)
+        old_root = mod_flat.ROOT
+        try:
+            sentinel = os.path.join(ROOT, ".tmp-alias-sentinel")
+            mod_flat.ROOT = sentinel
+            self.assertEqual(wj._server_attr("ROOT", None), sentinel)
+        finally:
+            mod_flat.ROOT = old_root
+
 
 class TestWebuiShellFast(unittest.TestCase):
     def setUp(self):

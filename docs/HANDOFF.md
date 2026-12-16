@@ -19,9 +19,23 @@
    - 将 `webui/server.py:_run_api()`（397 行）拆分为声明式路由映射与分组 handler，并提取共享 `_conflict_response` 与 `_resolve_rule_scope_and_ocr`。
    - 将 `layout/assemble.py:assemble()` 拆瘦为 `AssembleInput` + `_build_heading_index` / `_build_note_buckets` / `_should_start_new_para`（保持 13 参数原签名与逐字节输出不变）。
    - 清理 `bookflow_lib/` 中未被测试 patch 的 10 处多余 `facade()` 反射，在 `_facade.py` 集中说明保留的测试兼容性钩子。
-4. **阶段 4（P2-B）—— 前端拆分、文档同步与全量验收**：
+4. **阶段 4（P2-B，提交 `c2638ff`）—— 前端拆分、文档同步与全量验收**：
    - 将 `webui/static/js/output.js`（1420 行）拆分为协调器 + `webui/static/js/output/{markdown,gallery,toc_notes,report}.js` 四个原生 ES 子模块，升级 `tests/test_webui_js.py` 覆盖全集安全扫描与子模块纯函数探测。
-   - 全量验收：递归 `node --check` 0 错、`bench.py --fixture --json` `validate_errors: 0` 且 `book_md_sha256 = 464d67fc17ce6af079cb5342ece447ce6e3904f83c4e8eae624e7e116803ee91` 与改造前逐字节一致、`python tests/run.py --all`（`E:\ocr-venv\Scripts\python.exe`）**695 passed, 0 failed, 0 errors, 0 skipped**（`fast=533 | slow=162`）。
+   - 补丁 `fix(contracts)`（`cf3a146`）：为 `contracts.StageStatus` 补充 `"missing"` 合法阶段状态并覆盖契约不变量。
+
+### 动态测试、静态类型与运行时检测落地（同分支续做）
+
+在架构硬化之上落地三阶段自动化防护网：
+
+1. **阶段 A（提交 `f5d3715`）—— 运行时严格守卫、`mypy` 类型门禁与零依赖增量覆盖率**：
+   - 新增 [runtime_guard.py](../runtime_guard.py)（由 `BOOKFLOW_STRICT=1` 控制：`check_pagedoc`/`check_decisions_doc`/`check_manifest_doc`/`check_review_item`/`warn_fallback`），并接入 `pagedoc.py`、`decisions_core/store.py`、`manifest.py`、`imaging.py` 与 `webui/views.py`；生产默认 `0` 不破坏既有容错，测试默认开启。
+   - 新增 [mypy.ini](../mypy.ini) 覆盖核心边界模块，修复 `pagedoc.py`/`decisions_core/store.py`/`imaging.py` 6 处静态类型隐患（`python -m mypy --config-file mypy.ini` 0 error）。
+   - 新增 [tools/diff_cov.py](../tools/diff_cov.py)（基于 stdlib `trace` 计算相对 git 基线的增量变更行覆盖率）；升级 `tests/run.py` 默认开启 `BOOKFLOW_STRICT=1` + `ResourceWarning` 升格错误（支持 `--no-strict`），并新增 `--gate` 串联 `mypy`、`node --check`、`bench.py --fixture` 与 `--fast`。
+2. **阶段 B（提交 `7a0ba5a`）—— `hypothesis` 属性测试与状态机测试**：
+   - 新增 `tests/test_property_invariants.py`：检验 `apply_decisions.plan()` 幂等与坐标防越界不变量、`DecisionsMachine`（`RuleBasedStateMachine` 覆盖 `submit` / `acquire` / `force` / `release` / 改判升级 `L3` / `apply_group_verdict` / `merge` 不丢已裁决等时序约束）以及 `layout/toc.resolve_page_binding()` 跨口径绑定保护。
+3. **阶段 C（当前）—— Playwright 无头浏览器 E2E 冒烟与文档同步**：
+   - 新增 `tests/test_webui_e2e.py`（`@slow("e2e")`）：基于 `sample_book` 夹具在临时工作区生成 `book.md`/`report.json`/`epub`/裁决表并拉起本地 `ThreadingHTTPServer`，用无头 Edge 验证 `#/tasks`、`#/task/runs/sample_book`、`#/task/runs/sample_book/proofread`（含「标点空白」空态与三栏恢复）、`#/task/runs/sample_book/output`（统计/目录/画廊三栏弹窗/Markdown 切换）与 `#/new` 五大核心路由，强制零 `pageerror`、零 `console.error`、零 HTTP >= 500。
+   - 同步更新 `docs/architecture.md`、`docs/ENVIRONMENT.md` 与本文件；门禁命令详见 `tests/run.py --gate`、`tests/run.py --all` 与 `tools/diff_cov.py --base main -- --fast`。
 
 ## 2026-12-14：审阅报告 23 项修复收口（分支 `feat/mineru-standard-adapter`）
 
