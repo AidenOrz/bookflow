@@ -1,6 +1,27 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-14
+更新时间：2026-12-16
+
+## 2026-12-16：架构硬化与可维护性全量改造（分支 `refactor/architecture-hardening`）
+
+针对「新加功能反复引发跨模块分叉与非预期回归」的六个结构性根因，按 P0/P1/P2 分 4 个独立提交落地改造（对外 CLI / JSON / WebUI HTTP 契约 100% 兼容）：
+
+1. **阶段 1（P0，提交 `0d49d89`）—— 三大单一事实源落地**：
+   - **页号/路径统一（`page_id.py`）**：收口 `page_no`、`file_page_no`、`page_name`、`norm_page_name`、`page_jsons`、`page_json_path`、`page_image_path`、`page_image_index`，原散落在 `textlayer_ops.py`、`decisions_core/schema.py`、`layout/toc.py`、`status.py`、`runs.py`、`repair.py`、`run_layout.py`、`make_review.py`、`webui/crops.py` 的实现全部委托至 `page_id.py`。
+   - **裁决状态机谓词（`decisions_core/schema.py`）**：新增 `HUMAN_PROTECTED_STATUSES`、`is_invalid()`、`is_human_protected()`、`is_active_pending()`、`is_locatable()` 并在 `decisions.py` 导出；替换 `collab.py`、`stages.py`、`runs.py`、`status.py`、`views.py`、`apply_decisions.py` 的散落手写判断。
+   - **纯函数选源器（`bookflow_lib/sources.py`）**：新增 `SourceResolution`、`resolve_ocr_source()`（零 `print`/`sys.exit`）、`resolve_for_run()`（自动继承 `manifest.params.text_layer` 与 `ocr_engine`，保留 `is_error_fallback` 严防 `--text-layer only` 缺页时越界偷读其他源，同时兼容测试对 `bookflow.ocr_dir` 的 patch）；同步消除 `status._chosen_source()`、`webui/views._bf_args/_apply_target()`、`webui/server.py` rule 接口、`webui/crops.py` 的选源分叉。
+2. **阶段 2（P1，提交 `84ce833`）—— 边界契约、入口归一化与自动化门禁**：
+   - 新增 `contracts.py`（纯标准库 `TypedDict`/`Literal`），定义页级 JSON、裁决表、`manifest.json` 与人工覆盖件数据结构；为核心边界模块补充类型注解。
+   - 新增 `pagedoc.producer_name()` / `pagedoc.page_has_confidence()`（无 `has_confidence` 的历史 MinerU 页 JSON 自动判 `False`，`qa.py` 已切换调用）、`manifest.read_params()`；`stages._merge_keep_status()` 的 `invalid` 分支补全保留 `occ`/`need_line_confirm`/`bound_text`。
+   - 新增 `tests/test_invariants.py::TestArchitectureInvariants`（状态机谓词、OCR 目录硬编码、`resolve_ocr_source` 无 `print`/`sys.exit` 守卫）与 `tests/test_source_consistency.py`（5 入口 2×3×2 选源一致性矩阵 + 负向防泄漏反例；真实抓出并修复 `resolve_for_run` 传入 `ocr_engine` 跳过 `md_src_explicit` 的分叉）。
+3. **阶段 3（P2-A，提交 `3b778e4`）—— 后端解环与热点拆瘦**：
+   - 新增 `imaging.py`（零 `webui` 依赖），将 `crop_png` 拆为 `safe_rel` / `resolve_crop_dirs` / `find_line_for_crop` / `render_line_crop` / `crop_png` / `page_png`，`webui/crops.py` 变为薄壳，`review_sheet.py` 移除 `_server()` 逆向导入（`test_invariants.py` 已加单向分层守卫）。
+   - 将 `webui/server.py:_run_api()`（397 行）拆分为声明式路由映射与分组 handler，并提取共享 `_conflict_response` 与 `_resolve_rule_scope_and_ocr`。
+   - 将 `layout/assemble.py:assemble()` 拆瘦为 `AssembleInput` + `_build_heading_index` / `_build_note_buckets` / `_should_start_new_para`（保持 13 参数原签名与逐字节输出不变）。
+   - 清理 `bookflow_lib/` 中未被测试 patch 的 10 处多余 `facade()` 反射，在 `_facade.py` 集中说明保留的测试兼容性钩子。
+4. **阶段 4（P2-B）—— 前端拆分、文档同步与全量验收**：
+   - 将 `webui/static/js/output.js`（1420 行）拆分为协调器 + `webui/static/js/output/{markdown,gallery,toc_notes,report}.js` 四个原生 ES 子模块，升级 `tests/test_webui_js.py` 覆盖全集安全扫描与子模块纯函数探测。
+   - 全量验收：递归 `node --check` 0 错、`bench.py --fixture --json` `validate_errors: 0` 且 `book_md_sha256 = 464d67fc17ce6af079cb5342ece447ce6e3904f83c4e8eae624e7e116803ee91` 与改造前逐字节一致、`python tests/run.py --all`（`E:\ocr-venv\Scripts\python.exe`）**695 passed, 0 failed, 0 errors, 0 skipped**（`fast=533 | slow=162`）。
 
 ## 2026-12-14：审阅报告 23 项修复收口（分支 `feat/mineru-standard-adapter`）
 

@@ -16,8 +16,9 @@
   - 混血目录（如 `ocr_text` 含文字层 + OCR 补齐页）必须**逐页统计** `producer`，不可抽样前几页。
 - **凡写盘必须排在布局判定之后**：`is_tiered()` 只认 `work/report/review` 三目录，不认 `manifest.json`；任何写 `commands.jsonl` 或落盘操作必须在 `ensure_tiered()` 之后，防止把新目录或 `flat` 目录判错。
 - **CLI 是唯一事实源，WebUI 只做薄壳转发**：重跑阶段必须从 `manifest.params` 与 `manifest.input` 恢复参数（排除 `force`/`new_run` 一次性意图），禁止在 WebUI 复制执行流、状态判断或裁图坐标逻辑。
-- **正常选源与异常兜底严格分离**：`crops.py` 等消费方正常路径必须只查 `chosen` + `active_dirs(args)`（`text_layer != "only"` 时允许补充非文字层引擎目录 `ocr_mineru`，按精确坐标 `<= 0.05` 优先匹配防跨源误撞），严禁无条件追加全量 `OCR_DIRS` 击穿 `--text-layer only/off` 隔离；仅在选源抛出异常时启用常量兜底并透出 `X-Crop-Warning` 告警。
-- **去重书页码统一走 `file_page_no`，新旧人工件以 `page_basis` 分界**：对外页码统一按文件名 `p-NNN.png` 提取真实文件页号，页名无法解析时置 `None` 并在 `review_warnings` 留痕（不猜 `idx+1`）；WebUI 写入 `toc_overrides`/`note_bindings` 必带 `page_basis: "file"`，无标识旧件若与 `idx+1` 指向冲突则落 `unapplied` 交给人看。
+- **选源纯函数化与五入口一致性**：正文选源唯一事实源是 `bookflow_lib.sources.resolve_ocr_source()` / `resolve_for_run()`（返回结构化 `SourceResolution`，禁止 `print`/`sys.exit` 副作用）；CLI `ocr_dir()`、`status._chosen_source()`、`webui/views._apply_target()`、`imaging.resolve_crop_dirs()`、`review_sheet` 全部同源并经 `tests/test_source_consistency.py` 矩阵回归守卫。
+- **正常选源与异常兜底严格分离**：`imaging.resolve_crop_dirs` 等消费方正常路径只查 `resolve_for_run` 返回的 `chosen` + `candidates`（`text_layer != "only"` 时允许补充非文字层引擎目录 `ocr_mineru`，按精确坐标 `<= 0.05` 优先匹配防跨源误撞），严禁无条件追加全量 `OCR_DIRS` 击穿 `--text-layer only/off` 隔离；仅在选源抛出非预期异常（`is_error_fallback=True`）时启用常量兜底并透出 `X-Crop-Warning` 告警。
+- **去重书页码与路径统一走 `page_id`**：页号/严格文件页号（`file_page_no`）/补零页图与 JSON 查找全部收敛至 `page_id.py`（禁止各模块手写正则）；对外页码统一按文件名 `p-NNN.png` 提取真实文件页号，页名无法解析时置 `None` 并在 `review_warnings` 留痕（不猜 `idx+1`）；WebUI 写入 `toc_overrides`/`note_bindings` 必带 `page_basis: "file"`，无标识旧件若与 `idx+1` 指向冲突则落 `unapplied` 交给人看。
 
 ---
 
@@ -58,7 +59,7 @@
   - `POST /decisions` 与规则写盘必须携带 `base_revision`（缺失直接 400，不一致返回 409 且前端不清空本地未提交判定）；`apply_decisions.writeback()` 在文件锁内必须重新读盘再叠加 `status`。
   - 合并候选（`_merge_keep_status`）无条件继承 `by`/`at`/`history`/`level=L3`/`conflict_locked`；L3 首次锁定事件仅上报一次。
   - 可选字段（`occ`/`by`/`at`/`history`/`lease` 等）缺失时不补 `null`，确保零改动写盘逐字节幂等；同行多列用 `page@y0#n` 去重主键。
-- **新增 `status` 枚举必同步五处**：`decisions_core/schema.STATUSES`、`_merge_keep_status()`（`_HUMAN_STATUSES`）、`runs.pending_decisions()`、`webui/views.decisions_view()`、`status._decisions()` 必须同步，否则标记失效或新状态会在合并/统计中复活或卡死徽标。
+- **裁决 `status` 语义统一收口到 `decisions_core/schema.py`**：外部模块严禁再手写 `status != "invalid"` 或重复定义 `("applied", "missing", "invalid")` 白名单，一律调用 `schema.is_invalid()`、`schema.is_human_protected()`、`schema.is_active_pending()`、`schema.is_locatable()`（由 `tests/test_invariants.py::TestArchitectureInvariants` AST 守卫强制拦截）。
 - **回填遵循 `page_path()` 与整行覆盖**：生成端与回填端共用补零容错路径，默认 dry-run + 时间戳备份落在 `work/.backup/`。
 
 ---
