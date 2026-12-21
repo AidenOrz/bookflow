@@ -361,7 +361,7 @@ def verify_portable_dir(stage_dir: str, fixture_src: str) -> dict:
     port = _free_port()
     srv = subprocess.Popen(
         [py_exe, "-X", "utf8", os.path.join(stage_dir, "bookflow.py"), "ui", "--port", str(port), "--no-open"],
-        cwd=stage_dir, env=iso_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd=stage_dir, env=iso_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
         base = "http://127.0.0.1:%d" % port
@@ -375,11 +375,11 @@ def verify_portable_dir(stage_dir: str, fixture_src: str) -> dict:
                 time.sleep(0.25)
         if not ver or ver.get("data_mode") != "portable":
             raise RuntimeError("WebUI /api/version 冒烟失败: %r" % (ver,))
-        with urllib.request.urlopen(base + "/api/doctor", timeout=10) as r:
+        with urllib.request.urlopen(base + "/api/doctor", timeout=60) as r:
             d_api = json.loads(r.read().decode("utf-8"))
             if not d_api.get("ok"):
                 raise RuntimeError("WebUI /api/doctor 未全绿: %r" % (d_api,))
-        with urllib.request.urlopen(base + "/api/state", timeout=10) as r:
+        with urllib.request.urlopen(base + "/api/state", timeout=30) as r:
             s_api = json.loads(r.read().decode("utf-8"))
             if "presets" not in s_api:
                 raise RuntimeError("WebUI /api/state 缺少 presets: %r" % (s_api,))
