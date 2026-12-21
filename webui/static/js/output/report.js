@@ -10,7 +10,7 @@ export const QA_LEVEL = {
   info: { label: "提示", cls: "badge-neutral" }
 };
 
-// 质检问题的类型名 -> 人话（与后端 qa.py 及 docs/AGENT_CONTRACT.md 对齐）。
+// 质检问题的类型名 -> 人话（与后端 qa.py 及 agent.md 对齐）。
 export const QA_KIND_LABELS = {
   EMPTY_PAGE: "整页无文字", SPARSE_PAGE: "页面过空", SHORT_LINE: "可疑短行",
   LOW_SCORE: "低可信度行", SHORT_PARA: "过短段落", NO_END_PUNCT: "段末无标点",

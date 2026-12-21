@@ -44,7 +44,7 @@ import paths  # noqa: E402
 import stdio  # noqa: E402
 
 RUNTIME_DIRS = ("bookflow_lib", "decisions_core", "layout", "webui", "assets")
-ROOT_META_FILES = ("pyproject.toml", "requirements.txt", "LICENSE", "README.md")
+ROOT_META_FILES = ("README.md", "agent.md", "bookflow.env.example", "pyproject.toml", "requirements.txt", "LICENSE")
 EXCLUDE_DIR_NAMES = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".hypothesis", "tests", "tools"}
 EXCLUDE_EXTS = (".pyc", ".pyo", ".pyd.tmp")
 
@@ -118,27 +118,22 @@ if not exist "%PY%" (
 exit /b %ERRORLEVEL%
 """
 
-README_ZH = """Bookflow Windows 绿色便携版 使用说明
-========================================
-
-1. 启动方式
-   - 双击 Bookflow.vbs：无黑框后台启动，并自动以独立应用窗口打开工作台（优先 Edge / Chrome）。
-   - 双击 Bookflow.bat：带控制台窗口启动，方便查看运行日志与排障信息。
-   - 命令行高级用法：在当前目录运行 Bookflow-CLI.bat doctor 或 Bookflow-CLI.bat --help。
-
-2. 数据与版权安全
-   - 本软件全部流程在本机离线运行，不会向任何远程服务器上传 PDF、页面或文本。
-   - 书籍输入、工作区与导出的 EPUB 默认保存在本目录的 data\\ 子目录下（移动整个文件夹即可带走全部数据）。
-   - 若将程序放到只读目录（例如 C:\\Program Files），会自动改存到 %LOCALAPPDATA%\\Bookflow。
-
-3. 大文件导入建议
-   - 网页上传默认支持最大 2048 MiB 的 PDF（流式落盘，不会占满内存）。
-   - 超过 500 MiB 的高清扫描书推荐在「新建任务」页直接填写本机 PDF 路径，导入更快。
-
-4. 常见问题
-   - 首次打开请先看顶栏自检胶囊是否全部正常；或运行 Bookflow-CLI.bat doctor 查看详情。
-   - 若构建包未预置 OCR 模型，首次运行 OCR 时会自动联网下载模型到本地缓存，后续可完全离线使用。
-   - Windows SmartScreen 若提示未知发布者，确认压缩包来自可信 Release 且 SHA256 与 SHA256SUMS.txt 一致后继续。
+CREATE_SHORTCUT_VBS = """Option Explicit
+Dim shell, fso, root, desktop, lnk, ico
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+root = fso.GetParentFolderName(WScript.ScriptFullName)
+desktop = shell.SpecialFolders("Desktop")
+Set lnk = shell.CreateShortcut(desktop & "\\Bookflow.lnk")
+lnk.TargetPath = root & "\\Bookflow.vbs"
+lnk.WorkingDirectory = root
+ico = root & "\\assets\\bookflow.ico"
+If fso.FileExists(ico) Then
+    lnk.IconLocation = ico & ", 0"
+End If
+lnk.Description = "Bookflow 本地扫描 PDF → EPUB 3.0 工作台"
+lnk.Save
+MsgBox "已在桌面创建 Bookflow 快捷方式。", 64, "Bookflow"
 """
 
 
@@ -215,8 +210,8 @@ def stage_app_files(src_root: str, stage_dir: str) -> None:
         f.write(BOOKFLOW_VBS)
     with open(os.path.join(stage_dir, "Bookflow-CLI.bat"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(BOOKFLOW_CLI_BAT)
-    with open(os.path.join(stage_dir, "使用说明.txt"), "w", encoding="utf-8", newline="\r\n") as f:
-        f.write(README_ZH)
+    with open(os.path.join(stage_dir, "创建桌面快捷方式.vbs"), "w", encoding="utf-16") as f:
+        f.write(CREATE_SHORTCUT_VBS)
 
 
 def _download_file(url: str, dst: str) -> str:

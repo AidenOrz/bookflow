@@ -63,13 +63,21 @@ class TestBuildPortableWin(unittest.TestCase):
                 "Bookflow.bat",
                 "Bookflow.vbs",
                 "Bookflow-CLI.bat",
-                "使用说明.txt",
+                "创建桌面快捷方式.vbs",
+                "README.md",
+                "agent.md",
+                "bookflow.env.example",
                 "bookflow.py",
                 "pyproject.toml",
                 "webui/static/index.html",
+                "webui/static/favicon.ico",
+                "webui/static/favicon.svg",
+                "webui/static/manifest.webmanifest",
                 "assets/style.css",
+                "assets/bookflow.ico",
             ):
                 self.assertIn(prefix + must_have, names, f"zip 缺少必需文件 {must_have}")
+            self.assertNotIn(prefix + "使用说明.txt", names, "旧简化版使用说明.txt 应已合并到 README.md")
 
             for name in names:
                 rel = name[len(prefix):]
