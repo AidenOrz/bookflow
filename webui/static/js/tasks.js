@@ -24,6 +24,14 @@ function failedStages(run) {
 
 // 状态徽标：已出成品 = 绿；有失败阶段 = 红；否则灰
 function statusBadge(run) {
+  const act = run && run.active_job;
+  if (act && act.status === "running") {
+    const st = act.cur_stage ? (STAGE_LABELS[act.cur_stage] || act.cur_stage) : "准备中";
+    return el("span", {
+      class: "badge badge-accent",
+      title: "正在执行：" + st + (act.last_line ? " — " + act.last_line : "")
+    }, "运行中 · " + st);
+  }
   if (run && run.has_epub) {
     return el("span", {
       class: "badge badge-ok",
@@ -57,7 +65,8 @@ function taskCard(run, navigate) {
   const p = run.progress || {};
   const done = Number(p.done || 0);
   const total = Number(p.total || STAGES.length);
-  const href = taskHref(run.id);
+  const act = run && run.active_job;
+  const href = taskHref(run.id) + (act && act.job_id ? "?job=" + encodeURIComponent(act.job_id) : "");
 
   const card = el("article", {
     class: "card tk-card",

@@ -229,12 +229,13 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in path.split("/") if p]
 
         if parts == ["api", "state"] and method == "GET":
+            items = [self._attach_jobs(r["id"], dict(r)) for r in runs.all_summaries(ROOT)]
             return _json(self, {
                 "version": API_VERSION,
                 "cwd": ROOT,
                 "presets": PRESETS,
                 "runnable": list(RUNNABLE),
-                "runs": runs.all_summaries(ROOT),
+                "runs": items,
             })
 
         if parts == ["api", "version"] and method == "GET":
@@ -368,6 +369,13 @@ class Handler(BaseHTTPRequestHandler):
         return _err(self, "没有这个接口：%s /api/runs/%s/%s" % (
             method, rid, "/".join(rest)), 404)
 
+    def _attach_jobs(self, rid, obj):
+        act = HUB.running_of(rid)
+        last = HUB.last_of(rid)
+        obj["active_job"] = act.snapshot() if act else None
+        obj["last_job"] = last.snapshot() if last else None
+        return obj
+
     def _api_run_stage(self, rid, root, stage):
         if stage not in RUNNABLE:
             return _err(self, "未知阶段：%s（可选 %s）" % (stage, "/".join(RUNNABLE)), 400)
@@ -377,20 +385,30 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return _err(self, "请求体必须是 JSON 对象", 400)
         explicit = dict(body.get("params") or {})
-        for k in ("from_", "from", "merge", "with_dual", "ocr_alt", "ocr_src", "only", "out",
+        for k in ("ocr_engine", "from_", "from", "merge", "with_dual", "ocr_alt", "ocr_src", "only", "out",
                   "pages", "dst", "lang", "psm", "tessdata", "limit_pages", "force"):
             if k in body and k not in explicit and body[k] is not None:
                 explicit[k] = body[k]
         if "from" in explicit and "from_" not in explicit:
             explicit["from_"] = explicit.pop("from")
         params = restore_params(root, explicit)
+        eng = params.get("ocr_engine")
+        if eng not in (None, "") and eng not in ("auto", "mineru", "rapidocr"):
+            return _err(self, "不支持的 ocr_engine：%r（仅支持 auto / mineru / rapidocr）" % (eng,), 400)
         inp = restore_input(root)
         pdf = body.get("pdf") or inp["pdf"]
+        if stage == "all" and not (pdf and os.path.isfile(pdf)):
+            return _err(self, "找不到源 PDF，无法续跑/重跑全流程：%s" % (pdf or "（空）"), 400)
         argv = build_argv(root, [stage], params, pdf=pdf,
                           title=body.get("title") or inp["title"],
                           author=body.get("author") or inp["author"],
                           publisher=body.get("publisher") or inp["publisher"])
-        job_stages = ["ocr2", "disagree", "decisions"] if (stage == "decisions" and params.get("with_dual")) else [stage]
+        if stage == "all":
+            job_stages = ["all"]
+        elif stage == "decisions" and params.get("with_dual"):
+            job_stages = ["ocr2", "disagree", "decisions"]
+        else:
+            job_stages = [stage]
         j = HUB.start(rid, argv, job_stages)
         return _json(self, {"job_id": j.id, "resolved": params,
                             "argv": argv[2:]})
@@ -556,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
         st = status_mod.book_status(root, repo=ROOT)
         if st is None:
             return _err(self, "找不到 run：%s" % rid, 404)
-        return _json(self, st)
+        return _json(self, self._attach_jobs(rid, dict(st)))
 
     def _api_collab_get(self, root):
         doc, p_dec = _load_decisions(root)
@@ -836,10 +854,20 @@ class Handler(BaseHTTPRequestHandler):
         q = queue.Queue(maxsize=2000)
         with job.lock:
             replay = list(job.lines[-SSE_REPLAY:])
+            cur_state = {
+                "stage": job.cur_stage,
+                "status": "running",
+                "percent": job.cur_percent,
+                "eta_seconds": None,
+                "page": job.cur_page,
+                "total": job.cur_total,
+            } if (job.status == "running" and job.cur_stage) else None
             job.subs.append(q)
         try:
             for line in replay:
                 self._sse("log", {"t": _now(), "stage": job.stage_hint(line), "line": line})
+            if cur_state is not None:
+                self._sse("stage", cur_state)
             if job.status != "running":
                 self._sse("job", {"job_id": job.id, "status": job.status, "rc": job.rc})
                 return

@@ -821,8 +821,12 @@ export function mount(ctx) {
       const res = await createRun(payload);
       if (!ctx.alive()) return;
       const runId = res.run_id || payload.book_id;
+      const jid = res && res.job_id ? String(res.job_id) : "";
+      try { await ctx.loadState(true); } catch (e) { /* 刷新失败仍跳转，由进度页兜底 */ }
+      if (!ctx.alive()) return;
       toast("任务已创建，开始处理", "success");
-      const href = "#/task/" + String(runId).split("/").map(encodeURIComponent).join("/");
+      const href = "#/task/" + String(runId).split("/").map(encodeURIComponent).join("/")
+        + (jid ? "?job=" + encodeURIComponent(jid) : "");
       ctx.navigate(href);
     } catch (err) {
       if (!ctx.alive()) return;

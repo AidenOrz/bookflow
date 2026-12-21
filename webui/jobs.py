@@ -35,7 +35,7 @@ PRESETS = [
                 "no_layout": False, "limit_pages": 20}},
 ]
 
-RUNNABLE = ("render", "textlayer", "ocr", "ocr2", "repair", "layout", "md",
+RUNNABLE = ("all", "render", "textlayer", "ocr", "ocr2", "repair", "layout", "md",
             "verify", "audit", "disagree", "decisions", "epub")
 
 _ALL_STAGE_ORDER = ("render", "textlayer", "ocr", "repair", "layout", "md", "verify", "audit", "epub")
@@ -115,6 +115,11 @@ class Job(object):
         self.lock = threading.Lock()
         self.proc = None
         self.stage_states = {}
+        self.cur_stage = ""
+        self.cur_percent = 0.0
+        self.cur_page = 0
+        self.cur_total = 0
+        self.last_line = ""
 
     def push(self, ev, data):
         """向所有订阅者广播一个事件（订阅者掉线就悄悄踢掉）。"""
@@ -128,6 +133,7 @@ class Job(object):
 
     def log(self, line):
         with self.lock:
+            self.last_line = line
             self.lines.append(line)
             if len(self.lines) > LOG_KEEP:
                 del self.lines[: len(self.lines) - LOG_KEEP]
@@ -145,9 +151,20 @@ class Job(object):
         return m.group(1) if m else (self.stages[0] if len(self.stages) == 1 else "")
 
     def snapshot(self):
-        return {"job_id": self.id, "run_id": self.run_id, "status": self.status,
-                "rc": self.rc, "stages": self.stages, "lines": len(self.lines),
-                "elapsed": round((self.ended or time.time()) - self.started, 1)}
+        return {
+            "job_id": self.id,
+            "run_id": self.run_id,
+            "status": self.status,
+            "rc": self.rc,
+            "stages": self.stages,
+            "cur_stage": self.cur_stage,
+            "percent": self.cur_percent,
+            "page": self.cur_page,
+            "total": self.cur_total,
+            "lines": len(self.lines),
+            "last_line": self.last_line,
+            "elapsed": round((self.ended or time.time()) - self.started, 1),
+        }
 
 
 class Hub(object):
@@ -158,6 +175,7 @@ class Hub(object):
         self.lock = threading.Lock()
         self.seq = 0
         self.by_run = {}
+        self.last_by_run = {}
 
     def new_id(self):
         with self.lock:
@@ -172,22 +190,31 @@ class Hub(object):
         j = self.jobs.get(jid) if jid else None
         return j if (j and j.status == "running") else None
 
+    def last_of(self, run_id):
+        jid = self.last_by_run.get(run_id)
+        return self.jobs.get(jid) if jid else None
+
     def start(self, run_id, argv, stages):
         """起一个 job。argv 是完整命令行（已含 --work）。"""
         j = Job(self.new_id(), run_id, stages, argv)
         srv = sys.modules.get("webui.server") or sys.modules.get("server")
         rec_fn = getattr(srv, "record_command", record_command) if srv else record_command
         rec_fn(run_id, argv, stages, j.id)
-        self.jobs[j.id] = j
-        self.by_run[run_id] = j.id
+        with self.lock:
+            self.jobs[j.id] = j
+            self.by_run[run_id] = j.id
+            self.last_by_run[run_id] = j.id
         t = threading.Thread(target=self._run, args=(j,), daemon=True)
         t.start()
         return j
 
     def _run(self, j):
-        import bookflow  # noqa: F401 —— 延迟导入：bookflow 会 import 一堆东西
         repo_root = _server_attr("ROOT", ROOT)
         inject_bundled_runtime_path()
+        expected = _ALL_STAGE_ORDER if j.stages == ["all"] else tuple(j.stages)
+        cur = expected[0] if expected else ""
+        j.cur_stage = cur
+        j.log("$ " + " ".join(str(x) for x in j.argv[1:]))
         try:
             proc = subprocess.Popen(
                 j.argv, cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -195,12 +222,22 @@ class Hub(object):
                 env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
         except OSError as e:
             j.log("启动失败：%s" % e)
-            j.status, j.rc = "failed", -1
-            j.push("job", {"job_id": j.id, "status": "failed", "rc": -1})
+            with self.lock:
+                if j.status != "killed":
+                    j.status, j.rc = "failed", -1
+                j.ended = time.time()
+                if self.by_run.get(j.run_id) == j.id:
+                    self.by_run.pop(j.run_id, None)
+            if cur:
+                j.push("stage", {"stage": cur, "status": "failed", "percent": j.cur_percent,
+                                 "eta_seconds": None, "page": j.cur_page, "total": j.cur_total})
+            j.push("job", {"job_id": j.id, "status": j.status, "rc": j.rc})
             return
         j.proc = proc
-        expected = _ALL_STAGE_ORDER if j.stages == ["all"] else tuple(j.stages)
-        cur = expected[0] if expected else ""
+        if j.status == "killed":
+            from bookflow_lib.env import kill_tree
+            kill_tree(proc)
+            return
         if cur:
             j.push("stage", {"stage": cur, "status": "running", "percent": 0.0,
                              "eta_seconds": None, "page": 0, "total": 0})
@@ -208,6 +245,8 @@ class Hub(object):
             line = line.rstrip("\r\n")
             hint = j.stage_hint(line)
             j.log(line)
+            if j.status == "killed":
+                continue
             if len(expected) > 1 and hint in expected:
                 idx_cur = expected.index(cur) if cur in expected else -1
                 idx_hint = expected.index(hint)
@@ -216,6 +255,10 @@ class Hub(object):
                         j.push("stage", {"stage": cur, "status": "ok", "percent": 100.0,
                                          "eta_seconds": None, "page": 0, "total": 0})
                     cur = hint
+                    j.cur_stage = cur
+                    j.cur_percent = 0.0
+                    j.cur_page = 0
+                    j.cur_total = 0
                     j.push("stage", {"stage": cur, "status": "running", "percent": 0.0,
                                      "eta_seconds": None, "page": 0, "total": 0})
             m = RE_PAGE_PROGRESS.search(line)
@@ -225,32 +268,50 @@ class Hub(object):
                 except ValueError:
                     page = total = 0
                 if total:
+                    j.cur_page = page
+                    j.cur_total = total
+                    j.cur_percent = round(100.0 * page / total, 1)
                     j.push("stage", {"stage": cur, "status": "running",
-                                     "percent": round(100.0 * page / total, 1),
+                                     "percent": j.cur_percent,
                                      "eta_seconds": None, "page": page, "total": total})
         rc = proc.wait()
-        j.rc = rc
-        j.status = "done" if rc == 0 else "failed"
-        j.ended = time.time()
-        if rc == 0 and cur:
-            j.push("stage", {"stage": cur, "status": "ok", "percent": 100.0,
-                             "eta_seconds": None, "page": 0, "total": 0})
+        with self.lock:
+            was_killed = (j.status == "killed")
+            j.rc = rc if not was_killed else None
+            if not was_killed:
+                j.status = "done" if rc == 0 else "failed"
+            j.ended = j.ended or time.time()
+            if self.by_run.get(j.run_id) == j.id:
+                self.by_run.pop(j.run_id, None)
+        if was_killed:
+            return
+        if cur:
+            j.push("stage", {"stage": cur, "status": "ok" if rc == 0 else "failed",
+                             "percent": 100.0 if rc == 0 else j.cur_percent,
+                             "eta_seconds": None, "page": j.cur_page, "total": j.cur_total})
         for s in j.stages:
             j.push("done", {"stage": s, "status": "ok" if rc == 0 else "failed",
                             "rc": rc, "elapsed": round(j.ended - j.started, 1)})
         j.push("job", {"job_id": j.id, "status": j.status, "rc": rc})
-        with self.lock:
-            if self.by_run.get(j.run_id) == j.id:
-                self.by_run.pop(j.run_id, None)
 
     def abort(self, run_id):
-        """安全中断：走 bookflow.kill_tree，清理整棵子进程树。"""
+        """安全中断：走 bookflow_lib.env.kill_tree，清理整棵子进程树并保留 killed 态。"""
         j = self.running_of(run_id)
-        if not j or not j.proc:
+        if not j:
             return False
-        import bookflow
-        bookflow.kill_tree(j.proc)
-        j.status = "killed"
+        proc = j.proc
+        with self.lock:
+            j.status = "killed"
+            j.ended = time.time()
+            if self.by_run.get(run_id) == j.id:
+                self.by_run.pop(run_id, None)
+        if proc is not None:
+            from bookflow_lib.env import kill_tree
+            kill_tree(proc)
+        j.log("[系统] 作业已被用户中断。")
+        if j.cur_stage:
+            j.push("stage", {"stage": j.cur_stage, "status": "failed", "percent": j.cur_percent,
+                             "eta_seconds": None, "page": j.cur_page, "total": j.cur_total})
         j.push("job", {"job_id": j.id, "status": "killed", "rc": None})
         return True
 
