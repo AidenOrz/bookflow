@@ -69,15 +69,37 @@ export function mount(ctx) {
   }
 
   // ---------- 执行期状态 ----------
-  let jobId = ctx.query.job || "";
+  const initAct = (task.active_job && task.active_job.status === "running") ? task.active_job : null;
+  const initLast = task.last_job || null;
+  let lastJobInfo = initAct || initLast || null;
+  let jobId = ctx.query.job || (initAct && initAct.job_id) || (initLast && initLast.job_id) || "";
   let es = null;
   let closedByUs = false;
   let sawTerminal = false;
-  let execActive = !!jobId;        // 这条执行还在跑吗（结束后就禁用「中断执行」）
+  let execActive = !!(initAct || (ctx.query.job && (!initLast || initLast.job_id !== ctx.query.job || initLast.status === "running")));
   let tickTimer = null;
   let liveFrom = 0;                // 当前阶段在本页开始计时的时刻
+  let lastLogText = (lastJobInfo && lastJobInfo.last_line) ? String(lastJobInfo.last_line) : "";
   const liveStages = {};           // stage -> {status, percent, page, total}
   let statusData = null;           // 来自 GET /api/runs/{id}/status 的汇总建议
+
+  function settleRunningStages(finalStatus) {
+    const target = (finalStatus === "done" || finalStatus === "ok") ? "ok" : "failed";
+    Object.keys(liveStages).forEach((k) => {
+      if (liveStages[k] && liveStages[k].status === "running") {
+        liveStages[k] = Object.assign({}, liveStages[k], { status: target });
+      }
+    });
+  }
+
+  function hasActiveJob() {
+    return execActive || !!(task.active_job && task.active_job.status === "running");
+  }
+
+  function canRunAll() {
+    const r = stageOf(task, "render");
+    return r.can_run !== false;
+  }
 
   // ---------- 顶部 ----------
   const titleNode = el("h1", { class: "page-title", text: task.title || taskId });
@@ -85,6 +107,16 @@ export function mount(ctx) {
   const metaNode = el("div", { class: "page-sub pg-head-meta" });
   const headBar = progressBar(0);
   const outLink = el("a", { class: "btn", href: taskHash(taskId, "output") }, "查看成品");
+  const resumeAllBtn = el("button", {
+    class: "btn btn-primary", type: "button",
+    title: "从断点继续运行剩余全部阶段（自动跳过已完成的页与阶段）",
+    onclick: (ev) => doRunAll(false, ev.currentTarget)
+  }, "继续跑完剩余阶段");
+  const restartAllBtn = el("button", {
+    class: "btn", type: "button",
+    title: "带 --force 从头重新运行全部阶段（会覆盖已有中间产物）",
+    onclick: (ev) => doRunAll(true, ev.currentTarget)
+  }, "从头重跑全部");
   const abortBtn = el("button", {
     class: "btn btn-danger", type: "button", title: "中断这个任务正在执行的阶段",
     onclick: () => doAbort()
@@ -97,10 +129,72 @@ export function mount(ctx) {
       el("div", { class: "pg-head-bar" }, headBar)
     ),
     el("div", { class: "page-head-actions pg-head-actions" },
+      resumeAllBtn,
+      restartAllBtn,
       outLink,
       abortBtn
     )
   ));
+
+  // ---------- 当前活动状态栏（让用户一眼知道软件在干嘛） ----------
+  const activityBar = el("section", { class: "card pg-activity" });
+
+  function renderActivityBar() {
+    clear(activityBar);
+    const act = hasActiveJob();
+    const e = elapsedOf();
+    const p = progressOf();
+    const curStage = e.running || (lastJobInfo && lastJobInfo.cur_stage) || "";
+    const curLabel = curStage ? stageLabel(curStage) : "准备中";
+
+    if (act) {
+      activityBar.className = "card pg-activity is-running";
+      const liveCur = curStage ? (liveStages[curStage] || {}) : {};
+      const detailBits = [];
+      if (liveCur.total) detailBits.push("页 " + (liveCur.page || 0) + "/" + liveCur.total);
+      if (e.total > 0) detailBits.push("已用 " + fmt.dur(e.total));
+      activityBar.appendChild(el("div", { class: "pg-activity-row" },
+        el("span", { class: "pg-activity-dot", "aria-hidden": "true" }),
+        el("span", { class: "pg-activity-title", text: "正在执行：" + curLabel + (detailBits.length ? "（" + detailBits.join(" · ") + "）" : "") }),
+        el("span", { class: "spacer" }),
+        el("span", { class: "xs faint mono", text: jobId ? ("作业 " + jobId) : "" })
+      ));
+      if (lastLogText) {
+        activityBar.appendChild(el("div", { class: "pg-activity-log mono xs", text: "最新日志：" + lastLogText }));
+      }
+      return;
+    }
+
+    if (lastJobInfo && (lastJobInfo.status === "failed" || lastJobInfo.status === "killed" || lastJobInfo.status === "aborted")) {
+      activityBar.className = "card pg-activity is-warn";
+      const label = lastJobInfo.status === "killed" ? "已中断"
+        : (lastJobInfo.status === "aborted" ? "已中止" : "上次执行失败");
+      const rcTxt = (lastJobInfo.rc !== null && lastJobInfo.rc !== undefined) ? ("（退出码 " + lastJobInfo.rc + "）") : "";
+      activityBar.appendChild(el("div", { class: "pg-activity-row" },
+        el("span", { class: "badge badge-danger", text: label }),
+        el("span", { class: "pg-activity-title", text: (curStage ? curLabel + " · " : "") + label + rcTxt + "，请查看右侧日志" })
+      ));
+      if (lastLogText) {
+        activityBar.appendChild(el("div", { class: "pg-activity-log mono xs", text: "最后输出：" + lastLogText }));
+      }
+      return;
+    }
+
+    if (p.total && p.done >= p.total && task.has_epub) {
+      activityBar.className = "card pg-activity is-ok";
+      activityBar.appendChild(el("div", { class: "pg-activity-row" },
+        el("span", { class: "badge badge-ok", text: "已完成" }),
+        el("span", { class: "pg-activity-title", text: "全部阶段已完成，可点击「查看成品」下载或检查 EPUB。" })
+      ));
+      return;
+    }
+
+    activityBar.className = "card pg-activity";
+    activityBar.appendChild(el("div", { class: "pg-activity-row" },
+      el("span", { class: "badge badge-neutral", text: "当前空闲" }),
+      el("span", { class: "pg-activity-title", text: "已完成 " + p.done + "/" + p.total + " 阶段；点击「继续跑完剩余阶段」即可断点续跑。" })
+    ));
+  }
 
   // ---------- 下一步建议卡（由 GET /api/runs/{id}/status 驱动） ----------
   const nextCard = el("section", { class: "card pg-next", hidden: true });
@@ -190,6 +284,23 @@ export function mount(ctx) {
     return getRunStatus(taskId).then((st) => {
       if (!ctx.alive()) return;
       statusData = st || null;
+      if (st && st.active_job && st.active_job.status === "running") {
+        task.active_job = st.active_job;
+        lastJobInfo = st.active_job;
+        if (st.active_job.last_line) lastLogText = String(st.active_job.last_line);
+        if (!es && !closedByUs && st.active_job.job_id) {
+          connect(st.active_job.job_id);
+        }
+      } else if (st && st.last_job) {
+        task.active_job = null;
+        task.last_job = st.last_job;
+        if (!execActive) {
+          lastJobInfo = st.last_job;
+          if (!lastLogText && st.last_job.last_line) lastLogText = String(st.last_job.last_line);
+        }
+      }
+      renderActivityBar();
+      renderHead();
       renderNextCard();
       renderToolsCard();
     }).catch(() => {
@@ -544,8 +655,18 @@ export function mount(ctx) {
 
     if (task.has_epub) outLink.removeAttribute("hidden");
     else outLink.setAttribute("hidden", "");
-    abortBtn.disabled = !execActive;
-    abortBtn.title = execActive
+    const active = hasActiveJob();
+    const okAll = canRunAll();
+    resumeAllBtn.disabled = active || !okAll;
+    resumeAllBtn.title = active
+      ? "当前已有作业正在运行，请等待结束或先中断"
+      : (okAll ? "从断点继续运行剩余全部阶段（自动跳过已完成页与阶段）" : "缺少源 PDF，无法续跑全流程");
+    restartAllBtn.disabled = active || !okAll;
+    restartAllBtn.title = active
+      ? "当前已有作业正在运行，请等待结束或先中断"
+      : (okAll ? "带 --force 从头重新运行全部阶段（会覆盖已有产物）" : "缺少源 PDF，无法重跑全流程");
+    abortBtn.disabled = !active;
+    abortBtn.title = active
       ? "中断这个任务正在执行的阶段"
       : "当前没有正在执行的阶段";
   }
@@ -601,6 +722,11 @@ export function mount(ctx) {
 
   function appendLog(data) {
     if (!data) return;
+    const text = data.line === undefined || data.line === null ? "" : String(data.line);
+    if (text.trim()) {
+      lastLogText = text.trim().slice(0, 180);
+      renderActivityBar();
+    }
     const lbl = data.stage ? stageLabel(data.stage) : "";
     appendRow(el("div", { class: "pg-log-line" },
       el("span", { class: "pg-log-t", text: data.t ? fmt.time(data.t) : "" }),
@@ -608,7 +734,7 @@ export function mount(ctx) {
         class: "pg-log-tag" + (data.stage ? "" : " is-empty"),
         text: lbl || "—"
       }),
-      el("span", { class: "pg-log-text", text: data.line === undefined || data.line === null ? "" : String(data.line) })
+      el("span", { class: "pg-log-text", text: text })
     ));
   }
 
@@ -676,7 +802,7 @@ export function mount(ctx) {
   }
 
   async function doAbort() {
-    if (!jobId) {
+    if (!hasActiveJob() && !jobId) {
       toast("当前没有正在执行的阶段", "warn");
       return;
     }
@@ -696,17 +822,53 @@ export function mount(ctx) {
       await abortRun(taskId);
       if (!ctx.alive()) return;
       closedByUs = true;
-      closeStream();
-      appendSys("已发送中断请求，正在停止后台进程", "warn");
-      toast("已发送中断请求，正在停止后台进程", "success");
+      settleRunningStages("killed");
+      task.active_job = null;
+      lastJobInfo = Object.assign({}, lastJobInfo || {}, { status: "killed", rc: null });
+      closeStream(true);
+      setStreamState("已中断", "warn");
+      appendSys("已发送中断请求，后台进程已停止", "warn");
+      toast("已中断执行", "success");
+      renderAll();
       await refreshState();
     } catch (err) {
       if (ctx.alive()) toast("中断失败：" + describeError(err), "error", 8000);
     } finally {
       if (ctx.alive()) {
-        abortBtn.disabled = !jobId;
+        abortBtn.disabled = !hasActiveJob();
         abortBtn.textContent = "中断执行";
       }
+    }
+  }
+
+  async function doRunAll(force, btn) {
+    const title = force ? "从头重跑全部阶段" : "继续跑完剩余阶段";
+    const msg = force
+      ? "将带 --force 从头重新运行全部阶段（会覆盖已有页图/OCR/报告），确定继续吗？"
+      : "将沿用当前任务参数从断点继续执行剩余全部阶段（自动跳过已完成的页与阶段），确定开始吗？";
+    const ok = await confirmDialog({
+      title: title,
+      message: msg,
+      confirmText: force ? "从头重跑" : "继续运行",
+      cancelText: "取消",
+      danger: !!force
+    });
+    if (!ok || !ctx.alive()) return;
+    const origText = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
+    try {
+      const res = await rerunStage(taskId, "all", { params: { force: !!force } });
+      const jid = res && res.job_id ? String(res.job_id) : "";
+      if (!jid) {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+        toast("未获取到任务执行编号，暂时无法跟踪实时日志", "error", 8000);
+        return;
+      }
+      toast("已启动「" + title + "」，正在连接日志", "success");
+      ctx.navigate(taskHash(taskId) + "?job=" + encodeURIComponent(jid));
+    } catch (err) {
+      if (btn && ctx.alive()) { btn.disabled = false; btn.textContent = origText; }
+      if (ctx.alive()) toast("启动失败：" + describeError(err), "error", 9000);
     }
   }
 
@@ -765,13 +927,19 @@ export function mount(ctx) {
 
   function connect(id) {
     jobId = id;
-    setStreamState("正在接收日志", "live");
+    closedByUs = false;
+    sawTerminal = false;
+    const knownFinished = lastJobInfo && lastJobInfo.job_id === id && lastJobInfo.status !== "running";
+    execActive = !knownFinished;
+    setStreamState(knownFinished ? "回放上次执行日志" : "正在接收日志", knownFinished ? "ok" : "live");
     liveFrom = Date.now();
-    if (!tickTimer) tickTimer = setInterval(() => { if (ctx.alive()) renderHead(); }, 1000);
-    appendSys("连接执行流 " + id, "");
+    if (execActive && !tickTimer) {
+      tickTimer = setInterval(() => { if (ctx.alive()) { renderHead(); renderActivityBar(); } }, 1000);
+    }
+    appendSys(knownFinished ? ("加载上次执行日志 " + id) : ("连接执行流 " + id), "");
 
     es = openJobStream(id, {
-      open: () => { setStreamState("正在接收日志", "live"); },
+      open: () => { if (!knownFinished) setStreamState("正在接收日志", "live"); },
       log: (data) => appendLog(data),
       stage: (data) => {
         if (!data || !ctx.alive()) return;
@@ -783,10 +951,16 @@ export function mount(ctx) {
           total: data.total,
           eta_seconds: data.eta_seconds
         };
+        if (data.status === "running") {
+          lastJobInfo = Object.assign({}, lastJobInfo || {}, {
+            job_id: id, status: "running", cur_stage: data.stage
+          });
+        }
         if (prev.status !== "running" && data.status === "running") {
           liveFrom = Date.now();
           appendSys("开始「" + stageLabel(data.stage) + "」", "");
         }
+        renderActivityBar();
         renderHead();
         renderTimeline();
       },
@@ -794,23 +968,31 @@ export function mount(ctx) {
         const status = data && data.status ? data.status : "";
         const label = data && data.stage ? stageLabel(data.stage) : "阶段";
         if (data && data.stage) liveStages[data.stage] = { status: status || "ok" };
+        settleRunningStages(status);
+        task.active_job = null;
         appendSys(label + " 结束：" + (STATUS_LABELS[status] || status || "未知") +
           (data && data.elapsed !== undefined && data.elapsed !== null ? "，用时 " + fmt.dur(data.elapsed) : "") +
           (data && data.rc !== undefined ? "（退出码 " + data.rc + "）" : ""),
           status === "ok" ? "ok" : "warn");
         setStreamState("本阶段已结束", status === "ok" ? "ok" : "warn");
-        // done 之后连接由后端关闭；这里主动关掉并刷新阶段状态
-        closeStream();
+        closeStream(true);
+        renderAll();
         refreshState();
       },
       job: (data) => {
         const status = data && data.status ? data.status : "unknown";
-        const jobLabel = { done: "已完成", failed: "失败", killed: "已中断", running: "进行中" }[status]
+        const jobLabel = { done: "已完成", failed: "失败", killed: "已中断", aborted: "已中止", running: "进行中" }[status]
           || STATUS_LABELS[status] || status;
-        appendSys("执行结束：" + jobLabel + (data && data.rc !== undefined ? "（退出码 " + data.rc + "）" : ""),
+        settleRunningStages(status);
+        task.active_job = null;
+        lastJobInfo = Object.assign({}, lastJobInfo || {}, {
+          job_id: id, status: status, rc: data ? data.rc : null
+        });
+        appendSys("执行结束：" + jobLabel + (data && data.rc !== undefined && data.rc !== null ? "（退出码 " + data.rc + "）" : ""),
           status === "done" ? "ok" : "warn");
-        setStreamState("执行已结束", status === "done" ? "ok" : "warn");
-        closeStream();
+        setStreamState("执行已结束：" + jobLabel, status === "done" ? "ok" : "warn");
+        closeStream(true);
+        renderAll();
         refreshState();
       },
       error: () => {
@@ -858,11 +1040,13 @@ export function mount(ctx) {
 
   function renderAll() {
     renderHead();
+    renderActivityBar();
     renderTimeline();
     renderNotice();
     renderNextCard();
   }
 
+  root.appendChild(activityBar);
   root.appendChild(nextCard);
   root.appendChild(notice);
   root.appendChild(layout);

@@ -84,7 +84,7 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
 缺少 `pdf_path` 或扩展名非 `.pdf` 返回 400；文件不存在返回 404。
 
 ### GET /api/runs/{id}/status
-返回单本书的状态汇总（直接转发 `status.book_status(root, repo=ROOT)`，结构与 `bookflow.py status --json` 一致）。
+返回单本书的状态汇总（直接转发 `status.book_status(root, repo=ROOT)` 并附加 `active_job` / `last_job` 快照，结构与 `bookflow.py status --json` 一致）。`GET /api/state` 的 `runs[]` 每项同样附带 `active_job` / `last_job`。
 
 ### POST /api/upload
 `multipart/form-data`，字段名 `file`（PDF，支持可选 `book_id` 文本字段）。**流式分块落盘**到 `input/<book-id>/source.pdf` 并同步校验 `%PDF-` 文件头与计算 SHA-256（避免大扫描书打爆内存）。
@@ -120,7 +120,7 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
   前端必须在「审批」步骤把这整份原样展示给人看。
 
 ### POST /api/runs/{id}/stages/{stage}
-只跑某个阶段（`stage ∈ render|textlayer|ocr|ocr2|repair|layout|md|verify|audit|disagree|decisions|epub`）。请求体 `{"params": {...}, "pdf": "...", "title": "..."}`（顶层或 `params` 均可带 `ocr_engine`、`from_`/`from`、`merge`、`with_dual`、`ocr_alt`、`ocr_src`、`only`、`out`、`pages`、`dst`、`lang`、`psm`、`tessdata`、`limit_pages`、`force`），**可空**。其中 `stage=decisions` 带 `with_dual=true` 时透传 `--with-dual`，按 `ocr2 → disagree → decisions` 多阶段串联执行并推进 SSE 进度。
+只跑某个阶段或续跑全流程（`stage ∈ all|render|textlayer|ocr|ocr2|repair|layout|md|verify|audit|disagree|decisions|epub`）。当 `stage=all` 时缺源 PDF 返回 `400`；默认 `force=false` 自动断点续跑剩余阶段，传 `force=true` 从头重跑全部。请求体 `{"params": {...}, "pdf": "...", "title": "..."}`（顶层或 `params` 均可带 `ocr_engine`、`from_`/`from`、`merge`、`with_dual`、`ocr_alt`、`ocr_src`、`only`、`out`、`pages`、`dst`、`lang`、`psm`、`tessdata`、`limit_pages`、`force`），**可空**。其中 `stage=decisions` 带 `with_dual=true` 时透传 `--with-dual`，按 `ocr2 → disagree → decisions` 多阶段串联执行并推进 SSE 进度。
 
 ```json
 {"job_id": "job-7", "resolved": {"text_layer": "off", "dpi": 300},

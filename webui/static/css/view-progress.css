@@ -257,3 +257,48 @@
 
 /* 空任务兜底 */
 .pg-back { display: flex; justify-content: center; margin-top: var(--sp-3); }
+
+/* ---------- 当前活动状态栏 ---------- */
+.pg-activity {
+  padding: var(--sp-3) var(--sp-4);
+  margin-bottom: var(--sp-4);
+  background: var(--surface);
+  border-color: var(--border);
+}
+.pg-activity.is-running {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.pg-activity.is-warn {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+.pg-activity.is-ok {
+  border-color: var(--ok);
+}
+.pg-activity-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.pg-activity-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.pg-activity-title {
+  font-size: var(--fs);
+  font-weight: 600;
+  color: var(--fg);
+}
+.pg-activity-log {
+  margin-top: var(--sp-1);
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

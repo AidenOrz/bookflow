@@ -2,6 +2,19 @@
 
 更新时间：2026-12-22
 
+## 2026-12-22（再续）：安装 `jieba`/`rapidocr`、修复 WebUI 日志刷新/卡渲染/中断与一键续跑
+
+1. **本机默认 Python（`E:\anaconda3\python.exe`）补齐依赖**：安装 `jieba`、`rapidocr`、`rapid_layout`、`pypdf`，`bookflow.py doctor` 必需项全绿。
+2. **后端作业跟踪与安全中断（`webui/jobs.py`、`webui/server.py`）**：
+   - `RUNNABLE` 加入 `"all"`，支持 `POST /api/runs/{id}/stages/all` 续跑剩余阶段（`force=false`）或从头重跑（`force=true`），缺源 PDF 返回 `400`。
+   - `Job` 增记 `cur_stage`、`percent`、`page`、`total`、`last_line`；`Hub` 增记 `last_by_run` / `last_of()`。
+   - 修复 `Hub._run()` 覆盖 `killed` 态与失败未推送 `stage=failed` 导致的永久转圈；`Hub.abort()` 改为安全清理 `bookflow_lib.env.kill_tree` 并即时推送终止态。
+   - `GET /api/state` 与 `GET /api/runs/{id}/status` 透出 `active_job` / `last_job`；SSE `/stream` 重连时立即补发当前运行阶段进度。
+3. **前端体验修复（`new.js`、`tasks.js`、`progress.js`、`view-progress.css`）**：
+   - `new.js` 创建任务后先刷新全局 state 再带 `?job=<job_id>` 跳转；`tasks.js` 显示「运行中 · <阶段>」徽标并带 `?job=` 直达。
+   - `progress.js` 自动挂接 `active_job` / `last_job` 日志回放，新增顶部「运行状态栏」（显示正在执行阶段、页进度、耗时、最新日志摘要或失败退出码），终止/中断时立即收口所有转圈态，并新增「继续跑完剩余阶段」与「从头重跑全部」按钮。
+4. **文档与回归测试**：同步 `webui/API.md` 与 `tests/test_webui_shell.py`。
+
 ## 2026-12-22（续）：中文安全目录名、WebUI 可选 MinerU 与 `doctor` 联动
 
 1. **支持中文安全目录名（统一 `input/` 与 `runs/`/`dist/`）**：

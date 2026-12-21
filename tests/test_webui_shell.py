@@ -339,6 +339,71 @@ class TestWebuiShellFast(unittest.TestCase):
         })
         self.assertEqual(st_bad, 400)
 
+    def test_stages_all_resume_restart_and_missing_pdf(self):
+        """POST /api/runs/{id}/stages/all 支持续跑、强制重跑，缺源 PDF 返回 400。"""
+        root = _mk_run(self.tmp, "resume-book", lines=1)
+        pdf = os.path.join(self.tmp, "src.pdf")
+        with open(pdf, "wb") as f:
+            f.write(b"%PDF-1.4\n")
+        mf.set_input(root, pdf=pdf, title="续跑测试")
+
+        calls = []
+        with mock.patch.object(ws.HUB, "start", side_effect=_fake_start(calls)):
+            st1, d1 = _in_mem_req("POST", "/api/runs/resume-book/stages/all", {"params": {"force": False}})
+            self.assertEqual(st1, 200, d1)
+            self.assertEqual(calls[0][1], ["all"])
+            self.assertEqual(calls[0][0][2], "all")
+            self.assertNotIn("--force", calls[0][0])
+
+            st2, d2 = _in_mem_req("POST", "/api/runs/resume-book/stages/all", {"params": {"force": True}})
+            self.assertEqual(st2, 200, d2)
+            self.assertIn("--force", calls[1][0])
+
+        # 缺源 PDF 时返回 400，不起空作业
+        os.remove(pdf)
+        st3, _d3 = _in_mem_req("POST", "/api/runs/resume-book/stages/all", {})
+        self.assertEqual(st3, 400)
+
+    def test_hub_abort_preserves_killed_and_exposes_last_job(self):
+        """abort() 清理活跃作业后保留 killed 状态与 last_of，并随 /state 与 /status 透出。"""
+        root = _mk_run(self.tmp, "abort-book", lines=1)
+        hub = ws.Hub()
+        j = ws.Job("job-x", "abort-book", ["all"], ["python", "bookflow.py"])
+        j.cur_stage = "ocr"
+        j.proc = mock.MagicMock()
+        j.log("OCR 第 1/10 页")
+        q_sub = __import__("queue").Queue()
+        j.subs.append(q_sub)
+        hub.jobs[j.id] = j
+        hub.by_run["abort-book"] = j.id
+        hub.last_by_run["abort-book"] = j.id
+
+        with mock.patch("bookflow_lib.env.kill_tree") as mock_kill:
+            self.assertTrue(hub.abort("abort-book"))
+        mock_kill.assert_called_once_with(j.proc)
+        self.assertEqual(j.status, "killed")
+        self.assertIsNone(hub.running_of("abort-book"))
+        self.assertIs(hub.last_of("abort-book"), j)
+
+        events = []
+        while not q_sub.empty():
+            events.append(q_sub.get_nowait())
+        self.assertTrue(any(ev == "job" and data.get("status") == "killed" for ev, data in events))
+
+        with mock.patch.object(ws, "HUB", hub):
+            st_state, d_state = _in_mem_req("GET", "/api/state")
+            self.assertEqual(st_state, 200, d_state)
+            hit = [r for r in d_state["runs"] if r["id"] == "abort-book"][0]
+            self.assertIsNone(hit["active_job"])
+            self.assertEqual(hit["last_job"]["status"], "killed")
+            self.assertEqual(hit["last_job"]["cur_stage"], "ocr")
+            self.assertIn("中断", hit["last_job"]["last_line"])
+
+            st_stat, d_stat = _in_mem_req("GET", "/api/runs/abort-book/status")
+            self.assertEqual(st_stat, 200, d_stat)
+            self.assertIsNone(d_stat["active_job"])
+            self.assertEqual(d_stat["last_job"]["job_id"], "job-x")
+
     def test_static_brand_icons_and_manifest_served(self):
         for route, want_sub in (
             ("/favicon.ico", "icon"),
