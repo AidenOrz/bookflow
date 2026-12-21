@@ -291,11 +291,13 @@ class TestBookId(unittest.TestCase):
             self.assertEqual(ml.book_id_of(repo), ml.REPO_ROOT_BOOK_ID)
             self.assertEqual(ml.book_id_of(repo, None, "hegel2"), "hegel2")
 
-    def test_illegal_id_is_rejected(self):
-        """中文/带斜杠/空一律拒绝（runs.RE_ID 同一口径）。"""
-        for bad in ("拉康", "a/b", "", "../x"):
-            with self.assertRaises(SystemExit):
-                ml._props(bad)
+    def test_chinese_id_is_accepted_and_illegal_id_is_rejected(self):
+        """中文安全目录名放行；越界、非法字符、首尾点、空与保留字拒绝。"""
+        self.assertEqual(ml._props("拉康式主体"), "拉康式主体")
+        for bad in ("a/b", "", "../x", ".hidden", "foo.", "CON", "foo:bar", "a?b", "a b"):
+            with self.subTest(book_id=bad):
+                with self.assertRaises(SystemExit):
+                    ml._props(bad)
 
     def test_book_id_passes_runs_whitelist(self):
         repo = tempfile.mkdtemp(prefix=".tmp-id-")

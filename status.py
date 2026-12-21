@@ -148,12 +148,15 @@ def doctor():
     def exe(name):
         return shutil.which(name) or ""
 
+    from bookflow_lib.env import detect_mineru
+    mineru = detect_mineru()
+    mineru_ok = bool(mineru.get("available") and mineru.get("gpu_ok"))
+
     items = []
     # optional=True 的项：缺了只是功能降级，**不是跑不了**。
     # pypdf 只影响"PDF 书签优先"与元信息猜测（textlayer 会退回目录页识别）；
     # tesseract 只被 disagree 用，而 disagree 本来就不在出书主干里。
-    # 把它们算进 blocked_stages，会让自检在一切正常时说"epub 跑不了"——那正是
-    # 令人不再相信自检的第一个人。
+    # MinerU 已就绪时，rapidocr/rapid_layout 同样降级为可选。
     for name, why, stages, optional in (
         ("PIL", "裁图 / 封面 / 对照图", ["render", "layout", "audit", "epub"], False),
         ("numpy", "版面分析与对照图", ["layout", "audit"], False),
@@ -162,12 +165,19 @@ def doctor():
         ("jieba", "中文词表（也可用仓库根的 dict.txt）", ["audit", "disagree"], False),
         ("pypdf", "读 PDF 书签与元信息（缺了退回目录页识别）", ["textlayer", "epub"], True),
     ):
+        if mineru_ok and name == "rapidocr":
+            optional = True
+            why = "主 OCR 引擎（MinerU 已就绪，可选）"
+        elif mineru_ok and name == "rapid_layout":
+            optional = True
+            why = "版面区域标签（MinerU 自带版面，可选）"
         ok = mod(name)
         if name == "jieba" and not ok:
             ok = os.path.exists(os.path.join(HERE, "dict.txt"))
+        fix_msg = "" if ok else ("pip install %s（或在 bookflow.env 设置 BOOKFLOW_PYTHON）" % name)
         items.append({"kind": "python", "name": name, "ok": ok, "optional": optional,
                       "why": why, "stages": stages,
-                      "fix": "" if ok else "pip install %s" % name})
+                      "fix": fix_msg})
 
     for name, why, stages, optional in (
         ("pdftoppm", "PDF → 页图", ["render"], False),
@@ -181,12 +191,10 @@ def doctor():
                       "fix": "" if p else "装 poppler 并加进 PATH" if name.startswith("pdf")
                       else "装 tesseract 并加进 PATH"})
 
-    from bookflow_lib.env import detect_mineru
-    mineru = detect_mineru()
     vram_mib = mineru.get("vram_mib")
     vram_label = ("%d MiB" % vram_mib) if isinstance(vram_mib, (int, float)) else "未检测到显存"
     items.append({"kind": "external", "name": "mineru", "optional": True,
-                  "ok": bool(mineru.get("available") and mineru.get("gpu_ok")),
+                  "ok": mineru_ok,
                   "path": mineru.get("kit") or "",
                   "why": "MinerU standard 识别与版面（%s）" % vram_label,
                   "stages": ["ocr"], "fix": mineru.get("reason") or ""})

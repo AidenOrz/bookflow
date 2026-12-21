@@ -13,6 +13,7 @@
 // 看见 `foo` 比看见「（未知）」更容易定位。
 
 export const PARAM_LABELS = {
+  ocr_engine: "OCR 引擎",
   md_src: "正文来源",
   dpi: "渲染 DPI",
   device: "OCR 设备",
@@ -28,6 +29,11 @@ export const PARAM_LABELS = {
 
 // 只翻**枚举型**取值。数字与自由文本走下面的 formatParamValue。
 const VALUE_LABELS = {
+  ocr_engine: {
+    auto: "自动选择",
+    mineru: "MinerU（高精识别+版面）",
+    rapidocr: "RapidOCR（内置引擎）"
+  },
   text_layer: {
     off: "完全不用文字层",
     verify: "优先用文字层核对"
@@ -49,12 +55,13 @@ const VALUE_LABELS = {
     ocr_layout: "版面还原后的 OCR",
     ocr_fix: "修复后的 OCR",
     ocr_merged: "合并后的 OCR",
+    ocr_mineru: "MinerU 识别结果",
     ocr_text: "PDF 自带文字层"
   }
 };
 
 // 参数在确认表格里的固定顺序：先界面可改的，再方案自带的。
-export const PARAM_ORDER = ["dpi", "device", "model", "limit_pages", "text_layer",
+export const PARAM_ORDER = ["ocr_engine", "dpi", "device", "model", "limit_pages", "text_layer",
                             "conservative_fix", "no_layout", "procs", "toc_depth", "force"];
 
 export function paramLabel(key) {

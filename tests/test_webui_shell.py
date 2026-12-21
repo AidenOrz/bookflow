@@ -152,10 +152,23 @@ class TestBuildArgvAndHub(unittest.TestCase):
         self.assertIn("--ocr-alt", argv_dis)
         self.assertEqual(argv_dis[argv_dis.index("--ocr-alt") + 1], "ocr_tess")
 
+        # ocr_engine 透传、校验与 MinerU 进度提示
+        p_mu = ws.resolve_params("scan", {"ocr_engine": "mineru"})
+        self.assertEqual(p_mu["ocr_engine"], "mineru")
+        argv_mu = ws.build_argv("runs/demo", ["all"], p_mu, pdf="a.pdf")
+        self.assertIn("--ocr-engine", argv_mu)
+        self.assertEqual(argv_mu[argv_mu.index("--ocr-engine") + 1], "mineru")
+        with self.assertRaises(ValueError):
+            ws.resolve_params("scan", {"ocr_engine": "invalid"})
+        with tempfile.TemporaryDirectory(prefix=".tmp-ws-mu-") as d:
+            mf.set_params(d, ocr_engine="mineru")
+            self.assertEqual(ws.restore_params(d)["ocr_engine"], "mineru")
+
     def test_hub_run_advances_cur_across_multistage_logs(self):
         """Hub._run 应随多阶段日志输出推进 stage SSE 事件，而不是永远停在第一阶段。"""
         j = ws.Job("job-test", "run-a", ["apply", "layout", "md", "epub"], ["python"])
         self.assertEqual(j.stage_hint("  $ python run_layout.py --src ocr_fix"), "layout")
+        self.assertEqual(j.stage_hint("  $ python run_mineru.py --pdf a.pdf"), "ocr")
         self.assertEqual(j.stage_hint("  $ python make_md.py --src ocr_layout"), "md")
         self.assertEqual(j.stage_hint("  $ python make_epub.py --md book.md"), "epub")
 
@@ -258,6 +271,73 @@ class TestWebuiShellFast(unittest.TestCase):
         self.assertEqual(info["path"], os.path.abspath(pdf))
         self.assertEqual(info["pages"], 42)
         self.assertEqual(info["meta"]["title"], "My Book")
+
+    def test_chinese_upload_start_run_mineru_and_status_route(self):
+        import urllib.parse
+
+        pdf_bytes = b"%PDF-1.4\nhello"
+        boundary = "----CnTestBound"
+        mp = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="规训与惩罚.pdf"\r\n'
+            "Content-Type: application/pdf\r\n\r\n"
+        ).encode("utf-8") + pdf_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        h = ws.Handler.__new__(ws.Handler)
+        h.request_version = "HTTP/1.1"
+        h.command = "POST"
+        h.requestline = "POST /api/upload HTTP/1.1"
+        h.path = "/api/upload"
+        h.client_address = ("127.0.0.1", 0)
+        h.close_connection = True
+        h._headers_buffer = []
+        h._cached_body = None
+        h.rfile = io.BytesIO(mp)
+        h.wfile = io.BytesIO()
+        h.headers = email.parser.Parser().parsestr(
+            f"Host: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {len(mp)}\r\n\r\n"
+        )
+        with mock.patch.object(ws, "_pdf_pages", return_value=10):
+            h._dispatch("POST")
+        raw = h.wfile.getvalue()
+        head_b, _, body_b = raw.partition(b"\r\n\r\n")
+        self.assertIn(b"200", head_b.split(b"\r\n", 1)[0])
+        up = json.loads(body_b.decode("utf-8"))
+        self.assertEqual(up["upload_id"], "规训与惩罚")
+        self.assertEqual(up["path"], "input/规训与惩罚/source.pdf")
+
+        # 2) 创建任务并指定 ocr_engine=mineru
+        calls = []
+        with mock.patch.object(ws.HUB, "start", side_effect=_fake_start(calls)):
+            st_run, d_run = _in_mem_req("POST", "/api/runs", {
+                "pdf_path": up["path"],
+                "book_id": up["upload_id"],
+                "preset": "scan",
+                "title": "规训与惩罚",
+                "stages": ["all"],
+                "params": {"ocr_engine": "mineru"},
+            })
+        self.assertEqual(st_run, 200, d_run)
+        self.assertEqual(d_run["book_id"], "规训与惩罚")
+        self.assertEqual(d_run["run_id"], "runs/规训与惩罚")
+        self.assertTrue(calls)
+        argv = calls[0][0]
+        self.assertIn("--ocr-engine", argv)
+        self.assertEqual(argv[argv.index("--ocr-engine") + 1], "mineru")
+
+        # 3) URL 编码中文 run_id 查询状态返回 200
+        enc_rid = urllib.parse.quote(d_run["run_id"], safe="")
+        st_s, d_s = _in_mem_req("GET", f"/api/runs/{enc_rid}/status")
+        self.assertEqual(st_s, 200, d_s)
+        self.assertEqual(d_s["run"]["id"], "runs/规训与惩罚")
+
+        # 4) 非法 ocr_engine 返回 400
+        st_bad, _ = _in_mem_req("POST", "/api/runs", {
+            "pdf_path": up["path"],
+            "book_id": "bad-eng",
+            "preset": "scan",
+            "params": {"ocr_engine": "unknown_engine"},
+        })
+        self.assertEqual(st_bad, 400)
 
     def test_static_brand_icons_and_manifest_served(self):
         for route, want_sub in (

@@ -35,9 +35,23 @@ import page_id
 import paths
 from decisions_core.schema import is_active_pending
 
-# 目录名白名单：只允许这些字符，避免路径穿越，也避免中文目录名进来后
-# URL 编码一路传下去（本项目的产物名本来就有全角冒号，那是另一件事）。
-RE_ID = re.compile(r"^[A-Za-z0-9._-]+$")
+# 目录名白名单：允许中文/Unicode 字母数字与 ._-, 禁止首尾点、空白、路径分隔符与 Windows 保留字。
+RE_ID = re.compile(r"^(?!\.)(?!.*\.$)[\w.-]+$")
+_WIN_RESERVED = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {"com%d" % i for i in range(1, 10)}
+    | {"lpt%d" % i for i in range(1, 10)}
+)
+
+
+def is_valid_id(name):
+    """校验单个目录名（book_id 或一级路径段）是否跨平台安全且不越界。"""
+    if not isinstance(name, str) or not name or name in (".", ".."):
+        return False
+    if not RE_ID.match(name):
+        return False
+    stem = name.split(".", 1)[0].lower()
+    return stem not in _WIN_RESERVED
 
 # 发现 run 时要排除的目录：代码、文档、测试、前端、以及交付物目录本身。
 # 注意：**不能**把 "runs" 放进来。它在 list_ids 里有专门的分支（只认 runs/<id> 这层），
@@ -105,7 +119,7 @@ def resolve(run_id, repo=None):
     if not parts or len(parts) > 2:
         return None
     for p in parts:
-        if p in ("", ".", "..") or not RE_ID.match(p):
+        if not is_valid_id(p):
             return None
     d = os.path.abspath(os.path.join(repo, *parts))
     if os.path.commonpath([d, repo]) != repo:

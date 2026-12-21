@@ -602,13 +602,11 @@ class TestUploadReplaced(ServerCase):
 
 class TestSanitize(unittest.TestCase):
     def test_ids_and_ascii_names(self):
-        """book id 只收 ASCII slug；送给浏览器的下载名也必须是纯 ASCII。
-
-        两个都是 URL / Content-Disposition 的硬要求：中文 id 会在编码与
-        命令行 quoting 上多出两类失败面，非 ASCII 文件名会让部分浏览器
-        存成乱码。
-        """
-        self.assertEqual(ws._sanitize_id("拉康式主体"), "")
+        """book id 支持中文安全目录名并过滤非法字符；下载名保持纯 ASCII。"""
+        self.assertEqual(ws._sanitize_id("拉康式主体"), "拉康式主体")
+        self.assertEqual(ws._sanitize_id("中国哲学史（2012版）"), "中国哲学史-2012版")
+        self.assertEqual(ws._sanitize_id("论语"), "论语")
+        self.assertEqual(ws._sanitize_id("CON"), "")
         self.assertEqual(ws._sanitize_id("Lacan Subject"), "lacan-subject")
         self.assertEqual(ws._sanitize_id("a" * 100), "a" * 40)
         # 下载名：非 ASCII 全部替换掉，扩展名保留

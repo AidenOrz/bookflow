@@ -2,6 +2,19 @@
 
 更新时间：2026-12-22
 
+## 2026-12-22（续）：中文安全目录名、WebUI 可选 MinerU 与 `doctor` 联动
+
+1. **支持中文安全目录名（统一 `input/` 与 `runs/`/`dist/`）**：
+   - `runs.py` 新增 `is_valid_id()` 与 Windows 保留设备名黑名单，放宽 `RE_ID` 支持中文/Unicode 字母数字与 `._-`（仍严拒首尾点、空格、路径分隔符与非法字符）；`tools/migrate_layout.py` 复用 `runs.is_valid_id()`。
+   - `webui/views.py:_sanitize_id()` 与 `webui/static/js/new.js:slugifyBookId()` 同步支持中文安全目录名；`webui/server.py:_upload()` 放行 2 字及以上中文名（不再打回 `book-<hash>`）。
+   - 新建任务页（`new.js`）优先复用 `upload_id` 并增加可编辑「目录名（书籍编号）」输入框，保持 `input/`、`runs/`、`dist/` 一致。
+2. **WebUI 完整支持指定 `ocr_engine`（`auto` / `mineru` / `rapidocr`）**：
+   - `webui/views.py` 在 `RERUN_PARAM_KEYS`、`build_argv()`、`resolve_params()` 接入并校验 `ocr_engine`；`webui/jobs.py` 补入 `run_mineru.py -> ocr` 进度提示。
+   - `webui/static/js/params.js` 补全 `ocr_engine` 标签/值翻译与 `ocr_mineru` 来源名；`new.js` 在第 2 步显式提供「OCR 引擎」下拉框并实时展示 `doctor` 的 MinerU 就绪状态。
+3. **`status.py:doctor()` 对 MinerU 就绪环境的兼容判定**：
+   - 当 `detect_mineru()` 返回可用且显存达标时，`rapidocr` 与 `rapid_layout` 降级为可选（不再阻断 `ocr`/`layout`）；缺失 Python 依赖提示补充 `bookflow.env` 的 `BOOKFLOW_PYTHON` 设置指引。
+4. **文档与测试同步**：更新 `webui/API.md`、`docs/AGENT_CONTRACT.md` 以及 `tests/test_{paths,migrate_layout,webui,webui_shell,status}.py`。
+
 ## 2026-12-22：默认 DirectML 发版与开发/使用者 Agent 文档彻底分离
 
 1. **Release 与便携包构建器默认后端切至 `directml`**：

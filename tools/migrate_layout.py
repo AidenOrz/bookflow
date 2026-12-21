@@ -128,10 +128,10 @@ def _rel(run_root, p):
 
 
 def _props(book_id):
-    """book id 属性：必须过 runs 的白名单（WebUI 的 URL 与 dist/ 目录名共用）。"""
-    if not book_id or not runs.RE_ID.match(book_id):
-        sys.exit("非法 book id：%r\n  只允许 ^[A-Za-z0-9._-]+$（与 runs.RE_ID 同一口径）。"
-                 "中文、带斜杠、空都会在 WebUI 的 URL 上多出失败面。" % (book_id,))
+    """book id 属性：必须过 runs 的安全目录名白名单（WebUI URL 与 dist/ 目录名共用）。"""
+    if not book_id or not runs.is_valid_id(book_id):
+        sys.exit("非法 book id：%r\n  需符合 runs.is_valid_id()（允许中文/字母/数字/._-，"
+                 "禁止首尾点、空格、路径分隔符、非法字符与 Windows 保留设备名）。" % (book_id,))
     return book_id
 
 
