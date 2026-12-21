@@ -8,16 +8,19 @@
     Bookflow.bat              # 自动注入 runtime\\poppler 并以 --app 独立窗口启动 WebUI
     Bookflow.vbs              # 无黑框双击启动器
     Bookflow-CLI.bat          # 透传任意 CLI 参数
-    使用说明.txt              # 面向普通读者的中文说明
-    bookflow.py / *.py / ...  # 仅运行必需代码与 webui/ assets/ 资源（剔除 tests/ docs/ .git/ runs/）
+    创建桌面快捷方式.vbs      # 生成带 Bookflow 图标的桌面快捷方式
+    README.md                 # 面向普通读者的完整使用说明
+    agent.md                  # 面向使用者 AI Agent 的精简命令手册（由仓库根目录 AGENT_GUIDE.md 重命名）
+    bookflow.env.example      # 本地配置文件模板（复制为 bookflow.env 使用）
+    bookflow.py / *.py / ...  # 仅运行必需代码与 webui/ assets/ 资源（剔除 tests/ docs/ .git/ runs/ AGENTS.md）
     runtime/
-      python/                 # Python 3.13 Embeddable + 依赖（cpu 或 directml）
+      python/                 # Python 3.13 Embeddable + 依赖（默认 directml，可选 cpu）
       poppler/Library/bin/    # pdftoppm / pdftotext / pdfinfo 及 DLL
 
 用法：
   python tools/build_portable_win.py --skip-runtime                 # 仅构建应用骨架与 zip（零网络）
-  python tools/build_portable_win.py --backend cpu --verify         # 完整构建并做隔离冒烟验收
-  python tools/build_portable_win.py --backend directml --verify    # Windows DirectML GPU 版
+  python tools/build_portable_win.py --verify                       # 完整构建 DirectML GPU 版并隔离冒烟验收
+  python tools/build_portable_win.py --backend cpu --verify         # 显式构建 CPU 版
 """
 from __future__ import annotations
 
@@ -44,7 +47,8 @@ import paths  # noqa: E402
 import stdio  # noqa: E402
 
 RUNTIME_DIRS = ("bookflow_lib", "decisions_core", "layout", "webui", "assets")
-ROOT_META_FILES = ("README.md", "agent.md", "bookflow.env.example", "pyproject.toml", "requirements.txt", "LICENSE")
+ROOT_META_FILES = ("README.md", "bookflow.env.example", "pyproject.toml", "requirements.txt", "LICENSE")
+ROOT_META_RENAMES = (("AGENT_GUIDE.md", "agent.md"),)
 EXCLUDE_DIR_NAMES = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".hypothesis", "tests", "tools"}
 EXCLUDE_EXTS = (".pyc", ".pyo", ".pyd.tmp")
 
@@ -190,6 +194,13 @@ def stage_app_files(src_root: str, stage_dir: str) -> None:
             shutil.copy2(full, os.path.join(stage_dir, name))
         elif os.path.isfile(full) and name in ROOT_META_FILES:
             shutil.copy2(full, os.path.join(stage_dir, name))
+
+    # 需要重命名打入包根的文档（如 AGENT_GUIDE.md -> agent.md，避免与开发用 AGENTS.md / docs/AGENT_CONTRACT.md 混淆）
+    for src_name, dst_name in ROOT_META_RENAMES:
+        src_path = os.path.join(src_root, src_name)
+        if not os.path.isfile(src_path):
+            raise FileNotFoundError("打包必需文档缺失：%s（目标名 %s）" % (src_path, dst_name))
+        shutil.copy2(src_path, os.path.join(stage_dir, dst_name))
 
     # 运行期子目录（排除 tests/ tools/ __pycache__/）
     for dname in RUNTIME_DIRS:
@@ -431,7 +442,8 @@ def pack_zip_and_sha256(stage_dir: str, out_dir: str, archive_name: str) -> tupl
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="构建 Bookflow Windows 绿色便携整合包")
     ap.add_argument("--version", default=paths.APP_VERSION, help="版本号（默认 %s）" % paths.APP_VERSION)
-    ap.add_argument("--backend", choices=("cpu", "directml"), default="cpu", help="ONNX 推理后端")
+    ap.add_argument("--backend", choices=("cpu", "directml"), default="directml",
+                    help="ONNX 推理后端（默认 directml，无 GPU 时自动回退 CPU）")
     ap.add_argument("--out", default=os.path.join(ROOT, "dist", "release"), help="输出目录")
     ap.add_argument("--python-zip", default="", help="本地 Python Embeddable zip 路径（空则自动下载）")
     ap.add_argument("--poppler-zip", default="", help="本地 Poppler Windows zip 路径（空则自动下载）")

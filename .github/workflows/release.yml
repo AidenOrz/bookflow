@@ -9,7 +9,7 @@ on:
       backend:
         description: "ONNX Runtime backend (cpu or directml)"
         required: true
-        default: "cpu"
+        default: "directml"
         type: choice
         options:
           - cpu
@@ -41,7 +41,7 @@ jobs:
         id: cfg
         shell: pwsh
         run: |
-          $backend = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.backend }}") { "${{ inputs.backend }}" } else { "cpu" }
+          $backend = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.backend }}") { "${{ inputs.backend }}" } else { "directml" }
           $bundle = if ("${{ inputs.bundle_models }}" -eq "true") { "--bundle-models" } else { "" }
           $ver = if ("${{ github.ref }}".StartsWith("refs/tags/v")) { "${{ github.ref_name }}".TrimStart("v") } else { "1.0.0" }
           "backend=$backend" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
