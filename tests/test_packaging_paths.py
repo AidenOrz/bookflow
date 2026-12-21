@@ -168,5 +168,44 @@ class TestStreamingUploadAndShutdown(unittest.TestCase):
         self.assertEqual(hub.by_run, {})
 
 
+class TestLocalEnvAndMineruHint(unittest.TestCase):
+    def test_read_and_load_local_env_precedence(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-pkg-env-code-") as code_dir, \
+                tempfile.TemporaryDirectory(prefix=".tmp-pkg-env-data-") as data_dir:
+            with open(os.path.join(code_dir, "bookflow.env"), "w", encoding="utf-8") as f:
+                f.write("# comment\nBOOKFLOW_MINERU_KIT=\"C:\\code\\mineru-kit.exe\"\nBOOKFLOW_MAX_UPLOAD_MB=1024\n")
+            with open(os.path.join(data_dir, "bookflow.env"), "w", encoding="utf-8") as f:
+                f.write("BOOKFLOW_MAX_UPLOAD_MB=4096\n")
+            vals = paths.read_local_env(code_dir=code_dir, data_dir=data_dir)
+            self.assertEqual(vals["BOOKFLOW_MINERU_KIT"], r"C:\code\mineru-kit.exe")
+            self.assertEqual(vals["BOOKFLOW_MAX_UPLOAD_MB"], "4096")
+
+            # 系统环境变量优先级高于 bookflow.env
+            with mock.patch.dict(os.environ, {"BOOKFLOW_MAX_UPLOAD_MB": "512"}, clear=False):
+                os.environ.pop("BOOKFLOW_MINERU_KIT", None)
+                paths.load_local_env(code_dir=code_dir)
+                self.assertEqual(os.environ["BOOKFLOW_MAX_UPLOAD_MB"], "512")
+                self.assertEqual(os.environ["BOOKFLOW_MINERU_KIT"], r"C:\code\mineru-kit.exe")
+                os.environ.pop("BOOKFLOW_MINERU_KIT", None)
+
+    def test_detect_mineru_reads_local_env_and_gives_actionable_hint(self):
+        with mock.patch.dict(os.environ, {"BOOKFLOW_MINERU_KIT": ""}, clear=False), \
+                mock.patch.object(paths, "read_local_env", return_value={}), \
+                mock.patch("shutil.which", return_value=None), \
+                mock.patch("os.path.isfile", return_value=False):
+            info = env.detect_mineru()
+        self.assertFalse(info["available"])
+        self.assertIn("bookflow.env", info["reason"])
+        self.assertIn("可选", info["reason"])
+        self.assertIn("BOOKFLOW_MINERU_KIT", info["reason"])
+
+        fake_kit = sys.executable
+        with mock.patch.dict(os.environ, {"BOOKFLOW_MINERU_KIT": ""}, clear=False), \
+                mock.patch.object(paths, "read_local_env", return_value={"BOOKFLOW_MINERU_KIT": fake_kit}):
+            info2 = env.detect_mineru()
+        self.assertTrue(info2["available"])
+        self.assertEqual(info2["kit"], fake_kit)
+
+
 if __name__ == "__main__":
     unittest.main()

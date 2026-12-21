@@ -34,7 +34,12 @@ import paths                   # noqa: E402
 import runs                    # noqa: E402
 import status as status_mod    # noqa: E402
 
+paths.load_local_env()
 ROOT = paths.data_root()
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("image/x-icon", ".ico")
+mimetypes.add_type("image/svg+xml", ".svg")
 
 from webui.crops import _safe_rel, crop_png, page_png  # noqa: E402
 from webui.jobs import (                               # noqa: E402

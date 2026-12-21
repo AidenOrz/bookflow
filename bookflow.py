@@ -259,6 +259,7 @@ def build_parser():
 
 
 def main():
+    paths.load_local_env()
     ap = build_parser()
     a = ap.parse_args()
     if a.stage == "review":

@@ -7,6 +7,12 @@ if exist "%~dp0runtime\poppler\Library\bin" set "PATH=%~dp0runtime\poppler\Libra
 if exist "%~dp0runtime\poppler\bin" set "PATH=%~dp0runtime\poppler\bin;%PATH%"
 if exist "%~dp0runtime\tesseract" set "PATH=%~dp0runtime\tesseract;%PATH%"
 
+if not defined BOOKFLOW_PYTHON if exist "%~dp0bookflow.env" (
+    for /f "usebackq tokens=1,* delims==" %%A in ("%~dp0bookflow.env") do (
+        if /i "%%A"=="BOOKFLOW_PYTHON" set "BOOKFLOW_PYTHON=%%~B"
+    )
+)
+
 set "PY="
 if defined BOOKFLOW_PYTHON if exist "%BOOKFLOW_PYTHON%" (
     set "PY=%BOOKFLOW_PYTHON%"
