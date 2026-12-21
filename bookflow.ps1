@@ -15,6 +15,19 @@ foreach ($bin in $BundledBins) {
     }
 }
 
+$EnvFile = Join-Path $RepoRoot "bookflow.env"
+if (-not $env:BOOKFLOW_PYTHON -and (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+    Get-Content -LiteralPath $EnvFile -Encoding UTF8 | ForEach-Object {
+        $line = $_.Trim()
+        if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
+            $k, $v = $line.Split("=", 2)
+            if ($k.Trim() -eq "BOOKFLOW_PYTHON") {
+                $env:BOOKFLOW_PYTHON = $v.Trim().Trim('"').Trim("'")
+            }
+        }
+    }
+}
+
 $Candidates = @()
 if ($env:BOOKFLOW_PYTHON) {
     $Candidates += $env:BOOKFLOW_PYTHON

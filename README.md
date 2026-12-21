@@ -1,121 +1,185 @@
-# bookflow
+# Bookflow
 
-扫描版 PDF → 可跳转、可重排的电纸书 EPUB 3.0。整条链路本地运行，不上传任何页面。
+扫描版 PDF → 可跳转、可重排的 **EPUB 3.0** 电纸书。整条链路本地离线运行，不上传任何页面或文本，保护版权书籍隐私。
 
-## 它解决什么问题
+> **AI Agent 请先阅读根目录 [agent.md](agent.md)**（包含环境识别、配置、CLI/JSON 契约、退出码、租约协议与排障速查）。
 
-PDF→EPUB 其实是**两个异质任务**：像素→文字（OCR，占 80% 工作量与 95% 的失败率），
-以及文字→结构（分章、合段、目录）。市面上的工具大多只做后半段，默认输入自带完好文字层；
-遇到纯扫描书就直接放弃。
+---
 
-这个工作流把前半段也做实，并且 **章节层级交给书里印好的目录页决定，不靠字号猜**。
+## 核心特性
 
-## 几个关键取舍
+- **目录驱动分章**：先解析印刷目录页拿到权威条目与层级，再在正文中顺序单调匹配——不靠字号猜，`第X章 / 第X节 / 一、` 三级稳定还原。
+- **页眉页脚自适应**：从数据统计学习书眉与页码位置，避免硬阈值误删正文首行。
+- **EPUB 3 弹窗脚注**：正文渲染为 `<a epub:type="noteref">`，注文为 `<aside epub:type="footnote">`，兼容 Apple Books / Thorium / Kobo 浮层弹出；锚不上正文的注降级为章末注，**一条不丢**。
+- **宁可少连不可错连**：脚注仅在「本页正文恰好一个该号 + 注区恰好一条同号」时内联，杜绝盲目按序错配。
+- **保守纠错 + 人机协同校对台**：`fix.py` 仅自动修「错误写法根本不是词」的对子；两可候选进 `review/decisions.json`，在本地 Web 工作台或通过 AI Agent 按 L0–L3 分级裁决、回填并一键重编 EPUB。
+- **多引擎可扩展**：默认内置 **RapidOCR + PP-DocLayoutV3**（CPU/GPU 均可用）；支持 Windows 原生 WinRT `winocr` / Tesseract 第二引擎交叉比对；可选接入独立环境 **MinerU** 引擎（≥6 GiB NVIDIA 显存）。
 
-- **目录驱动分章**：先解析印刷目录页拿到权威条目与层级，再在正文里顺序单调匹配。
-  比按字号/版式猜稳得多，`第X章 / 第X节 / 一、` 三级能稳定还原。
-- **页眉页脚阈值自适应**：从数据里学书眉的位置，不写死常数。写死 10.5% 曾把正文首行整行删掉。
-- **EPUB3 弹窗脚注**：正文渲染成 `<a epub:type="noteref">`，注文是 `<aside epub:type="footnote">`，
-  Apple Books / Thorium / Kobo 直接浮层弹出。锚不上正文的注降级成章末注，**一条都不丢**。
-- **宁可少连不可错连**：脚注只在本页"正文恰好一个该号 + 注区恰好一条同号"时才内联。
-  盲目按顺序配对实测 26 对里 26 对错配。
-- **不自动改错字**：fix 只收录"错误写法在中文里根本不是词"的对子；两种写法都成立的只出候选清单，
-  交人裁决（见 [PROMPTS.md](PROMPTS.md) 的 L0~L3 分级）。
+---
 
-## 文档
+## 方式一：Windows 绿色便携包（推荐普通读者，免安装）
 
-| 文档 | 内容 |
-|---|---|
-| [docs/README.md](docs/README.md) | 快速开始、阶段命令、实测数据、引擎选型、已知限制 |
-| [docs/architecture.md](docs/architecture.md) | 系统目标与边界、架构图、模块清单、数据契约、关键设计决策 |
-| [docs/HANDOFF.md](docs/HANDOFF.md) | 当前进度、已修问题清单、下一步 |
-| [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | **依赖与解释器（唯一事实源）**：装什么、缺了哪个阶段跑不了、怎么用 `doctor` 自检 |
-| [docs/MEMORY.md](docs/MEMORY.md) | 事实速查、约定、踩过的坑（每条都有真实案例） |
-| [webui/API.md](webui/API.md) | WebUI 前后端 API 契约（已冻结） |
-| [AGENTS.md](AGENTS.md) | **项目级开发与测试规则**：防静默错误铁律、修复权衡原则与强测试自检清单 |
-| [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) | **给 AI agent 的接入契约**：标准入口、状态 JSON 字段、退出码、协同约定 |
-| [PROMPTS.md](PROMPTS.md) | 分级裁决策略与提示词（L0~L3） |
+便携包已内置 **Python 3.13 运行时**、**Poppler（`pdftoppm` / `pdftotext` / `pdfinfo`）** 与 **RapidOCR / 版面分析依赖**，无需手动装 Python 或配置系统环境变量。
 
-## 30 秒上手
+### 1. 下载与校验
+1. 从 GitHub Releases 或 Actions 产物下载 `bookflow-v1.0.0-win64-cpu.zip`（以及 `SHA256SUMS.txt`）。
+2. 可选完整性校验（PowerShell）：
+   ```powershell
+   Get-FileHash .\bookflow-v1.0.0-win64-cpu.zip -Algorithm SHA256
+   ```
+   核对输出哈希与 `SHA256SUMS.txt` 中对应行一致。
+3. **解压到普通可写目录**（例如 `D:\Bookflow\`，尽量避免放进 `C:\Program Files\`；中文与空格路径均兼容）。
 
-依赖、解释器选择与自检方式见 **[docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)**。
-一句话：**PATH 上的 `python` 未必是装好 OCR 依赖的那个**，先用 `doctor` 确认，
-再把它填进下面的 `$py`。
+### 2. 启动与桌面快捷方式
+- **双击 `Bookflow.vbs`**（推荐）：无黑框后台启动，并自动以 Edge / Chrome 独立应用窗口打开工作台（任务栏显示 Bookflow 书本图标）。
+- **双击 `Bookflow.bat`**：带控制台日志窗口启动，便于观察运行进度或排查报错。
+- **双击 `创建桌面快捷方式.vbs`**：一键在桌面生成带 Bookflow 图标的快捷方式。
+- **命令行高级模式**：在便携包根目录打开终端，运行 `Bookflow-CLI.bat doctor` 或 `Bookflow-CLI.bat --help`。
 
-~~~powershell
-# $py 换成**装好依赖**的解释器路径，例如 E:\ocr-venv\Scripts\python.exe
-# 先验证：& $py bookflow.py doctor   → 退出码 0 才说明必需依赖齐全
-$py = "python"
+> 若 Windows SmartScreen 弹出「未知发布者」提示，确认压缩包来自可信 Release 且 SHA-256 校验一致后，点「更多信息 → 仍要运行」。
 
-# 图形界面（本地工作台：方案、处理进度、校对、成品；Windows 也可用 start-ui.bat / .\bookflow.ps1）
-& $py bookflow.py ui
+### 3. 首次使用与数据保存位置
+1. 打开工作台后，先看顶栏右侧 **环境自检胶囊**：
+   - 绿色「环境就绪」表示必需依赖全部正常（可选依赖如 `MinerU` 未安装会提示缺省，**完全不影响默认 RapidOCR 正常出书**）。
+2. **数据保存位置**：
+   - 便携包默认把输入 PDF、工作区、校对表与成品 EPUB 保存在程序根目录的 `data\` 文件夹（`data\input\`、`data\runs\`、`data\dist\`）。移动整个 Bookflow 文件夹即可带走全部数据。
+   - 若将程序放到只读目录，会自动改存到 `%LOCALAPPDATA%\Bookflow\`。
+   - 点击顶栏路径标签或运行 `Bookflow-CLI.bat doctor --json` 可随时查看实际 `data_root`。
+3. **大文件导入**：
+   - 网页上传采用流式分块落盘，默认上限 **2048 MiB**（不会爆内存）。
+   - 超过 500 MiB 的高清扫描书建议在「新建任务」页直接填写 **本机 PDF 路径** 导入，速度更快。
+4. **首次 OCR 模型缓存**：
+   - 若下载的是未预置模型的标准包（`bundle_models=false`），首次运行 OCR 时会自动联网下载一次模型到本地缓存，完成后可完全离线使用。
+5. **推荐 EPUB3 阅读器**：
+   - Windows / macOS：**Thorium Reader**、**Apple Books**、**Calibre E-book Viewer**
+   - 墨水屏 / 移动端：**Kobo**、**KOReader**、**多看 / 微信读书**（注：部分老阅读器不支持弹窗脚注，会自动显示为可点击跳注）。
 
-# 全流程：PDF → pages → ocr → repair → layout → md → audit → decisions → epub（含弹窗脚注）
-& $py bookflow.py all --work ./run1 --pdf "D:/books/某书.pdf" `
+---
+
+## 方式二：源码运行与命令行（开发者）
+
+### 1. 安装依赖
+Python 建议 **3.11 ~ 3.13**（主运行与测试在 3.13 验证）：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[layout,cpu]"      # CPU 版
+# Windows 独显加速可将 cpu 改为 gpu-win（安装 onnxruntime-directml）
+# 开发与测试工具：pip install -e ".[dev]"
+```
+
+同时需要安装 **Poppler**（含 `pdftoppm` / `pdftotext` / `pdfinfo`）并加入 `PATH`。完整环境说明见 [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)。
+
+### 2. 常用命令
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+
+# 环境自检（退出码 0 = 必需依赖齐全）
+& $py -X utf8 bookflow.py doctor
+
+# 启动本地 Web 工作台（--app 为 Edge/Chrome 独立应用窗口模式）
+& $py -X utf8 bookflow.py ui --app
+
+# 一键全流程：PDF → render → ocr → repair → layout → md → audit → decisions → epub
+& $py -X utf8 bookflow.py all --work runs/mybook --pdf "D:/books/某书.pdf" `
     --title "书名" --author "作者" --publisher "出版社"
 
-# 只重排版（改了 layout.py 之后，秒级）
-& $py bookflow.py md --work ./run1 --title "书名"
+# 只重排版（秒级）
+& $py -X utf8 bookflow.py md --work runs/mybook --title "书名"
 
-# 这本书现在到哪一步了（人读 / 给 agent 读纯 JSON）
-& $py bookflow.py status --work runs/lacan
-& $py bookflow.py status --all-runs --json
+# 查看进度与下一步（人读 / 纯 JSON）
+& $py -X utf8 bookflow.py status --work runs/mybook
+& $py -X utf8 bookflow.py status --all-runs --json
 
-# 环境自检：缺什么会让哪个阶段跑不了
-& $py bookflow.py doctor
+# 双引擎补识别与裁决回填闭环
+& $py -X utf8 bookflow.py ocr2 --work runs/mybook
+& $py -X utf8 bookflow.py decisions --work runs/mybook --from all --merge
+& $py -X utf8 bookflow.py review --work runs/mybook --pending --n 20 --json
+& $py -X utf8 bookflow.py judge --work runs/mybook --accept-confident --min-ratio 10 --dry-run --json
+& $py -X utf8 bookflow.py apply --work runs/mybook --apply --then layout,md,epub --json
+```
 
-# 第二 OCR（Tesseract）与候选收敛、批量裁决、回填串联下游
-& $py bookflow.py ocr2 --work runs/lacan [--dst ocr_tess]
-& $py bookflow.py decisions --work runs/lacan --from all --merge
-& $py bookflow.py review --work runs/lacan --pending --n 20 --json
-& $py bookflow.py review --parse --sheet runs/lacan/report/review-0001.json --input reply.txt --out parsed.json
-& $py bookflow.py judge --work runs/lacan --input parsed.json --actor "agent:claude" --json
-& $py bookflow.py judge --work runs/lacan --accept-confident --min-ratio 10 --dry-run --json
-& $py bookflow.py apply --work runs/lacan --apply --then layout,md,epub --json
+### 3. 质量门禁、测试与便携包构建
 
-# 端到端成书基线基准（7 页合成脱敏集，不污染目录）
-& $py -X utf8 bench.py --fixture --json
+```powershell
+& $py -X utf8 bench.py --fixture --json                 # 7 页脱敏成书基线基准
+& $py -X utf8 tests/run.py --gate                       # mypy + node --check + bench + fast
+& $py -X utf8 tests/run.py --all                        # 全量回归（含矩阵 / Hypothesis / E2E）
+& $py -X utf8 tools/diff_cov.py --base main --core -- --fast  # 增量与核心模块覆盖率
+& $py -X utf8 tools/build_portable_win.py --backend cpu --verify  # 构建 Windows 绿色便携包
+```
 
-# 跑测试（统一缓冲输出 + 快慢分级；标准 unittest discover 同样可用）
-& $py -X utf8 tests/run.py --fast          # 日常快速回归（纯单测，跳过 HTTP/CLI/图像慢测）
-& $py -X utf8 tests/run.py                 # 全量测试（缓冲噪音，失败才吐日志）
-& $py -X utf8 tests/run.py --json          # 机器可读 JSON 报告（stdout 只有一份 JSON）
-& $py -m unittest discover -s tests -q -b  # 标准 unittest 兼容入口
-~~~
+---
 
-## 目录
+## 本地配置文件 `bookflow.env`（含 MinerU 启用教程）
+
+所有可选路径与参数都可以在根目录的 **`bookflow.env`** 中配置，无需修改系统环境变量：
+
+1. 将根目录的 **`bookflow.env.example`** 复制一份并重命名为 **`bookflow.env`**（便携包也可放在 `data\bookflow.env`，优先级更高）。
+2. 取消对应行开头的 `#` 并填写实际路径（`bookflow.env` 已加入 `.gitignore`，不会误提交）。
+
+| 配置项 | 说明 | 示例 |
+|---|---|---|
+| `BOOKFLOW_MINERU_KIT` | 可选引擎 MinerU 的 `mineru-kit.exe` 完整路径 | `E:\workspace\mineru\.venv\Scripts\mineru-kit.exe` |
+| `BOOKFLOW_OCR_ENGINE` | 默认 OCR 引擎：`auto` / `rapidocr` / `mineru` | `auto` |
+| `BOOKFLOW_HOME` | 自定义用户数据目录（`runs/` `input/` `dist/`） | `D:\BookflowData` |
+| `BOOKFLOW_PYTHON` | 源码启动器（`start-ui.bat` / `bookflow.ps1`）使用的解释器 | `E:\ocr-venv\Scripts\python.exe` |
+| `BOOKFLOW_MAX_UPLOAD_MB` | 网页上传 PDF 大小上限（MiB，默认 `2048`） | `4096` |
+| `TESSDATA_PREFIX` | 使用 Tesseract 作第二 OCR 引擎时的语言包目录 | `C:\tessdata` |
+
+### 如何启用可选引擎 MinerU
+
+MinerU（v4.x，标准档识别 + 版面分析）与默认 RapidOCR 依赖冲突，需装在**独立的 Python 3.12 虚拟环境**（需 ≥6 GiB NVIDIA 显存）。未安装完全不影响默认 RapidOCR 正常出书。
+
+1. 在独立目录安装 MinerU 并确认 `mineru-kit.exe` 位置（例如 `E:\workspace\mineru\.venv\Scripts\mineru-kit.exe`）。
+2. 复制 `bookflow.env.example` 为 `bookflow.env`，取消注释并填入：
+   ```ini
+   BOOKFLOW_MINERU_KIT=E:\workspace\mineru\.venv\Scripts\mineru-kit.exe
+   ```
+3. 在工作台顶栏点 **刷新**（或运行 `doctor`），`mineru` 状态即会变为就绪（无需重启服务）。
+
+---
+
+## 常见问题（FAQ）
+
+- **顶栏提示「未安装可选引擎 MinerU / 找不到 mineru-kit」怎么办？**
+  MinerU 是可选增强引擎，默认 RapidOCR 可以直接处理扫描书。如需启用，按上一节在根目录 `bookflow.env` 中填写 `BOOKFLOW_MINERU_KIT` 即可。
+- **直接关闭浏览器窗口后，后台 OCR 进程还在跑吗？**
+  在终端窗口按 `Ctrl+C` 或关闭服务窗口时，Bookflow 会自动通过 `kill_tree` 清理运行中的子进程树。若通过 `Bookflow.vbs` 无黑框启动，可在网页中点「中止」，或在任务管理器结束 `Bookflow` 对应的 `python.exe`。
+- **上传大 PDF 提示 `413` 超过上限？**
+  改用「新建任务」页的 **本机 PDF 路径** 导入（零拷贝、不占内存），或在 `bookflow.env` 调大 `BOOKFLOW_MAX_UPLOAD_MB`。
+- **为什么纯扫描书的 `verify` 显示不适用？**
+  扫描书没有自带 PDF 文字层，无法做「文字层 vs OCR」比对，这不是故障；可在处理进度页使用 `ocr2 + disagree`（双引擎交叉比对）和 `audit`（形近字审核）生成校对清单。
+- **如何升级便携包且保留已有书籍？**
+  保留旧目录下的 `data\`（以及自定义的 `bookflow.env`），把它们复制到新版本便携包根目录即可。
+
+---
+
+## 目录与文档导航
 
 | 路径 | 说明 |
 |---|---|
-| `bookflow.py` | CLI 入口与阶段编排 |
-| `run_ocr.py` / `repair.py` | OCR 与补识别 |
-| `run_layout.py` | 版面分析（脚注/页眉/页码分流，可选） |
-| `layout.py` | 版面清理、合段、目录驱动分章、脚注锚定（核心，最复杂） |
-| `fix.py` / `qa.py` / `audit.py` | 形近字修正 / 质检 / 替换型错字候选 |
-| `disagree.py` / `decisions.py` / `apply_decisions.py` | 双模型分歧召回 / 裁决表适配・锁・L2 规则・无头 `judge` / 裁决回填 |
-| `make_table.py` | 裁决表 ⇄ 人填的 Markdown 表格（只填两列，按词对分组） |
-| `paths.py` / `manifest.py` / `runs.py` | 目录分层解析 / 本次运行的事实源 / run 发现与进度 |
-| `webui/` | 本地面板：`server.py`（纯标准库后端）+ `static/`（零构建前端） |
-| `tools/migrate_layout.py` | 平铺工作目录 → 分层布局的可回滚迁移 |
-| `tools/build_portable_win.py` / `pyproject.toml` | Windows 绿色便携整合包构建器（配 `.github/workflows/release.yml` 自动发版）与标准包元数据 |
-| `epub3.py` / `make_epub.py` | EPUB3 构建（弹窗脚注 `noteref`/`aside`）与 CLI |
-| `assets/style.css` | 成书样式表 |
-| `cover.py` / `check_epub.py` | 封面裁切 / EPUB 结构校验 |
-| `jsonio.py` | JSON 读写工具（原子写、句柄安全） |
-| `status.py` | **状态汇总与环境自检**：一条命令说清「到哪一步、卡在哪、下一步做什么」（给人与 agent 共用） |
-| `review_sheet.py` | **待裁决项 → 一屏 N 条的对照图 + 索引**（给多模态模型的批量输入） |
-| `lease.py` | 裁决表的**交接锁**：谁现在在改这本书、改到什么时候 |
-| `bench.py` | **端到端成书基线基准**：跑通 `layout` + `fix` + `qa` + `epub3`（支持 `--fixture` / `--work` / `--compare`） |
-| `start-ui.bat` / `bookflow.ps1` | Windows 一键启动器（自动探测 Python 环境并转发至 `bookflow.py`） |
-| `tests/` | 回归测试与分级入口：`tests/run.py`（统一输出 + `--fast`/`--slow` 分级）、`tests/_tiers.py`、`tests/fixtures/sample_book/`（7 页合成脱敏集），兼容 `unittest discover -s tests` |
-| `input/` `runs/` `dist/` | 输入落档 / 新书工作目录 / 交付物（均不入库） |
-| `pages/` `ocr*/` `out/` | 旧平铺布局的运行产物（已 `.gitignore`，不入库） |
+| [agent.md](agent.md) | **AI Agent 首读手册与接口契约**（环境配置、CLI/JSON schema、退出码、租约与 FAQ） |
+| [AGENTS.md](AGENTS.md) | 项目级开发、修复与强测试规则（面向源码协作） |
+| [webui/API.md](webui/API.md) | WebUI 前后端接口契约（冻结） |
+| [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | 依赖与解释器清单（唯一事实源） |
+| [docs/architecture.md](docs/architecture.md) | 系统目标、边界、模块清单与数据契约 |
+| [docs/README.md](docs/README.md) | 深入命令参考、实测数据与已知限制 |
+| [docs/HANDOFF.md](docs/HANDOFF.md) | 当前进度与版本交接记录 |
+| [docs/MEMORY.md](docs/MEMORY.md) | 长期工程铁律与踩坑速查 |
+| [PROMPTS.md](PROMPTS.md) | 分级裁决策略与提示词（L0–L3） |
+| `bookflow.env.example` | 本地配置文件模板（复制为 `bookflow.env` 使用） |
+| `pyproject.toml` | 标准 Python 包元数据与可选依赖组（`layout`/`cpu`/`gpu-win`/`dev`） |
+| `tools/build_portable_win.py` | Windows 绿色便携整合包构建器（配 `.github/workflows/release.yml` 自动发版） |
+| `tools/diff_cov.py` | 增量与核心决策模块行/分支覆盖率工具 |
+
+---
 
 ## 关于扫描书与版权
 
-仓库里只有代码、文档和测试。**扫描页、OCR 中间结果、成书都不入库**，
-它们有版权，只应留在你自己的机器上。
+仓库只包含代码、文档与合成脱敏测试夹具。**扫描页、OCR 中间结果、成品 EPUB 与个人 `bookflow.env` 均不入库**。
 
 ## 许可
 
-MIT
+[MIT](LICENSE)

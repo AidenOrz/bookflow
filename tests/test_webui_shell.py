@@ -259,6 +259,19 @@ class TestWebuiShellFast(unittest.TestCase):
         self.assertEqual(info["pages"], 42)
         self.assertEqual(info["meta"]["title"], "My Book")
 
+    def test_static_brand_icons_and_manifest_served(self):
+        for route, want_sub in (
+            ("/favicon.ico", "icon"),
+            ("/favicon.svg", "svg"),
+            ("/icon-192.png", "png"),
+            ("/manifest.webmanifest", "manifest"),
+        ):
+            with self.subTest(route=route):
+                code, hdrs, raw = _in_mem_raw("GET", route)
+                self.assertEqual(code, 200)
+                self.assertGreater(len(raw), 50)
+                self.assertIn(want_sub, hdrs.get("content-type", "").lower())
+
     def test_apply_uses_bookflow_apply_with_then(self):
         root = _mk_run(self.tmp, "run-a", lines=1, verdict="B")
         jobs = []

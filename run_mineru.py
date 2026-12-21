@@ -189,7 +189,13 @@ def _middle_full_page_count(doc):
 def _parse(a):
     kit = a.mineru_kit or detect_mineru()["kit"]
     if not kit:
-        sys.exit("找不到 mineru-kit，请指定 --mineru-kit 或 BOOKFLOW_MINERU_KIT")
+        sys.exit(
+            "找不到可选引擎 mineru-kit（不影响默认 RapidOCR 正常出书）。\n"
+            "如需启用，请任选其一：\n"
+            "  1. 传入参数 --mineru-kit <路径\\mineru-kit.exe>\n"
+            "  2. 将根目录 bookflow.env.example 复制为 bookflow.env 并填入 BOOKFLOW_MINERU_KIT=<路径\\mineru-kit.exe>\n"
+            "  3. 设置系统环境变量 BOOKFLOW_MINERU_KIT"
+        )
     span = "1-%d" % a.limit_pages if a.limit_pages else "all"
     with tempfile.TemporaryDirectory() as tmp:
         r = subprocess.run([kit, "parse", "-p", span, "-f", "middle_json", "--tier", "standard",

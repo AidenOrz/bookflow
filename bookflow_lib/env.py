@@ -55,6 +55,7 @@ def detect_onnx_backend():
     return {"available": True, "providers": providers, "gpu": gpu, "backend": backend}
 
 
+paths.load_local_env()
 inject_bundled_runtime_path()
 
 BASE_PKGS = ("PIL", "numpy")          # cover / make_review / run_layout / repair 都用得上
@@ -94,8 +95,10 @@ def _importable(mod):
 
 def detect_mineru():
     """独立环境的 MinerU CLI 与单卡最大显存，不加载模型。"""
+    local_env = paths.read_local_env()
+    env_kit = (os.getenv("BOOKFLOW_MINERU_KIT") or local_env.get("BOOKFLOW_MINERU_KIT") or "").strip()
     sibling = os.path.join(os.path.dirname(HERE), "mineru", ".venv", "Scripts", "mineru-kit.exe")
-    kit = next((p for p in (os.getenv("BOOKFLOW_MINERU_KIT"), sibling)
+    kit = next((p for p in (env_kit, sibling)
                 if p and os.path.isfile(p)), None) or shutil.which("mineru-kit")
     try:
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
@@ -107,7 +110,13 @@ def detect_mineru():
     gpu_ok = vram is not None and vram >= 6000
     reason = ""
     if not kit:
-        reason = "找不到 mineru-kit，请设置 BOOKFLOW_MINERU_KIT"
+        reason = (
+            "未安装可选引擎 MinerU（不影响默认 RapidOCR 正常出书）。"
+            "如需启用：在独立 Python 3.12 环境安装 mineru-kit 后，"
+            "将根目录 bookflow.env.example 复制为 bookflow.env 并填入 "
+            "BOOKFLOW_MINERU_KIT=你的路径\\mineru-kit.exe"
+            "（或设置系统环境变量 BOOKFLOW_MINERU_KIT），在界面点「刷新」即可生效。"
+        )
     elif not gpu_ok:
         reason = ("MinerU standard 需要至少 6000 MiB 显存（未检测到 NVIDIA GPU / nvidia-smi）"
                   if vram is None else

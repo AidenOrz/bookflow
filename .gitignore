@@ -42,3 +42,4 @@ __pycache__/
 .mypy_cache/
 .hypothesis/
 .coverage
+bookflow.env

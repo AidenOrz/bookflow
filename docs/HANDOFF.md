@@ -17,8 +17,12 @@
 3. **阶段 3 —— `--app` 独立应用窗口与 Windows 绿色便携包构建器**：
    - `bookflow.py ui --app` / `webui/server.py:_open_app_window()` 支持以本机 Edge/Chrome 独立无地址栏窗口打开工作台（不可用时自动退回默认浏览器）。
    - 新增 `tools/build_portable_win.py`：白名单收集运行期文件（排除 `tests/`、`tools/`、`.git/`、`runs/`、`__pycache__/`），生成 `.portable`、`Bookflow.bat`、`Bookflow.vbs`、`Bookflow-CLI.bat`、`使用说明.txt`、`runtime/python`、`runtime/poppler`、`.zip` 与 `SHA256SUMS.txt`，内置清空 PATH 隔离验收；新增 `tests/test_build_portable.py`。
-4. **阶段 4 —— GitHub Release 自动发版工作流**：
-   - 新增 `.github/workflows/release.yml`：支持 `v*` tag 自动发版与 `workflow_dispatch` 手动选择 `cpu`/`directml` 和 `--bundle-models`，在 `windows-latest` 构建并隔离验收便携包后上传产物与 Release。
+4. **阶段 4（`73f3b21`）—— GitHub Release 自动发版工作流**：
+   - 新增 `.github/workflows/release.yml`：支持 `v*` tag 自动发版与 `workflow_dispatch` 手动选择 `cpu`/`directml` 和 `--bundle-models`，在 `windows-latest` 构建并隔离验收便携包后上传产物与 Release（已在 Run `50818385609` 实测全绿并产出 170.4 MB Artifact）。
+5. **发布打磨（分支 `feat/release-polish`）—— 应用图标、`bookflow.env`、根目录 `agent.md` 与合并版 `README.md`**：
+   - 新增矢量与多尺寸位图品牌图标（`webui/static/favicon.svg`、`favicon.ico`、`icon-192.png`、`icon-512.png`、`manifest.webmanifest`、`assets/bookflow.ico`），接入 `index.html`、静态 MIME 类型与便携包 `创建桌面快捷方式.vbs`。
+   - `paths.py` 新增 `read_local_env()` / `load_local_env()` 支持根目录与 `data/` 下 `bookflow.env` 配置（新增 `bookflow.env.example` 并忽略 `bookflow.env`）；`detect_mineru()` 与 `run_mineru.py` 改为实时读取并输出清晰的可选引擎配置指引。
+   - 将 `docs/AGENT_CONTRACT.md` 迁至根目录 [../agent.md](../agent.md) 并补充环境识别、`bookflow.env` 配置与 FAQ，同步全仓引用；重写 [../README.md](../README.md) 合并便携包使用说明与开发说明；`tools/build_portable_win.py` 改为直接打包 `README.md`、`agent.md`、`bookflow.env.example` 与 `创建桌面快捷方式.vbs`（移除旧简化版 `使用说明.txt`）。
 
 ## 2026-12-16：架构硬化与可维护性全量改造（分支 `refactor/architecture-hardening`，已合入 `main` `9a5c357`）
 

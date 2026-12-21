@@ -123,6 +123,63 @@ def data_root():
     return data_root_mode()[0]
 
 
+def _parse_env_file(path):
+    """解析极简 KEY=VALUE 配置文件（支持 # 注释与成对引号，绝不抛异常）。"""
+    out = {}
+    if not path or not os.path.isfile(path):
+        return out
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip()
+                if not k:
+                    continue
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                out[k] = v
+    except OSError:
+        return out
+    return out
+
+
+def read_local_env(code_dir=None, data_dir=None):
+    """读取根目录与数据目录的 `bookflow.env`（data_dir 覆盖 code_dir）。"""
+    cdir = os.path.abspath(code_dir or CODE_ROOT)
+    vals = _parse_env_file(os.path.join(cdir, "bookflow.env"))
+    ddir = data_dir
+    if ddir is None:
+        if vals.get("BOOKFLOW_HOME"):
+            ddir = os.path.abspath(vals["BOOKFLOW_HOME"])
+        else:
+            ddir = data_root_mode(cdir)[0]
+    if ddir and os.path.normcase(os.path.abspath(ddir)) != os.path.normcase(cdir):
+        vals.update(_parse_env_file(os.path.join(os.path.abspath(ddir), "bookflow.env")))
+    return vals
+
+
+def load_local_env(code_dir=None):
+    """将 `bookflow.env` 中的配置写入 `os.environ`（不覆盖已显式设置的系统环境变量）。"""
+    cdir = os.path.abspath(code_dir or CODE_ROOT)
+    first = _parse_env_file(os.path.join(cdir, "bookflow.env"))
+    for k, v in first.items():
+        if v:
+            os.environ.setdefault(k, v)
+    ddir = data_root_mode(cdir)[0]
+    merged = dict(first)
+    if os.path.normcase(ddir) != os.path.normcase(cdir):
+        second = _parse_env_file(os.path.join(ddir, "bookflow.env"))
+        for k, v in second.items():
+            if v:
+                os.environ.setdefault(k, v)
+        merged.update(second)
+    return merged
+
+
 def repo_root():
     """兼容入口：返回用户数据根（源码开发态下与 REPO_ROOT 一致）。"""
     return data_root()

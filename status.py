@@ -831,7 +831,7 @@ def collect(run_id, repo=None, with_doctor=False):
         })
 
     # 4) 阻塞：**必经阶段** failed，或下一步必经阶段现在跑不了（can_run=false）。
-    #    两者都必须把 level 标成 error，blocked 才为真、退出码才给 3（契约见文件头与 docs/AGENT_CONTRACT.md §2.1）。
+    #    两者都必须把 level 标成 error，blocked 才为真、退出码才给 3（契约见文件头与 agent.md §2.1）。
     if nxt.get("status") == "failed":
         problems.append({"level": "error", "kind": "stage_failed",
                          "say": nxt["say"]})
@@ -1047,7 +1047,7 @@ def to_text(st):
         nd = rc.get("notes") or {}
         # 必须报**不截断**的总数：recount.notes.issues 有 20 条上限，拿 len() 当条数
         # 会让同一条命令同时打出两个数字（实测「20 处」与「[阻断] 25 处」并存），
-        # 正是 docs/AGENT_CONTRACT.md §1 那条铁律（清单一有上限，别把截断值当真实数量）。
+        # 正是 agent.md §1 那条铁律（清单一有上限，别把截断值当真实数量）。
         n_broken = nd.get("broken")
         if n_broken is None:
             n_broken = len(nd.get("issues") or [])
