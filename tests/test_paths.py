@@ -176,16 +176,23 @@ class TestRunIds(unittest.TestCase):
             (".", repo),
             ("run-lacan", os.path.join(repo, "run-lacan")),
             ("runs/lacan", os.path.join(repo, "runs", "lacan")),
+            ("runs/拉康式主体", os.path.join(repo, "runs", "拉康式主体")),
+            ("runs/中国哲学史-2012版", os.path.join(repo, "runs", "中国哲学史-2012版")),
+            ("runs/论语", os.path.join(repo, "runs", "论语")),
         ):
             with self.subTest(run_id=rid):
                 self.assertEqual(runs.resolve(rid), want)
 
-    def test_resolve_rejects_traversal_and_non_ascii(self):
-        """越界与中文 id 都不接受：产物名已带全角标点，再叠中文路径会在
-        URL 编码与命令行 quoting 上多出两类失败面。"""
-        for bad in ("../x", "a/b/c", "/abs/path", "C:/Windows", "..", "runs/../../x", "拉康"):
+    def test_resolve_rejects_traversal_and_unsafe_names(self):
+        """越界、非法字符、首尾点与 Windows 保留设备名一律拒绝。"""
+        for bad in (
+            "../x", "a/b/c", "/abs/path", "C:/Windows", "..", "runs/../../x",
+            ".hidden", "foo.", "CON", "NUL", "com1.txt", "foo:bar", "a?b", "a b",
+        ):
             with self.subTest(run_id=bad):
                 self.assertIsNone(runs.resolve(bad))
+        self.assertFalse(runs.is_valid_id(""))
+        self.assertFalse(runs.is_valid_id("com1.txt"))
 
 
 class TestRunSummary(unittest.TestCase):

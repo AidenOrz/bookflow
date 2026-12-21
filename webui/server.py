@@ -756,7 +756,7 @@ class Handler(BaseHTTPRequestHandler):
             fname = info["filename"] or "book.pdf"
             hint = info["book_id"] or fname
             book_id = _sanitize_id(os.path.splitext(os.path.basename(hint))[0])
-            if len(book_id) < 3:
+            if not book_id or (book_id.isascii() and len(book_id) < 2):
                 book_id = _fallback_id(tmp_pdf, fname)
             new_sha = info["sha256"]
             d = paths.input_dir(book_id, create=True)

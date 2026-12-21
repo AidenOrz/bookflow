@@ -11,6 +11,7 @@ const STAGE_ALL_TEXT = "全部 9 个阶段：渲染 → 文字层 → OCR → �
 
 
 const PARAM_DESC = {
+  ocr_engine: "选择主 OCR 引擎：auto（默认，MinerU 就绪时新书全本优先用它）、mineru（高精识别+自带版面）、rapidocr（内置引擎）。",
   dpi: "页面渲染分辨率。常规扫描书设为 300 即可，低清晰度扫描件可降到 200 以提升速度。",
   device: "OCR 推理使用的计算设备；默认 auto，由系统自动选择可用设备。",
   model: "OCR 识别模型档位；中文印刷书默认推荐 small（兼顾速度与准确率），medium / server 仅作备选。",
@@ -24,15 +25,20 @@ const PARAM_DESC = {
 };
 
 
-// book_id：转小写 → 非字母数字换成 - → 去掉首尾 - → 最多 40 字符。
-// 后端白名单是 [a-z0-9-]+（见 webui/API.md §2 POST /api/runs），所以结果只可能含这三类字符。
-function slugifyBookId(title) {
-  return String(title || "")
+// book_id：支持中文/Unicode 字母数字、下划线与连字符；与后端 runs.is_valid_id() / _sanitize_id() 同口径。
+const WIN_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+export function slugifyBookId(title) {
+  const s = String(title || "")
+    .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
+    .replace(/[^\p{L}\p{N}_-]+/gu, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "")
     .slice(0, 40)
-    .replace(/-+$/g, "");
+    .replace(/[-._]+$/g, "");
+  if (!s || WIN_RESERVED.test(s.split(".")[0])) return "";
+  return s;
 }
 
 function randomBookId() {
@@ -61,11 +67,13 @@ export function mount(ctx) {
     source: null,          // { upload_id, path, pages, meta, file_name }
     uploading: false,
     title: "",
+    bookId: "",
+    bookIdTouched: false,
     author: "",
     publisher: "",
     presetId: presets.length ? presets[0].id : "",
-    adv: { dpi: "300", device: "auto", model: "small", limitPages: "" },
-    // 书名里没有可用字母数字（纯中文）时的兜底标识。
+    adv: { ocrEngine: "auto", dpi: "300", device: "auto", model: "small", limitPages: "" },
+    // 书名与上传编号都没有可用字符时的兜底标识。
     // 必须在本视图内保持不变，否则每敲一个字标识就变一次，确认页没法核对。
     fallbackBookId: randomBookId()
   };
@@ -99,6 +107,7 @@ export function mount(ctx) {
     const dpiRaw = String(draft.adv.dpi === undefined || draft.adv.dpi === null ? "" : draft.adv.dpi).trim();
     const dpiOk = /^[0-9]+$/.test(dpiRaw) && Number(dpiRaw) >= 72 && Number(dpiRaw) <= 600;
     dpiAdjusted = dpiRaw !== "" && !dpiOk;
+    out.ocr_engine = draft.adv.ocrEngine || "auto";
     out.dpi = dpiOk ? Number(dpiRaw) : 300;
     out.device = draft.adv.device || "auto";
     out.model = draft.adv.model || "small";
@@ -355,6 +364,14 @@ export function mount(ctx) {
         draft.title = metaTitle;
         titleInput.value = metaTitle;
       }
+      if (!draft.bookIdTouched) {
+        const autoId = slugifyBookId(draft.title) || res.upload_id || "";
+        if (autoId) {
+          draft.bookId = autoId;
+          bookIdInput.value = autoId;
+        }
+        refreshBookIdHint();
+      }
       if (res.replaced) {
         toast("该书籍编号此前对应过另一份 PDF，开始处理前会清理旧书页图与识别结果（校对清单会自动备份，不会丢失）",
           "warn", 12000);
@@ -437,7 +454,23 @@ export function mount(ctx) {
   // ================= 步骤 2：书目与方案 =================
   const titleInput = el("input", {
     class: "input", type: "text", placeholder: "例如：拉康式主体：在语言与享乐之间",
-    oninput: (ev) => { draft.title = ev.target.value; refreshBookIdHint(); }
+    oninput: (ev) => {
+      draft.title = ev.target.value;
+      if (!draft.bookIdTouched) {
+        const nextId = slugifyBookId(draft.title) || (draft.source && draft.source.upload_id) || draft.fallbackBookId;
+        draft.bookId = nextId;
+        bookIdInput.value = nextId;
+      }
+      refreshBookIdHint();
+    }
+  });
+  const bookIdInput = el("input", {
+    class: "input mono", type: "text", placeholder: "默认随书名自动生成（支持中文）",
+    oninput: (ev) => {
+      draft.bookIdTouched = true;
+      draft.bookId = ev.target.value;
+      refreshBookIdHint();
+    }
   });
   const authorInput = el("input", {
     class: "input", type: "text", placeholder: "可留空",
@@ -450,13 +483,21 @@ export function mount(ctx) {
   const bookIdHint = el("span", { class: "field-hint" });
 
   function bookIdOf(title) {
-    return slugifyBookId(title) || draft.fallbackBookId;
+    if (draft.bookIdTouched) {
+      return slugifyBookId(draft.bookId);
+    }
+    return slugifyBookId(title) || (draft.source && draft.source.upload_id) || draft.fallbackBookId;
   }
 
   function refreshBookIdHint() {
     clear(bookIdHint);
-    bookIdHint.appendChild(el("span", { text: "将作为成书标题。书籍编号：" }));
-    bookIdHint.appendChild(el("span", { class: "mono tk-id", text: bookIdOf(draft.title) }));
+    const id = bookIdOf(draft.title);
+    if (!id) {
+      bookIdHint.appendChild(el("span", { class: "err", text: "目录名不能为空，且不能使用 Windows 保留设备名或纯标点符号。" }));
+      return;
+    }
+    bookIdHint.appendChild(el("span", { text: "任务将保存到：" }));
+    bookIdHint.appendChild(el("span", { class: "mono tk-id", text: "runs/" + id }));
   }
   refreshBookIdHint();
 
@@ -514,6 +555,31 @@ export function mount(ctx) {
     renderPresets();
   }
 
+  // --- OCR 引擎选择（独立显式置于方案与高级参数之间） ---
+  const ocrEngineSelect = el("select", {
+    class: "select",
+    onchange: (ev) => { draft.adv.ocrEngine = ev.target.value; renderMineruHint(); }
+  }, [
+    ["auto", "自动选择（推荐：MinerU 就绪时新书全本优先）"],
+    ["mineru", "MinerU（高精识别 + 自带版面分析）"],
+    ["rapidocr", "RapidOCR（内置引擎）"]
+  ].map(([v, lbl]) => el("option", { value: v, selected: draft.adv.ocrEngine === v }, lbl)));
+  const mineruHint = el("span", { class: "field-hint" });
+
+  function renderMineruHint() {
+    clear(mineruHint);
+    const items = (ctx.store.doctor && Array.isArray(ctx.store.doctor.items)) ? ctx.store.doctor.items : [];
+    const mu = items.filter((x) => x.name === "mineru")[0];
+    if (mu && mu.ok) {
+      mineruHint.appendChild(el("span", { text: "MinerU 已就绪" + (mu.path ? "：" + mu.path : "") + "。" }));
+    } else if (mu) {
+      mineruHint.appendChild(el("span", { text: mu.fix || "未检测到可用的 MinerU；如需启用请在根目录 bookflow.env 配置 BOOKFLOW_MINERU_KIT。" }));
+    } else {
+      mineruHint.appendChild(el("span", { text: "选择 mineru 前需确认已在 bookflow.env 配置 BOOKFLOW_MINERU_KIT 且显存 ≥ 6000 MiB。" }));
+    }
+  }
+  renderMineruHint();
+
   // --- 高级参数（可折叠） ---
   const dpiInput = el("input", {
     class: "input", type: "number", min: "72", max: "600", step: "1", value: draft.adv.dpi,
@@ -561,9 +627,10 @@ export function mount(ctx) {
   ));
   panel2.appendChild(el("div", { class: "card-body" },
     el("div", { class: "nw-form" },
-      el("label", { class: "field nw-field-wide" },
-        el("span", { class: "field-label", text: "书名（必填）" }),
-        titleInput,
+      field("书名（必填）", titleInput, "将作为成书标题"),
+      el("label", { class: "field" },
+        el("span", { class: "field-label", text: "目录名（书籍编号）" }),
+        bookIdInput,
         bookIdHint
       ),
       field("作者", authorInput, "可留空"),
@@ -572,6 +639,13 @@ export function mount(ctx) {
     el("div", { class: "nw-section-title", text: "方案" }),
     presetGrid,
     presetError,
+    el("div", { class: "nw-form", style: { marginTop: "12px" } },
+      el("label", { class: "field nw-field-wide" },
+        el("span", { class: "field-label", text: "OCR 引擎" }),
+        ocrEngineSelect,
+        mineruHint
+      )
+    ),
     el("div", { class: "nw-adv" }, advToggle, advBody),
     step2Error
   ));
@@ -586,10 +660,17 @@ export function mount(ctx) {
       if (!String(draft.title || "").trim() && meta.title) {
         draft.title = String(meta.title);
         titleInput.value = draft.title;
+      }
+      if (!draft.bookIdTouched) {
+        const autoId = slugifyBookId(draft.title) || draft.source.upload_id || draft.fallbackBookId;
+        draft.bookId = autoId;
+        bookIdInput.value = autoId;
         refreshBookIdHint();
       }
     }
     titleInput.classList.toggle("input-invalid", step2Touched && !String(draft.title || "").trim());
+    bookIdInput.classList.toggle("input-invalid", step2Touched && !bookIdOf(draft.title));
+    renderMineruHint();
   }
 
   function validateStep2() {
@@ -606,8 +687,16 @@ export function mount(ctx) {
       titleInput.focus();
       return false;
     }
+    if (!bookIdOf(draft.title)) {
+      clear(step2Error).appendChild(errorBar("目录名（书籍编号）无效：请填写中文、字母、数字或连字符，勿用 Windows 保留设备名。"));
+      step2Error.hidden = false;
+      bookIdInput.classList.add("input-invalid");
+      bookIdInput.focus();
+      return false;
+    }
     step2Error.hidden = true;
     titleInput.classList.remove("input-invalid");
+    bookIdInput.classList.remove("input-invalid");
     return true;
   }
 
@@ -758,7 +847,7 @@ export function mount(ctx) {
     panel1.hidden = n !== 1;
     panel2.hidden = n !== 2;
     panel3.hidden = n !== 3;
-    if (n === 2) { renderPresets(); }
+    if (n === 2) { renderPresets(); renderMineruHint(); }
     if (n === 3) { renderStep3(); }
     renderStepper();
     const panel = n === 1 ? panel1 : n === 2 ? panel2 : panel3;

@@ -40,7 +40,7 @@ QA_LEVELS = {
 QA_LOWER_BOUND_KINDS = ("SHORT_PARA", "DUP_PARA", "NO_END_PUNCT",
                         "断句被切开", "疑似连读")
 
-RERUN_PARAM_KEYS = ("dpi", "procs", "device", "model", "toc_depth",
+RERUN_PARAM_KEYS = ("dpi", "procs", "device", "model", "ocr_engine", "toc_depth",
                     "text_layer", "conservative_fix", "no_layout", "limit_pages")
 
 
@@ -1134,10 +1134,14 @@ def _pdf_meta(p, original_name=""):
 
 
 def _sanitize_id(s):
-    """书名 -> book id。只留 ascii 小写字母数字与连字符。"""
+    """书名/文件名 -> 安全目录名 book_id（支持中文、字母、数字、下划线与连字符）。"""
     s = (s or "").strip().lower()
-    s = re.sub(r"[^a-z0-9-]+", "-", s)
-    return s.strip("-")[:40]
+    s = re.sub(r"[^\w-]+", "-", s)
+    s = re.sub(r"-{2,}", "-", s)
+    s = s.strip("-._")[:40].rstrip("-._")
+    if not s or not runs.is_valid_id(s):
+        return ""
+    return s
 
 
 def _fallback_id(pdf_path, original_name=""):
@@ -1164,7 +1168,7 @@ def build_argv(run_root, stages, params, pdf="", title="", author="", publisher=
     if publisher:
         base += ["--publisher", publisher]
     for k, flag in (("dpi", "--dpi"), ("procs", "--procs"), ("device", "--device"),
-                    ("model", "--model"), ("toc_depth", "--toc-depth"),
+                    ("model", "--model"), ("ocr_engine", "--ocr-engine"), ("toc_depth", "--toc-depth"),
                     ("text_layer", "--text-layer"), ("ocr_src", "--ocr-src"),
                     ("ocr_alt", "--ocr-alt"), ("only", "--only"), ("out", "--out"),
                     ("pages", "--text-pages"), ("dst", "--dst"), ("engine", "--engine"),
@@ -1206,6 +1210,10 @@ def resolve_params(preset_id, explicit):
     for k, v in (explicit or {}).items():
         if v is not None:
             out[k] = v
+    eng = out.get("ocr_engine")
+    if eng not in (None, ""):
+        if eng not in ("auto", "mineru", "rapidocr"):
+            raise ValueError("不支持的 ocr_engine：%r（仅支持 auto / mineru / rapidocr）" % (eng,))
     return out
 
 
@@ -1220,6 +1228,10 @@ def restore_params(run_root, explicit=None):
     for k, v in (explicit or {}).items():
         if v is not None:
             out[k] = v
+    eng = out.get("ocr_engine")
+    if eng not in (None, ""):
+        if eng not in ("auto", "mineru", "rapidocr"):
+            raise ValueError("不支持的 ocr_engine：%r（仅支持 auto / mineru / rapidocr）" % (eng,))
     return out
 
 

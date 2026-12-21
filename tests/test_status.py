@@ -477,6 +477,41 @@ class TestEnvironmentDoc(_Tmp):
         self.assertFalse(mineru_items[0]["ok"])
         self.assertIn("未检测到显存", mineru_items[0]["why"])
 
+    def test_doctor_rapidocr_optional_matrix_by_mineru_readiness(self):
+        """2x2 矩阵：MinerU 就绪时缺 rapidocr/rapid_layout 不阻断；未就绪时必须阻断。"""
+        orig_import = __import__
+
+        def fake_import(name, *args, **kwargs):
+            if name in ("rapidocr", "rapid_layout"):
+                raise ImportError(name)
+            return orig_import(name, *args, **kwargs)
+
+        with mock.patch("builtins.__import__", side_effect=fake_import):
+            with mock.patch(
+                "bookflow_lib.env.detect_mineru",
+                return_value={"available": True, "gpu_ok": True, "kit": "mineru-kit.exe",
+                              "vram_mib": 6144, "reason": ""},
+            ):
+                d_mu = st.doctor()
+            by_name_mu = {x["name"]: x for x in d_mu["items"]}
+            self.assertTrue(by_name_mu["rapidocr"]["optional"])
+            self.assertTrue(by_name_mu["rapid_layout"]["optional"])
+            self.assertNotIn("ocr", d_mu["blocked_stages"])
+            self.assertNotIn("layout", d_mu["blocked_stages"])
+
+            with mock.patch(
+                "bookflow_lib.env.detect_mineru",
+                return_value={"available": False, "gpu_ok": False, "kit": "",
+                              "vram_mib": None, "reason": "未安装"},
+            ):
+                d_no = st.doctor()
+            by_name_no = {x["name"]: x for x in d_no["items"]}
+            self.assertFalse(by_name_no["rapidocr"]["optional"])
+            self.assertFalse(by_name_no["rapid_layout"]["optional"])
+            self.assertIn("ocr", d_no["blocked_stages"])
+            self.assertIn("layout", d_no["blocked_stages"])
+            self.assertIn("BOOKFLOW_PYTHON", by_name_no["rapidocr"]["fix"])
+
 
 class TestCollect(_Tmp):
     """整份汇总：形状稳定、决策块能读、JSON 干净。"""

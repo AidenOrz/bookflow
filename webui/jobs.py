@@ -43,6 +43,7 @@ _SCRIPT_STAGE_HINTS = (
     ("pdftoppm", "render"),
     ("textlayer.py", "textlayer"),
     ("run_ocr2.py", "ocr2"),
+    ("run_mineru.py", "ocr"),
     ("run_ocr.py", "ocr"),
     ("repair.py", "repair"),
     ("run_layout.py", "layout"),

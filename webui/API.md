@@ -109,17 +109,18 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
 ```json
 {"pdf_path": "input/lacan/source.pdf", "book_id": "lacan",
  "preset": "modern", "title": "拉康式主体", "author": "", "publisher": "",
- "stages": ["all"], "params": {"dpi": 300, "device": "auto", "model": "small"}}
+ "stages": ["all"], "params": {"ocr_engine": "auto", "dpi": 300, "device": "auto", "model": "small"}}
 ```
 
-- `book_id` 只允许 `[a-z0-9-]+`；`pdf_path` 可以是 `upload_id` 生成的路径，也可以是绝对路径。
+- `book_id` 支持中文/Unicode 字母数字与 `._-`（`runs.is_valid_id()`），禁止首尾点、空格、路径分隔符、Windows 非法字符与保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）；`pdf_path` 可以是 `upload_id` 生成的路径，也可以是绝对路径。
+- `params.ocr_engine` 支持 `auto` / `mineru` / `rapidocr`（非法值返回 `400`），重跑阶段自动从 `manifest.params` 恢复。
 - `stages`：默认 `["all"]`；也可以传子集如 `["render","ocr","md"]` 逐段跑。
 - 返回 `{"run_id": "lacan", "job_id": "job-1", "resolved": {"text_layer":"verify", ...}}`
   —— `resolved` 是把 preset 与显式 params 合并后的**最终生效参数**，
   前端必须在「审批」步骤把这整份原样展示给人看。
 
 ### POST /api/runs/{id}/stages/{stage}
-只跑某个阶段（`stage ∈ render|textlayer|ocr|ocr2|repair|layout|md|verify|audit|disagree|decisions|epub`）。请求体 `{"params": {...}, "pdf": "...", "title": "..."}`（顶层或 `params` 均可带 `from_`/`from`、`merge`、`with_dual`、`ocr_alt`、`ocr_src`、`only`、`out`、`pages`、`dst`、`lang`、`psm`、`tessdata`、`limit_pages`、`force`），**可空**。其中 `stage=decisions` 带 `with_dual=true` 时透传 `--with-dual`，按 `ocr2 → disagree → decisions` 多阶段串联执行并推进 SSE 进度。
+只跑某个阶段（`stage ∈ render|textlayer|ocr|ocr2|repair|layout|md|verify|audit|disagree|decisions|epub`）。请求体 `{"params": {...}, "pdf": "...", "title": "..."}`（顶层或 `params` 均可带 `ocr_engine`、`from_`/`from`、`merge`、`with_dual`、`ocr_alt`、`ocr_src`、`only`、`out`、`pages`、`dst`、`lang`、`psm`、`tessdata`、`limit_pages`、`force`），**可空**。其中 `stage=decisions` 带 `with_dual=true` 时透传 `--with-dual`，按 `ocr2 → disagree → decisions` 多阶段串联执行并推进 SSE 进度。
 
 ```json
 {"job_id": "job-7", "resolved": {"text_layer": "off", "dpi": 300},

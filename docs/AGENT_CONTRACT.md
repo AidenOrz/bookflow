@@ -197,8 +197,9 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 |---|---|
 | 版本与数据根 | `GET /api/version`（`app_version`, `api_version`, `data_root`, `code_root`, `data_mode`, `max_upload_mb`） |
 | 环境自检 | `GET /api/doctor` |
-| 上传 PDF | `POST /api/upload`（流式分块落盘，`BOOKFLOW_MAX_UPLOAD_MB` 默认 `2048` MiB；超限返回 `413`，非 PDF 返回 `400`） |
+| 上传 PDF | `POST /api/upload`（流式分块落盘，`BOOKFLOW_MAX_UPLOAD_MB` 默认 `2048` MiB；超限返回 `413`，非 PDF 返回 `400`；`book_id` 支持中文安全目录名） |
 | 探测本地 PDF | `POST /api/probe-local`（传 `pdf_path`，免上传大文件，返回 `{path, pages, meta}`） |
+| 起新任务 | `POST /api/runs`（`book_id` 走 `runs.is_valid_id()`；`params.ocr_engine ∈ auto\|mineru\|rapidocr`） |
 | 状态汇总 | `GET /api/state` 或 `GET /api/runs/{id}/status` |
 | 裁决清单 / 协同分布 | `GET /api/runs/{id}/decisions?only=eyes` 或 `GET /api/runs/{id}/collab` |
 | 提交裁决 | `POST /api/runs/{id}/decisions`（必带 `base_revision`；不一致返回 `409` 且零写盘） |
