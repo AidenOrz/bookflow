@@ -1,7 +1,7 @@
 # MEMORY — 工程铁律与长期认知库
 
 > **本文件的定位**：提炼**不可违反的工程原则与反直觉真相**（去日期化、删去已由单测锁死的过时流水账）。
-> 版本演进看 [HANDOFF.md](HANDOFF.md)，架构与模块看 [architecture.md](architecture.md)，环境看 [ENVIRONMENT.md](ENVIRONMENT.md)，Agent 契约看 [../agent.md](../agent.md)，开发与测试规则看 [../AGENTS.md](../AGENTS.md)。
+> 版本演进看 [HANDOFF.md](HANDOFF.md)，架构与模块看 [architecture.md](architecture.md)，环境看 [ENVIRONMENT.md](ENVIRONMENT.md)，开发契约看 [AGENT_CONTRACT.md](AGENT_CONTRACT.md)，使用者 AI 手册看 [../AGENT_GUIDE.md](../AGENT_GUIDE.md)，开发与测试规则看 [../AGENTS.md](../AGENTS.md)。
 
 ---
 

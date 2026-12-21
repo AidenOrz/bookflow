@@ -1,6 +1,16 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-21
+更新时间：2026-12-22
+
+## 2026-12-22：默认 DirectML 发版与开发/使用者 Agent 文档彻底分离
+
+1. **Release 与便携包构建器默认后端切至 `directml`**：
+   - `.github/workflows/release.yml` 默认 `backend` 改为 `directml`（手动触发仍可选 `cpu`）。
+   - `tools/build_portable_win.py` 默认 `--backend` 改为 `directml`（Windows 独显/核显通用，无 GPU 时自动回退 CPU）。
+2. **分离开发用与使用者用 Agent 文档**：
+   - 将原根目录 `agent.md` 迁回 [AGENT_CONTRACT.md](AGENT_CONTRACT.md)（源码开发契约，不打进便携包），`AGENTS.md` 仅作源码开发规则（不打进便携包）。
+   - 移除 `docs/README.md`，在仓库根目录重写面向使用者的精简命令手册 [../AGENT_GUIDE.md](../AGENT_GUIDE.md)（零开发废话、零历史实验、命令逐条校对自源码），并由 `tools/build_portable_win.py` 通过 `ROOT_META_RENAMES` 在打包时重命名为便携包根目录 `agent.md`。
+   - 同步更新 `README.md`、`AGENTS.md`、`docs/ENVIRONMENT.md`、`docs/MEMORY.md`、`docs/architecture.md` 及代码/测试注释引用，并在 `tests/test_build_portable.py` 增加默认 `directml` 与开发/用户文档隔离防泄漏回归测试。
 
 ## 2026-12-21：桌面打包发布前置改造（分支 `feat/desktop-packaging`）
 

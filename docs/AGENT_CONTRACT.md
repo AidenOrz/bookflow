@@ -1,8 +1,10 @@
-# agent.md — Bookflow Agent 操作手册与接口契约
+# docs/AGENT_CONTRACT.md — Bookflow 开发用接口契约与测试基准
 
-> **AI Agent 首先阅读本文件。** 本文件是**给 AI agent 的完整操作入口、环境配置、排障速查与接口契约**（CLI、JSON 字段、退出码、WebUI API、租约与工作循环）。
-> 给人看的完整使用说明与安装教程见 [README.md](README.md)；项目常驻开发与测试规则（仅在源码仓库开发时适用）见 [AGENTS.md](AGENTS.md)。
-> 它是契约：下面每条命令、每个字段、每个退出码都可以被脚本依赖，改动要同步这里。
+> **本文件为源码开发与维护契约（不打进便携包）。** 包含完整的 CLI / JSON schema / 退出码 / WebUI API / 租约契约及开发测试门禁。
+> - 面向**使用者 AI Agent** 的精简操作手册（打包时重命名为便携包根目录 `agent.md`）：见 [../AGENT_GUIDE.md](../AGENT_GUIDE.md)
+> - 给人看的使用说明与安装教程：见 [../README.md](../README.md)
+> - 项目常驻开发与测试规则（仅源码仓库适用）：见 [../AGENTS.md](../AGENTS.md)
+> - 它是契约：下面每条命令、每个字段、每个退出码都可以被脚本依赖，改动要同步这里。
 
 ---
 
@@ -73,7 +75,7 @@ BOOKFLOW_OCR_ENGINE=auto
 ```
 
 > 改完 `bookflow.env` 后，在 WebUI 顶栏点「刷新」或重跑 `doctor --json` 即可生效（`detect_mineru()` 会实时读取 `bookflow.env`）。
-> 源码开发的完整依赖表与版本快照见 [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)（便携包内不含 `docs/` 时以本节与 `doctor --json` 为准）。
+> 源码开发的完整依赖表与版本快照见 [ENVIRONMENT.md](ENVIRONMENT.md)（便携包内不含 `docs/` 时以本节与 `doctor --json` 为准）。
 
 ---
 
@@ -189,7 +191,7 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 
 ## 3. WebUI 接口（需要"人也在场"时用）
 
-启动：`<py> -X utf8 bookflow.py ui [--port 8800] [--no-open] [--app]`（只绑 `127.0.0.1`，默认端口 8765 起递增）。契约全文见 [webui/API.md](webui/API.md)：
+启动：`<py> -X utf8 bookflow.py ui [--port 8800] [--no-open] [--app]`（只绑 `127.0.0.1`，默认端口 8765 起递增）。契约全文见 [../webui/API.md](../webui/API.md)：
 
 | 用途 | 请求 |
 |---|---|
@@ -231,7 +233,7 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 
 ## 5. 裁决分级
 
-详见 [PROMPTS.md](PROMPTS.md)。核心原则：**只输出「哪一处、该用哪个字」的结构化判定，改由脚本执行**，绝不让模型吐出改写后的全文。
+详见 [../PROMPTS.md](../PROMPTS.md)。核心原则：**只输出「哪一处、该用哪个字」的结构化判定，改由脚本执行**，绝不让模型吐出改写后的全文。
 
 ```
 L0 确定性规则（脚本自动）→ L1 看图裁决（多模态模型，一屏 20~40 条）
@@ -280,12 +282,12 @@ L0 确定性规则（脚本自动）→ L1 看图裁决（多模态模型，一�
 
 | 想知道什么 | 看哪 |
 |---|---|
-| 用户安装、便携包启动、CLI 速查与 `bookflow.env` | [README.md](README.md) |
-| **依赖装什么、哪个解释器、缺了挡哪个阶段** | [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) |
-| 系统目标、边界、模块清单、数据流、关键设计决策 | [docs/architecture.md](docs/architecture.md) |
-| 命令、实测数据、已知限制（深入参考） | [docs/README.md](docs/README.md) |
-| 做到哪了、下一步 | [docs/HANDOFF.md](docs/HANDOFF.md) |
-| 长期知识、约定、踩过的坑 | [docs/MEMORY.md](docs/MEMORY.md) |
-| 项目常驻开发、修复与强测试规则 | [AGENTS.md](AGENTS.md) |
-| WebUI 契约（冻结） | [webui/API.md](webui/API.md) |
-| 分级裁决策略与提示词 | [PROMPTS.md](PROMPTS.md) |
+| 面向使用者 AI Agent 的精简命令手册（便携包内为 `agent.md`） | [../AGENT_GUIDE.md](../AGENT_GUIDE.md) |
+| 用户安装、便携包启动、CLI 速查与 `bookflow.env` | [../README.md](../README.md) |
+| **依赖装什么、哪个解释器、缺了挡哪个阶段** | [ENVIRONMENT.md](ENVIRONMENT.md) |
+| 系统目标、边界、模块清单、数据流、关键设计决策 | [architecture.md](architecture.md) |
+| 做到哪了、下一步 | [HANDOFF.md](HANDOFF.md) |
+| 长期知识、约定、踩过的坑 | [MEMORY.md](MEMORY.md) |
+| 项目常驻开发、修复与强测试规则 | [../AGENTS.md](../AGENTS.md) |
+| WebUI 契约（冻结） | [../webui/API.md](../webui/API.md) |
+| 分级裁决策略与提示词 | [../PROMPTS.md](../PROMPTS.md) |

@@ -1,7 +1,7 @@
 # AGENTS.md — Bookflow 项目级开发与协作规则
 
 > 本文件是 Antigravity 在本项目内**常驻上下文**的工程规则与防线。
-> 调用本项目的完整 **CLI / JSON schema / 退出码 / WebUI API / 租约契约**见 [agent.md](agent.md)（执行任务、改动接口字段或退出码前先查阅并同步）。
+> 调用本项目的完整 **CLI / JSON schema / 退出码 / WebUI API / 租约契约**见 [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md)（执行任务、改动接口字段或退出码前先查阅并同步）。
 
 ---
 
@@ -42,7 +42,7 @@
 - **小步收敛并清理冗余**：
   - 每次修复聚焦少量高关联改动，完成核心逻辑后自查并删除死分支、永假条件与多余防御性补丁。
 - **改完必同步契约与文档**：
-  - 改动 CLI 参数、退出码、JSON 字段或 WebUI 接口，必须同步 [agent.md](agent.md) 与 [webui/API.md](webui/API.md)；改动前端 JS 必跑 `node --check webui/static/js/*.js`；改动版面必跑 `bench.py --fixture --json`。
+  - 改动 CLI 参数、退出码、JSON 字段或 WebUI 接口，必须同步 [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) 与 [webui/API.md](webui/API.md)；改动用户常用 CLI 或操作流程时同步更新 [AGENT_GUIDE.md](AGENT_GUIDE.md)；改动前端 JS 必跑 `node --check webui/static/js/*.js`；改动版面必跑 `bench.py --fixture --json`。
 
 ---
 
@@ -74,10 +74,10 @@
 
 | 想知道什么 | 看哪 |
 |---|---|
-| **CLI 命令、JSON 字段、退出码、协同租约与工作循环（完整契约）** | [agent.md](agent.md) |
+| **CLI 命令、JSON 字段、退出码、协同租约与工作循环（开发契约）** | [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) |
 | **依赖装什么、哪个解释器、缺了挡哪个阶段** | [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) |
 | 系统目标、边界、模块清单、数据流、关键设计决策 | [docs/architecture.md](docs/architecture.md) |
-| 命令、实测数据、已知限制 | [docs/README.md](docs/README.md) |
+| 面向使用者的 AI Agent 操作手册（打包后为便携包根目录 `agent.md`） | [AGENT_GUIDE.md](AGENT_GUIDE.md) |
 | 做到哪了、下一步 | [docs/HANDOFF.md](docs/HANDOFF.md) |
 | 长期工程铁律、反直觉真相与防误判速查 | [docs/MEMORY.md](docs/MEMORY.md) |
 | WebUI 前后端接口契约（冻结） | [webui/API.md](webui/API.md) |
