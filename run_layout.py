@@ -22,6 +22,7 @@ import numpy as np
 from PIL import Image
 
 import jsonio
+import page_id
 import pagedoc
 import stdio
 
@@ -44,18 +45,7 @@ def load_engine(use_dml=True, model_type="pp_doc_layoutv3"):
 
 def _page_image(pages_dir, name):
     """页名 -> pages/ 里真实存在的页图（容忍补零位数不同）。没有就返回 None。"""
-    p = os.path.join(pages_dir, name)
-    if os.path.exists(p):
-        return p
-    m = re.search(r"(\d+)", os.path.basename(name or ""))
-    if not m or not os.path.isdir(pages_dir):
-        return None
-    want = int(m.group(1))
-    for f in sorted(os.listdir(pages_dir)):
-        mm = re.search(r"(\d+)", f)
-        if f.lower().endswith(".png") and mm and int(mm.group(1)) == want:
-            return os.path.join(pages_dir, f)
-    return None
+    return page_id.page_image_path(pages_dir, name)
 
 
 def page_regions(engine, img_path):

@@ -121,11 +121,13 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import decisions as dec          # noqa: E402  裁决表读取/schema（唯一实现）
+import imaging                   # noqa: E402  纯裁图与安全路径解析
 import jsonio                    # noqa: E402
 import make_table as mt          # noqa: E402  classify()：需看字/噪声分类的唯一实现
 import paths                     # noqa: E402
 import runs                      # noqa: E402
 import stdio                     # noqa: E402
+from bookflow_lib.sources import resolve_for_run  # noqa: E402
 
 SCHEMA = "bookflow.review_sheet"
 SCHEMA_VERSION = 1
@@ -153,21 +155,6 @@ def _pillow():
     except ImportError:
         return None, None, None
     return Image, ImageDraw, ImageFont
-
-
-_SERVER = None
-
-
-def _server():
-    """取 webui/server.py 模块（裁图规则的唯一实现，见模块头「为什么 import」）。"""
-    global _SERVER
-    if _SERVER is None:
-        wd = os.path.join(HERE, "webui")
-        if wd not in sys.path:
-            sys.path.insert(0, wd)
-        import server as _s
-        _SERVER = _s
-    return _SERVER
 
 
 def _rel(root, path):
@@ -201,23 +188,12 @@ def _short(s, n=60):
 # ---------------------------------------------------------------------------
 
 def _ocr_dir(root):
-    """定位用的 OCR 目录：交给 server._apply_target 回答（它复用 bookflow.ocr_dir）。
-
-    **不能自己按 ocr_fix/ocr_merged 硬排**：实测 run-lacan 没有 ocr_merged，
-    layout 的真实正文源是 ocr_layout；顺序猜错就会出现「图取自一份目录、回填目标却是
-    另一份」，而两边退出码都是 0。这里直接用那个「唯一有权回答正文源是谁」的函数。
-    """
-    # 必须同时接住 SystemExit：bookflow.ocr_dir() 找不到可用目录时是 sys.exit()，
-    # 而它继承 BaseException，只写 except Exception 会让「选源失败」直接掀掉本进程。
-    # 还要吞掉 stdout：ocr_dir 会打印「OCR 源: ...」，在 --json 模式下那就是往
-    # 机器可读的 stdout 里掺中文行（实测 bookflow.py status 就踩过同样的坑）。
-    import contextlib
+    """定位用的 OCR 目录：统一走 `bookflow_lib.sources.resolve_for_run`（不反向依赖 WebUI）。"""
     try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            d = _server()._apply_target(root)[0]
-    except (SystemExit, Exception):   # 选源链路任何失败都退化成「不知道」，绝不猜
+        res = resolve_for_run(root)
+    except Exception:
         return ""
-    return d or ""
+    return res.chosen_dir if res.ok else ""
 
 
 def _candidate_path(root, source):
@@ -352,8 +328,8 @@ def crop_tile(root, e, prefer_src=""):
         return None, "条目没有 page 字段"
     if y0 is None:
         return None, "没有 y0（定位不到这一行，note=%s）" % _short(e.get("note") or "无")
-    png, why = _server().crop_png(root, page, y0, height=None, context=CONTEXT,
-                                  prefer_src=prefer_src)
+    png, why = imaging.crop_png(root, page, y0, height=None, context=CONTEXT,
+                                prefer_src=prefer_src)
     if not png:
         return None, why or "crop_png 没给原因"
     Image = _pillow()[0]

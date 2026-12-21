@@ -31,7 +31,9 @@ import shutil
 
 import jsonio
 import manifest as mf
+import page_id
 import paths
+from decisions_core.schema import is_active_pending
 
 # 目录名白名单：只允许这些字符，避免路径穿越，也避免中文目录名进来后
 # URL 编码一路传下去（本项目的产物名本来就有全角冒号，那是另一件事）。
@@ -183,13 +185,8 @@ OCR_PRIORITY = ("ocr_layout", "ocr_merged", "ocr_text", "ocr_fix", "ocr", "ocr_m
 
 
 def _page_jsons(d):
-    """目录下的页级 JSON 文件名。模块内自己数，不 import bookflow。"""
-    if not os.path.isdir(d):
-        return []
-    try:
-        return [f for f in os.listdir(d) if f.lower().endswith(".png.json")]
-    except OSError:
-        return []
+    """目录下的页级 JSON 文件名（委托 page_id.page_jsons，不 import bookflow）。"""
+    return page_id.page_jsons(d)
 
 
 def _textlayer_meta(run_root):
@@ -458,9 +455,7 @@ def pending_decisions(run_root):
     except (ValueError, OSError):
         return 0, 0
     items = doc.get("decisions") or []
-    return sum(1 for e in items
-               if (e.get("verdict") or "?") == "?"
-               and (e.get("status") or "pending") != "invalid"), len(items)
+    return sum(1 for e in items if is_active_pending(e)), len(items)
 
 
 def summary(run_id, repo=None):

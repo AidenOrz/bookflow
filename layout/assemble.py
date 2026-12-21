@@ -1,6 +1,8 @@
 """layout.assemble — 图表插入规划、正文合段组装、Markdown 渲染与页码映射。"""
+from dataclasses import dataclass
 import re
 import statistics
+from typing import Any
 
 from .figures import (
     TABLE_MIN_COLS,
@@ -268,39 +270,33 @@ def _body_title(toc, body):
     return title
 
 
-def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
-             notes=None, subs=None, orphan=None, ins=None, gone=None):
-    """把正文行拼成块：标题块 + 段落块 + 章末脚注块 + 图/表块。
+@dataclass
+class AssembleInput:
+    """`assemble()` 流水线组装的不可变/显式参数包。"""
 
-    notes/subs/orphan 来自 extract_notes() + plan_notes()。三者全为空时（没跑
-    run_layout.py 的工作目录就是如此）输出与从前逐字节一致。
+    pages: list[dict[str, Any]]
+    cleaned: dict[int, list[dict[str, Any]]]
+    stream: list[tuple[int, int]]
+    matched: list[dict[str, Any]]
+    toc_ids: set[int]
+    bw: float
+    bh: float
+    start: int = 0
+    notes: dict[int, list[dict[str, Any]]] | None = None
+    subs: dict[tuple[int, int], list[tuple[int, int, str]]] | None = None
+    orphan: dict[int, list[dict[str, Any]]] | None = None
+    ins: dict[tuple[int, int], list[Any]] | None = None
+    gone: set[tuple[int, int]] | None = None
 
-    ins 来自 plan_regions()：{(页idx, 行idx): [块, ...]}，表示「在这一行之前插入
-    图/表块」；gone 是「文字已被图/表块取代」的行。两者都为空（没有 regions
-    字段的老工作目录）时整条路径不生效，输出与从前逐字节一致——这是硬回归的落点。
-    """
-    ins = ins or {}
-    gone = gone or set()
-    def head_page_no(pi):
-        """标题块页码：真实文件页号（1 基）；未知返回 None，不静默退回 pi+1。"""
-        return file_page_of(pages, pi)
-    # 同一个 (页, 行) 上**可能有多条标题**，用 list 而不是 dict。
-    #
-    # 这不是理论情况：书签里的「第一部分 酷刑」和「第一章 犯人的肉体」指同一页
-    # （分部扉页是空白页、没有文字层，出版方就把分部书签落到了章首页），
-    # 用 dict 时后者会覆盖前者，整本书的四个「第X部分」全部静默消失
-    # ——实测《规训与惩罚》成书从 16 个标题掉到 12 个。
-    # 同位置的标题按条目顺序输出（分部在章之前，正是书签的顺序）。
+
+def _build_heading_index(stream, cleaned, matched, bw, gone):
+    """构建同位置标题表 `head_at` 与被标题残片/图表块消费掉的 `consumed` 行集合。"""
+    # 同一个 (页, 行) 上可能有多条标题（分部与首章常落同页），用 list 保序。
     head_at = {}
     for m in matched:
         head_at.setdefault((m["page"], m["line"]), []).append(m)
 
-    # 标题被拆成多行时，其余片段标记为已消费。
-    # 印刷标题常折成 2~3 行（如「第五讲 / 黑格尔辩证法的逻辑学… / 论的统一」），
-    # 命中行可能是中间那行，所以前后都要扫，不能只看前半截，也不能只管 level 1。
-    # 图/表块已经吃掉了这些行：它们不再进正文流。set 里放的是 (页idx, 行idx)，
-    # 与标题残片用的是同一套消费机制，跳过逻辑不必再写一遍。
-    consumed = set(gone)
+    consumed = set(gone or ())
     pos_of = {p: i for i, p in enumerate(stream)}
     for m in matched:
         k = pos_of.get((m["page"], m["line"]))
@@ -319,12 +315,6 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
                 if pi != m["page"]:
                     break
                 n = norm(L["t"])
-                # 残片判据（三条都要满足）：
-                #   ① 至少 2 个字——单字如「的」是正文断行，不是标题；
-                #   ② 整行是标题的子串——标题折行/拆行时必然如此；
-                #   ③ 字号明显大于正文——标题用大字号，正文折行不会变大。
-                # ②③ 缺一不可：只看 ② 会误吞正文里恰好是标题子串的行；
-                # 只看 ③ 会误吞章首页上任何大字行。
                 is_residue = (n and 2 <= len(n) and n in nt
                               and char_width(L) > 1.12 * bw
                               and (pi, li) != (m["page"], m["line"]))
@@ -333,22 +323,14 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
                     j += step
                 else:
                     break
+    return head_at, consumed
 
-    blocks = []
-    buf = []                     # 段落文本片段
-    buf_page = []                # [(段内偏移, 页idx)]，flush 时随段落块落盘
-    buf_len = [0]                # 段内已累积字符数（避免每次 sum(buf) 变 O(n^2)）
-    prev = None
-    last_head = None
+
+def _build_note_buckets(pages, stream, matched, notes, subs, orphan):
+    """把孤立注与被跳过锚点行的脚注按章切分，返回 `(note_defs, by_chapter, note_page)`。"""
     note_defs = {it["id"]: it["text"] for items in (notes or {}).values() for it in items}
-    subs = subs or {}
-    subs_ids = {nid for v in subs.values() for _s, _e, nid in v}
-    used = set()                 # 已真正写进正文的脚注 id
-    emitted = set()              # 已作为页尾注落盘的 id
-    pend = []                    # 本章已引用、尚未落盘的脚注 id（按引用顺序）
+    subs_ids = {nid for v in (subs or {}).values() for _s, _e, nid in v}
 
-    # 把没锚定的注按"页 → 所属章"归组：章标题（level 1）是切分点。
-    # 不归组的话，全书所有孤立注都会堆进第一章。
     page_pos = {}
     for k, (pi_, _li) in enumerate(stream):
         page_pos.setdefault(pi_, k)
@@ -368,9 +350,6 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
     for pi in sorted(orphan or {}):
         by_chapter.setdefault(chapter_of(pi), []).extend(orphan[pi])
 
-    # plan_notes 判为"可锚定"、但那一行最终被 assemble 跳过（目录页/标题残片/
-    # 版心过滤）时，这条注既不出现在 subs 的落地点，也不在 orphan 里——
-    # 它会凭空消失。这里按页补进所属章，保证一条注都不丢。
     owner_of = {}
     for pi, items in (notes or {}).items():
         for it in items:
@@ -378,25 +357,63 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
     in_orphan = {it["id"] for items in (orphan or {}).values() for it in items}
     for items in (notes or {}).values():
         for it in items:
-            if it["id"] in in_orphan:
+            if it["id"] in in_orphan or it["id"] in subs_ids:
                 continue
-            if it["id"] in subs_ids:
-                continue      # 计划内联，最后按 `used` 复核（见 assemble 收尾）
             by_chapter.setdefault(owner_of.get(it["id"], -1), []).append(it)
 
-    note_page = {}               # 注 id -> 它所在的真实文件页码（1 基；未知为 None）
+    note_page = {}
     for pi, items in (notes or {}).items():
         for it in items:
             note_page[it["id"]] = file_page_of(pages, pi)
+    return note_defs, by_chapter, note_page
+
+
+def _should_start_new_para(pi, line, prev, left_margin, bw):
+    """判定当前行是否开启新自然段（跨页只看收句标点，页内看图注/para_start/缩进）。"""
+    if prev is None:
+        return True
+    if (line.get("region") in ("figure_title", "table_title")
+            or prev[1].get("region") in ("figure_title", "table_title")):
+        return True
+    if prev[0] != pi:
+        return prev[1]["t"][-1] in "。！？…”』」）)】》!?"
+    if line.get("para_start"):
+        return True
+    return (line["x0"] - left_margin) > 1.2 * bw
+
+
+def _assemble_from_input(inp: AssembleInput):
+    """基于 `AssembleInput` 执行块拼装（标题块 + 段落块 + 章末脚注块 + 图/表块）。"""
+    pages = inp.pages
+    cleaned = inp.cleaned
+    stream = inp.stream
+    matched = inp.matched
+    toc_ids = inp.toc_ids
+    bw = inp.bw
+    start = inp.start
+    notes = inp.notes
+    subs = inp.subs or {}
+    orphan = inp.orphan
+    ins = inp.ins or {}
+    gone = inp.gone or set()
+
+    head_at, consumed = _build_heading_index(stream, cleaned, matched, bw, gone)
+    note_defs, by_chapter, note_page = _build_note_buckets(
+        pages, stream, matched, notes, subs, orphan
+    )
+
+    blocks = []
+    buf = []                     # 段落文本片段
+    buf_page = []                # [(段内偏移, 页idx)]，flush 时随段落块落盘
+    buf_len = [0]                # 段内已累积字符数（避免每次 sum(buf) 变 O(n^2)）
+    prev = None
+    last_head = None
+    used = set()                 # 已真正写进正文的脚注 id
+    emitted = set()              # 已作为页尾注落盘的 id
+    pend = []                    # 本章已引用、尚未落盘的脚注 id（按引用顺序）
 
     def emit_notes(upto=None):
-        """落盘本章脚注。
-
-        先出被正文引用的注（内联锚定，读者点一下弹窗看注文），再出没能锚定的
-        注。锚不上的注照样保留全文——学术书的注是正文的一部分，丢掉不可接受；
-        但只排成页尾注，不塞进正文流，否则读者会在毫不相干的位置读到一段引文。
-        upto 为章起点，None 表示全部落盘（书末）。
-        """
+        """落盘本章脚注（先出内联定义，再出未能锚定的页尾注）。"""
         if pend:
             for nid in pend:
                 blocks.append(("def", nid, note_defs.get(nid, "")))
@@ -408,14 +425,9 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
             rest.extend(by_chapter.pop(ch))
         if rest:
             emitted.update(it["id"] for it in rest)
-            # 带上第一条注所在页：pn 块里的注来自不同页，取首条即可代表
-            # 这一批的起始位置（校对清单只需要能翻到附近）。
             blocks.append(("pn", [(it.get("mark") or "", it["text"]) for it in rest],
                            [note_page.get(it["id"]) for it in rest]))
-    # 版心常态左边界。
-    # 不能用众数：页内有长引文块时，众数会落在引文缩进上（实测偏移可达 130px
-    # ≈ 2 字宽），于是整页的「顶格行」都算出负缩进，该页再也断不出段。
-    # 取 10% 分位更稳：正文顶格行总是页内最靠左的那一批。
+
     left = {}
     for p in pages:
         ls = sorted(L["x0"] for L in cleaned[p["idx"]] if L["w"] > 0.3 * p["w"])
@@ -423,12 +435,6 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
 
     def flush():
         if buf:
-            # 带上**行级**页码：[(段内字符偏移, PDF 页码), ...]。
-            # 校对清单要能让人直接翻到原书那一页，只记"段落首页"不够——
-            # 一段常跨 2~3 页，命中点落在段中时首页会差 1~2 页（实测偏差
-            # 最大到 3 页）。逐行记偏移，命中在哪一行就给哪一行所在的页。
-            # 必须传副本：buf_page.clear() 在下一次 flush 前会把已落盘的块改空
-            # （实测 page_map 只剩标题那 16 条，段落一条都没进来）。
             blocks.append(("p", "".join(buf), list(buf_page)))
             buf.clear()
             buf_page.clear()
@@ -437,14 +443,7 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
     placed = set()
 
     def put_regions(pi, li):
-        """把「本来该在这一行之前」的图/表块落盘。
-
-        位置必须按**行**算，不能按页批量后置：插图常夹在段落中间（实测 p143 的
-        示意图在页面中部），表格后面紧跟的就是讨论该表的正文。整页后置会让图
-        跑到下一章去。
-
-        插入块会**主动断段**：图/表是块级元素，前后文本来就不连着。
-        """
+        """把「本来该在这一行之前」的图/表块落盘并断段。"""
         items = ins.get((pi, li))
         if not items:
             return
@@ -463,11 +462,8 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
         if ins:
             put_regions(pi, li)
         if ms:
-            # 同一行上可能挂着多条标题（分部与首章常常同页，见 head_at 的注释），
-            # 全部按顺序输出：少输出一条，那一层结构就从成书里消失。
             for m in ms:
                 flush()
-                # 章边界：把本章已引用的注和锚不上的注一次性落盘
                 if m["level"] == 1:
                     emit_notes(upto=m["pos"])
                 title = m["title"] if m.get("authoritative") \
@@ -475,50 +471,21 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
                 title = title.strip(" #*")
                 last_head = (pi, title)
                 if title.strip():
-                    blocks.append(("h", m["level"], title, head_page_no(pi)))
+                    blocks.append(("h", m["level"], title, file_page_of(pages, pi)))
             prev = None
             continue
         if pi in toc_ids or (pi, li) in consumed:
-            # 目录页整页不进正文；被标题残片/图表块吃掉的行也不进。
-            # 这一条**必须在标题分支之后**：标题行常常也落在 toc_ids 里
-            # （目录页上的条目），先判它会把标题块全跳过。
             continue
-        # 章节标题被拆成"第一讲 + 副标题"时，前半截残留行丢弃
         if (elen(L["t"]) <= 8 and L1_PAT.match(L["t"].strip())
                 and last_head and last_head[0] == pi
                 and norm(L["t"]) in norm(last_head[1])):
             continue
-        # 页顶/页底边缘带里只剩**非文字碎片**要丢：孤立页码、OCR 吐出的符号。
-        # 它们留在流里会粘进上一段末尾（实测僧官 p128 的「11」、p240 的「°」，
-        # 规训 p010 的「4」），把正文污染成「……都归他管11」。
-        #
-        # 早先这里用「窄(w<0.55W) + 短(≤16 字) + 在边缘」当书眉判据，实测把
-        # 正文折行的短行也一起杀了：《中国僧官制度史》丢 61 行 / 453 汉字
-        # （「基层僧官之自然是没有疑义的。」），《黑格尔辩证法讲演录》丢 20 行。
-        # 关键在于**书眉是文本属性，不是位置属性**：真书眉在上游已经被
-        # learn_running_heads（跨页重复）+ head_band（自适应带状区）删干净，
-        # 漏到这一层的边缘短行实测与「书眉/章名/书名」的最大相似度只有 0.60
-        # （阈值 0.75 一行都过不了），全是正文。所以这里不再做书眉判断。
         H = pages[pi]["h"]
         if ((L["y1"] < 0.18 * H or L["y0"] > 0.90 * H)
                 and (not norm(L["t"]) or PAGE_NO.match(L["t"].strip())
                      or elen(L["t"]) <= 1)):
             continue
-        ind = L["x0"] - left.get(pi, L["x0"])
-        newp = False
-        if prev is None:
-            newp = True
-        elif (L.get("region") in ("figure_title", "table_title")
-              or prev[1].get("region") in ("figure_title", "table_title")):
-            newp = True
-        elif prev[0] != pi:
-            # 跨页：排版上续行也可能带缩进，只按上一页末行是否收句来判断
-            newp = prev[1]["t"][-1] in "。！？…”』」）)】》!?"
-        elif L.get("para_start"):
-            newp = True
-        elif ind > 1.2 * bw:
-            newp = True
-        if newp:
+        if _should_start_new_para(pi, L, prev, left.get(pi, L["x0"]), bw):
             flush()
         t = L["t"]
         sp = subs.get((pi, li))
@@ -532,21 +499,29 @@ def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
         buf_len[0] += len(t)
         buf.append(t)
         prev = (pi, L)
+
     flush()
-    # 清洗后行数为 0 的页不在 stream 里，它的锚点遍历不到——补一遍，
-    # 否则那些页的图/表会静默丢失（这正是本次要修的病）。
     for key in sorted(ins, key=lambda k: (k[0], k[1])):
         if key not in placed:
             put_regions(*key)
     flush()
     emit_notes()
-    # 收尾：计划内联、但落点那一行被跳过的注，补成页尾注。
     stray = [it for items in (notes or {}).values() for it in items
              if it["id"] not in used and it["id"] not in emitted]
     if stray:
         blocks.append(("pn", [(it.get("mark") or "", it["text"]) for it in stray],
                        [note_page.get(it["id"]) for it in stray]))
     return blocks
+
+
+def assemble(pages, cleaned, stream, matched, toc_ids, bw, bh, start=0,
+             notes=None, subs=None, orphan=None, ins=None, gone=None):
+    """把正文行拼成块：标题块 + 段落块 + 章末脚注块 + 图/表块（兼容签名入口）。"""
+    return _assemble_from_input(AssembleInput(
+        pages=pages, cleaned=cleaned, stream=stream, matched=matched,
+        toc_ids=toc_ids, bw=bw, bh=bh, start=start, notes=notes,
+        subs=subs, orphan=orphan, ins=ins, gone=gone,
+    ))
 
 
 def to_markdown(blocks, meta):

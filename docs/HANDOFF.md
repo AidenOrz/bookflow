@@ -1,6 +1,48 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-14
+更新时间：2026-12-16
+
+## 2026-12-16：架构硬化与可维护性全量改造（分支 `refactor/architecture-hardening`）
+
+针对「新加功能反复引发跨模块分叉与非预期回归」的六个结构性根因，按 P0/P1/P2 分 4 个独立提交落地改造（对外 CLI / JSON / WebUI HTTP 契约 100% 兼容）：
+
+1. **阶段 1（P0，提交 `0d49d89`）—— 三大单一事实源落地**：
+   - **页号/路径统一（`page_id.py`）**：收口 `page_no`、`file_page_no`、`page_name`、`norm_page_name`、`page_jsons`、`page_json_path`、`page_image_path`、`page_image_index`，原散落在 `textlayer_ops.py`、`decisions_core/schema.py`、`layout/toc.py`、`status.py`、`runs.py`、`repair.py`、`run_layout.py`、`make_review.py`、`webui/crops.py` 的实现全部委托至 `page_id.py`。
+   - **裁决状态机谓词（`decisions_core/schema.py`）**：新增 `HUMAN_PROTECTED_STATUSES`、`is_invalid()`、`is_human_protected()`、`is_active_pending()`、`is_locatable()` 并在 `decisions.py` 导出；替换 `collab.py`、`stages.py`、`runs.py`、`status.py`、`views.py`、`apply_decisions.py` 的散落手写判断。
+   - **纯函数选源器（`bookflow_lib/sources.py`）**：新增 `SourceResolution`、`resolve_ocr_source()`（零 `print`/`sys.exit`）、`resolve_for_run()`（自动继承 `manifest.params.text_layer` 与 `ocr_engine`，保留 `is_error_fallback` 严防 `--text-layer only` 缺页时越界偷读其他源，同时兼容测试对 `bookflow.ocr_dir` 的 patch）；同步消除 `status._chosen_source()`、`webui/views._bf_args/_apply_target()`、`webui/server.py` rule 接口、`webui/crops.py` 的选源分叉。
+2. **阶段 2（P1，提交 `84ce833`）—— 边界契约、入口归一化与自动化门禁**：
+   - 新增 `contracts.py`（纯标准库 `TypedDict`/`Literal`），定义页级 JSON、裁决表、`manifest.json` 与人工覆盖件数据结构；为核心边界模块补充类型注解。
+   - 新增 `pagedoc.producer_name()` / `pagedoc.page_has_confidence()`（无 `has_confidence` 的历史 MinerU 页 JSON 自动判 `False`，`qa.py` 已切换调用）、`manifest.read_params()`；`stages._merge_keep_status()` 的 `invalid` 分支补全保留 `occ`/`need_line_confirm`/`bound_text`。
+   - 新增 `tests/test_invariants.py::TestArchitectureInvariants`（状态机谓词、OCR 目录硬编码、`resolve_ocr_source` 无 `print`/`sys.exit` 守卫）与 `tests/test_source_consistency.py`（5 入口 2×3×2 选源一致性矩阵 + 负向防泄漏反例；真实抓出并修复 `resolve_for_run` 传入 `ocr_engine` 跳过 `md_src_explicit` 的分叉）。
+3. **阶段 3（P2-A，提交 `3b778e4`）—— 后端解环与热点拆瘦**：
+   - 新增 `imaging.py`（零 `webui` 依赖），将 `crop_png` 拆为 `safe_rel` / `resolve_crop_dirs` / `find_line_for_crop` / `render_line_crop` / `crop_png` / `page_png`，`webui/crops.py` 变为薄壳，`review_sheet.py` 移除 `_server()` 逆向导入（`test_invariants.py` 已加单向分层守卫）。
+   - 将 `webui/server.py:_run_api()`（397 行）拆分为声明式路由映射与分组 handler，并提取共享 `_conflict_response` 与 `_resolve_rule_scope_and_ocr`。
+   - 将 `layout/assemble.py:assemble()` 拆瘦为 `AssembleInput` + `_build_heading_index` / `_build_note_buckets` / `_should_start_new_para`（保持 13 参数原签名与逐字节输出不变）。
+   - 清理 `bookflow_lib/` 中未被测试 patch 的 10 处多余 `facade()` 反射，在 `_facade.py` 集中说明保留的测试兼容性钩子。
+4. **阶段 4（P2-B，提交 `c2638ff`）—— 前端拆分、文档同步与全量验收**：
+   - 将 `webui/static/js/output.js`（1420 行）拆分为协调器 + `webui/static/js/output/{markdown,gallery,toc_notes,report}.js` 四个原生 ES 子模块，升级 `tests/test_webui_js.py` 覆盖全集安全扫描与子模块纯函数探测。
+   - 补丁 `fix(contracts)`（`cf3a146`）：为 `contracts.StageStatus` 补充 `"missing"` 合法阶段状态并覆盖契约不变量。
+
+### 动态测试、静态类型与运行时检测落地（同分支续做）
+
+在架构硬化之上落地三阶段自动化防护网：
+
+1. **阶段 A（提交 `f5d3715`）—— 运行时严格守卫、`mypy` 类型门禁与零依赖增量覆盖率**：
+   - 新增 [runtime_guard.py](../runtime_guard.py)（由 `BOOKFLOW_STRICT=1` 控制：`check_pagedoc`/`check_decisions_doc`/`check_manifest_doc`/`check_review_item`/`warn_fallback`），并接入 `pagedoc.py`、`decisions_core/store.py`、`manifest.py`、`imaging.py` 与 `webui/views.py`；生产默认 `0` 不破坏既有容错，测试默认开启。
+   - 新增 [mypy.ini](../mypy.ini) 覆盖核心边界模块，修复 `pagedoc.py`/`decisions_core/store.py`/`imaging.py` 6 处静态类型隐患（`python -m mypy --config-file mypy.ini` 0 error）。
+   - 新增 [tools/diff_cov.py](../tools/diff_cov.py)（基于 stdlib `trace` 计算相对 git 基线的增量变更行覆盖率）；升级 `tests/run.py` 默认开启 `BOOKFLOW_STRICT=1` + `ResourceWarning` 升格错误（支持 `--no-strict`），并新增 `--gate` 串联 `mypy`、`node --check`、`bench.py --fixture` 与 `--fast`。
+2. **阶段 B（提交 `7a0ba5a`）—— `hypothesis` 属性测试与状态机测试**：
+   - 新增 `tests/test_property_invariants.py`：检验 `apply_decisions.plan()` 幂等与坐标防越界不变量、`DecisionsMachine`（`RuleBasedStateMachine` 覆盖 `submit` / `acquire` / `force` / `release` / 改判升级 `L3` / `apply_group_verdict` / `merge` 不丢已裁决等时序约束）以及 `layout/toc.resolve_page_binding()` 跨口径绑定保护。
+3. **阶段 C（提交 `ed0aa37`）—— Playwright 无头浏览器 E2E 冒烟、别名分叉修复与文档同步**：
+   - 新增 `tests/test_webui_e2e.py`（`@slow("e2e")`）：基于 `sample_book` 夹具在临时工作区生成 `book.md`/`report.json`/`epub`/裁决表并拉起本地 `ThreadingHTTPServer`，用无头 Edge 验证 `#/tasks`、`#/task/runs/sample_book`、`#/task/runs/sample_book/proofread`（含「标点空白」空态与三栏恢复）、`#/task/runs/sample_book/output`（统计/目录/画廊三栏弹窗/Markdown 切换）与 `#/new` 五大核心路由，强制零 `pageerror`、零 `console.error`、零 HTTP >= 500。
+   - 统一 `webui/server.py` 单实例模块别名（解决 `from webui import server` 与 `import server` 双加载导致的 `ws.ROOT` patch 失配与目录泄漏），并在 `tests/test_webui_shell.py` 补回归用例。
+   - 同步更新 `docs/architecture.md`、`docs/ENVIRONMENT.md` 与本文件；门禁命令详见 `tests/run.py --gate`、`tests/run.py --all` 与 `tools/diff_cov.py --base main -- --fast`。
+
+### 参数化组合矩阵、增量分支覆盖率与 GitHub Actions CI（同分支续做）
+
+1. **核心决策核参数化组合矩阵（`tests/test_core_matrix.py`）**：基于 `unittest` + `subTest` 覆盖 `apply_decisions.plan()`（status/verdict/多段开关 + 坐标漂移/同页 A 与 B 共存冲突/bound_text + 幂等回查）、`decisions_core/collab`（租约×revision 并发、条目保护、`accept_confident`/`apply_group_verdict` 拦截矩阵）、`bookflow_lib/stages._merge_keep_status()`（保态/重置/防老词频误判穿透 `accept_confident`）与 `layout/toc.resolve_page_binding()`/`layout/notes.apply_note_bindings()`（去重冲突区与别名防重绑）。
+2. **增量分支覆盖率（`tools/diff_cov.py`）**：升级支持 `--engine auto|coverage|trace`（`coverage` 可用时开启 `--branch`）、`--core` 核心模块汇总、`--markdown`（适配 CI Step Summary）与 `--min-line`/`--min-branch`；`tests/test_runner.py` 新增 `TestDiffCov` 单元测试。
+3. **CI 工作流（`.github/workflows/ci.yml`）**：在 `ubuntu-latest` 上安装纯 CPU 依赖运行 `python tests/run.py --gate`，并通过 `tools/diff_cov.py --engine coverage --core --markdown -- --fast` 将增量与核心决策模块行/分支覆盖率写入 Job Summary。
 
 ## 2026-12-14：审阅报告 23 项修复收口（分支 `feat/mineru-standard-adapter`）
 

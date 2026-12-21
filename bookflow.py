@@ -46,6 +46,7 @@ from bookflow_lib.env import (
 )
 from bookflow_lib.sources import (
     TEXTLAYER_OVERLAP_MAX,
+    SourceResolution,
     _PDF_DERIVED_DIRS,
     _PDF_DERIVED_REPORTS,
     _describe_dirs,
@@ -58,6 +59,8 @@ from bookflow_lib.sources import (
     guard_pdf_identity,
     invalidate_for_new_pdf,
     ocr_dir,
+    resolve_for_run,
+    resolve_ocr_source,
     textlayer_overlap,
 )
 from bookflow_lib.stages import (

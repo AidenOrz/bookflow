@@ -268,403 +268,391 @@ class Handler(BaseHTTPRequestHandler):
 
         return _err(self, "没有这个接口：%s %s" % (method, path), 404)
 
+    def _conflict_response(self, conflict):
+        if conflict.get("kind") == "lease":
+            holder = conflict.get("holder") or {}
+            return _err(self, conflict["reason"], 409,
+                        detail="持有者：%s" % (holder.get("owner") or "?"))
+        return _err(self, conflict["reason"], 409,
+                    detail="revision %s -> %s" % (conflict["expected"],
+                                                 conflict["actual"]))
+
+    def _resolve_rule_scope_and_ocr(self, root, action_label):
+        body = self._json_body()
+        if not isinstance(body, dict):
+            _err(self, "请求体必须是 JSON 对象", 400)
+            return None
+        scope = body.get("scope") or "decisions"
+        if scope not in ("decisions", "book"):
+            _err(self, "scope 必须是 decisions 或 book：%r" % (scope,), 400)
+            return None
+        ocr_dir = ""
+        if scope == "book":
+            from bookflow_lib.sources import resolve_for_run
+            res_src = resolve_for_run(root)
+            ocr_dir = res_src.chosen_dir if res_src.ok else ""
+            if not ocr_dir or not os.path.isdir(ocr_dir):
+                _err(self, "找不到可用的 OCR 目录，无法按全书范围%s规则" % action_label, 400)
+                return None
+        return body, scope, ocr_dir
+
     def _run_api(self, method, rid, root, rest, q):
-        if rest == ["stages"] and method == "POST":
-            return _err(self, "缺少阶段名", 400)
         if len(rest) == 2 and rest[0] == "stages" and method == "POST":
-            stage = rest[1]
-            if stage not in RUNNABLE:
-                return _err(self, "未知阶段：%s（可选 %s）" % (stage, "/".join(RUNNABLE)), 400)
-            if HUB.running_of(rid):
-                return _err(self, "这个 run 已经有作业在跑", 409)
-            body = self._json_body()
-            if not isinstance(body, dict):
-                return _err(self, "请求体必须是 JSON 对象", 400)
-            explicit = dict(body.get("params") or {})
-            for k in ("from_", "from", "merge", "with_dual", "ocr_alt", "ocr_src", "only", "out",
-                      "pages", "dst", "lang", "psm", "tessdata", "limit_pages", "force"):
-                if k in body and k not in explicit and body[k] is not None:
-                    explicit[k] = body[k]
-            if "from" in explicit and "from_" not in explicit:
-                explicit["from_"] = explicit.pop("from")
-            params = restore_params(root, explicit)
-            inp = restore_input(root)
-            pdf = body.get("pdf") or inp["pdf"]
-            argv = build_argv(root, [stage], params, pdf=pdf,
-                              title=body.get("title") or inp["title"],
-                              author=body.get("author") or inp["author"],
-                              publisher=body.get("publisher") or inp["publisher"])
-            job_stages = ["ocr2", "disagree", "decisions"] if (stage == "decisions" and params.get("with_dual")) else [stage]
-            j = HUB.start(rid, argv, job_stages)
-            return _json(self, {"job_id": j.id, "resolved": params,
-                                "argv": argv[2:]})
-
-        if rest == ["abort"] and method == "POST":
-            return _json(self, {"ok": HUB.abort(rid)})
-
-        if rest == ["decisions"] and method == "GET":
-            return _json(self, decisions_view(root, rid, q.get("only") or "eyes"))
-
-        if rest == ["decisions"] and method == "POST":
-            body = self._json_body()
-            base = body.get("base_revision")
-            if base is None:
-                return _err(self, "缺少 base_revision（提交裁决必须带上打开清单时看到的 "
-                                  "revision，见 API.md §4）", 400)
-            p_dec = paths.decisions_path(root)
-            if not os.path.exists(p_dec):
-                return _err(self, "裁决没有写盘（1 处问题）", 400,
-                            detail="找不到裁决表 %s（先跑 decisions 阶段）" % p_dec)
-            res = dec.submit(
-                p_dec, body.get("updates") or [], base_revision=base,
-                lease_token=body.get("lease_token"),
-                actor=body.get("actor") or "",
-                default_actor="webui", now=_now(),
-                force_l3=bool(body.get("force_l3")))
-            conflict = res.get("conflict")
-            if conflict:
-                if conflict.get("kind") == "lease":
-                    holder = conflict.get("holder") or {}
-                    return _err(self, conflict["reason"], 409, detail="持有者：%s"
-                                % (holder.get("owner") or "?"))
-                return _err(self, conflict["reason"], 409,
-                            detail="revision %s -> %s" % (conflict["expected"],
-                                                         conflict["actual"]))
-            errors = res.get("errors") or []
-            if errors:
-                return _err(self, "裁决没有写盘（%d 处问题）" % len(errors), 400,
-                            detail=" | ".join(errors[:20]))
-            return _json(self, {
-                "changed": res["changed"], "skipped": res["skipped"], "errors": [],
-                "revision": res["revision"],
-                "escalated_l3": res["escalated_l3"],
-                "confirm_rate": res["confirm_rate"],
-                "remaining_pending": res["remaining_pending"],
-                "stop_hints": res["stop_hints"],
-            })
-
-        if rest == ["decisions", "relocate"] and method == "POST":
-            body = self._json_body()
-            if not isinstance(body, dict):
-                return _err(self, "请求体必须是 JSON 对象", 400)
-            res = dec.relocate(paths.decisions_path(root), body.get("key"), body.get("action"),
-                               body.get("base_revision"), y0=body.get("y0"), text=body.get("text"),
-                               page=body.get("page"),
-                               lease_token=body.get("lease_token"), actor=body.get("actor") or "webui")
-            if res["conflict"]:
-                return _err(self, res["conflict"]["reason"], 409)
-            if not res["ok"]:
-                return _err(self, res["error"] or "操作失败", 400)
-            return _json(self, res)
-
-        if rest == ["crop"] and method == "GET":
-            ctx_n = q.get("context")
-            kw = {}
-            if ctx_n not in (None, ""):
-                try:
-                    kw["context"] = max(0, int(ctx_n))
-                except (TypeError, ValueError):
-                    kw["context"] = 5
-            data, why = crop_png(root, q.get("page"), q.get("y0"), q.get("height"), **kw)
-            if data is None:
-                return _err(self, why, 404)
-            # why 非空 = 选源失败后靠兜底顺序出的图。图还是要给（不然证据栏整个空掉），
-            # 但必须让调用方看得见这件事：走 `X-Crop-Warning` 头透出去，
-            # 否则「唯一事实源失效」又变回静默——那正是这次要消灭的形态。
-            extra = {"X-Crop-Warning": urllib.parse.quote(why)} if why else None
-            return self._send_bytes(data, "image/png", extra=extra)
-
-        if rest == ["page"] and method == "GET":
-            data, why = page_png(root, q.get("page"), q.get("box"))
-            if data is None:
-                return _err(self, why, 404)
-            return self._send_bytes(data, "image/png")
-
-        if rest == ["page-lines"] and method == "GET":
-            data = page_lines_view(root, q.get("page"), q.get("src"))
-            if data is None:
-                return _err(self, "当前正文源没有该页的 OCR 行", 404)
-            return _json(self, data)
-
-        if rest == ["apply", "preview"] and method == "POST":
-            return _json(self, plan_view(root))
-
-        if rest == ["apply"] and method == "POST":
-            body = self._json_body()
-            if body.get("confirm") is not True:
-                return _err(self, "缺少 confirm=true（回填会覆写页级 JSON，必须显式确认）", 400)
-            if HUB.running_of(rid):
-                return _err(self, "这个 run 已经有作业在跑", 409)
-            lc = _lease_conflict_of(root, body.get("lease_token"))
-            if lc:
-                return _err(self, lc["reason"], 409,
-                            detail="持有者：%s" % (((lc.get("holder") or {}).get("owner"))
-                                                  or "?"))
-            src, why, _nc = _apply_target(root)
-            if not src:
-                return _err(self, why, 400)
-            raw_then = body.get("then")
-            if raw_then is None:
-                then_stages = ["layout", "md", "epub"]
-            elif isinstance(raw_then, list):
-                then_stages = [str(s).strip() for s in raw_then if str(s).strip()]
-            else:
-                then_stages = [s.strip() for s in str(raw_then).split(",") if s.strip()]
-            argv = [PY, BOOKFLOW, "apply", "--work", root,
-                    "--src", os.path.basename(src), "--apply"]
-            if then_stages:
-                argv += ["--then", ",".join(then_stages)]
-            j = HUB.start(rid, argv, ["apply"] + then_stages)
-            return _json(self, {"job_id": j.id})
-
-        if rest == ["status"] and method == "GET":
-            st = status_mod.book_status(root, repo=ROOT)
-            if st is None:
-                return _err(self, "找不到 run：%s" % rid, 404)
-            return _json(self, st)
-
-        if rest == ["figures"] and method == "GET":
-            return _json(self, figures_view(root, rid))
-
-        if rest == ["report"] and method == "GET":
-            return _json(self, report_view(root))
-
-        if rest == ["toc", "override"] and method == "POST":
-            return _json(self, save_toc_override(root, self._json_body()))
-
-        if rest == ["notes", "bind"] and method == "POST":
-            return _json(self, save_note_binding(root, self._json_body()))
-
+            return self._api_run_stage(rid, root, rest[1])
         if rest == ["lease"] and method in ("GET", "POST", "DELETE"):
             return self._lease_api(method, root)
-
-        if rest == ["collab"] and method == "GET":
-            doc, p_dec = _load_decisions(root)
-            if doc is None:
-                if not os.path.exists(p_dec):
-                    return _json(self, {"missing": True, "revision": 0,
-                                        "lease": lease_mod.state({}),
-                                        "collab": dec.collab_stats({})})
-                return _err(self, "裁决表读不出来：%s" % p_dec, 500)
-            return _json(self, {
-                "missing": False,
-                "revision": dec.revision_of(doc),
-                "lease": lease_mod.state(doc),
-                "collab": dec.collab_stats(doc),
-            })
-
-        if rest == ["decisions", "batch"] and method == "POST":
-            body = self._json_body()
-            if not isinstance(body, dict):
-                return _err(self, "请求体必须是 JSON 对象", 400)
-            action = str(body.get("action") or "").strip()
-            p_dec = paths.decisions_path(root)
-            if not os.path.exists(p_dec):
-                return _err(self, "找不到裁决表 %s（先跑 decisions 阶段）" % p_dec, 404)
-            if action == "accept_confident":
-                dry_run = bool(body.get("dry_run"))
-                if not dry_run:
-                    if body.get("confirm") is not True:
-                        return _err(self, "缺少 confirm=true（批量采纳必须显式确认）", 400)
-                    if body.get("base_revision") is None:
-                        return _err(self, "缺少 base_revision（批量采纳必须带打开清单时的 revision）", 400)
-                min_ratio = body.get("min_ratio") if body.get("min_ratio") is not None else 10.0
-                res = dec.accept_confident(
-                    p_dec,
-                    body.get("base_revision"),
-                    min_ratio=min_ratio,
-                    only=body.get("only") or "eyes",
-                    dry_run=dry_run,
-                    lease_token=body.get("lease_token"),
-                    actor=body.get("actor") or "rule:confident",
-                    now=_now(),
-                )
-            elif action == "group_verdict":
-                if body.get("confirm") is not True:
-                    return _err(self, "缺少 confirm=true（整组裁决必须显式确认）", 400)
-                if body.get("base_revision") is None:
-                    return _err(self, "缺少 base_revision（整组裁决必须带打开清单时的 revision）", 400)
-                res = dec.apply_group_verdict(
-                    p_dec,
-                    body.get("group") or "",
-                    body.get("verdict") or "",
-                    body.get("base_revision"),
-                    only=body.get("only") or "eyes",
-                    lease_token=body.get("lease_token"),
-                    actor=body.get("actor") or "webui",
-                    now=_now(),
-                )
-            else:
-                return _err(self, "未知批量操作：%s（支持 accept_confident / group_verdict）" % action, 400)
-
-            conflict = res.get("conflict")
-            if conflict:
-                if conflict.get("kind") == "lease":
-                    holder = conflict.get("holder") or {}
-                    return _err(self, conflict["reason"], 409,
-                                detail="持有者：%s" % (holder.get("owner") or "?"))
-                return _err(self, conflict["reason"], 409,
-                            detail="revision %s -> %s" % (conflict["expected"], conflict["actual"]))
-            errors = res.get("errors") or []
-            if errors or not res.get("ok"):
-                return _err(self, "批量裁决没有写盘（%d 处问题）" % max(1, len(errors)), 400,
-                            detail=" | ".join(errors[:20]))
-            return _json(self, res)
-
-        if rest == ["rule", "preview"] and method == "POST":
-            body = self._json_body()
-            if not isinstance(body, dict):
-                return _err(self, "请求体必须是 JSON 对象", 400)
-            scope = body.get("scope") or "decisions"
-            if scope not in ("decisions", "book"):
-                return _err(self, "scope 必须是 decisions 或 book：%r" % (scope,), 400)
-            ocr_dir = ""
-            if scope == "book":
-                try:
-                    import bookflow
-                    ocr_dir = bookflow.ocr_dir(_bf_args(root))
-                except (SystemExit, Exception):
-                    ocr_dir = ""
-                if not ocr_dir or not os.path.isdir(ocr_dir):
-                    return _err(self, "找不到可用的 OCR 目录，无法按全书范围预览规则", 400)
-            doc, p_dec = _load_decisions(root)
-            if doc is None:
-                if scope == "decisions":
-                    return _err(self, "找不到裁决表 %s（先跑 decisions 阶段）" % p_dec, 404)
-                doc = {"version": 1, "revision": 0, "decisions": []}
-            prev = dec.preview_rule(
-                doc,
-                body.get("pattern") or "",
-                body.get("replacement") if body.get("replacement") is not None else "",
-                exclude=body.get("exclude") or "",
-                group=body.get("group") or "",
-                only=body.get("only") or "eyes",
-                include_judged=bool(body.get("include_judged")),
-                scope=scope,
-                ocr_dir=ocr_dir,
-            )
-            if not prev.get("ok"):
-                return _err(self, prev.get("error") or "规则无效", 400)
-            out = dict(prev)
-            out.pop("updates", None)
-            return _json(self, out)
-
-        if rest == ["rule", "apply"] and method == "POST":
-            body = self._json_body()
-            if not isinstance(body, dict):
-                return _err(self, "请求体必须是 JSON 对象", 400)
-            scope = body.get("scope") or "decisions"
-            if scope not in ("decisions", "book"):
-                return _err(self, "scope 必须是 decisions 或 book：%r" % (scope,), 400)
-            base = body.get("base_revision")
-            if base is None:
-                return _err(self, "缺少 base_revision（批量应用规则必须带打开清单时的 revision）", 400)
-            if body.get("confirm") is not True:
-                return _err(self, "缺少 confirm=true（批量按规则改写裁决表必须显式确认）", 400)
-            ocr_dir = ""
-            if scope == "book":
-                try:
-                    import bookflow
-                    ocr_dir = bookflow.ocr_dir(_bf_args(root))
-                except (SystemExit, Exception):
-                    ocr_dir = ""
-                if not ocr_dir or not os.path.isdir(ocr_dir):
-                    return _err(self, "找不到可用的 OCR 目录，无法按全书范围应用规则", 400)
-            p_dec = paths.decisions_path(root)
-            if scope == "decisions" and not os.path.exists(p_dec):
-                return _err(self, "找不到裁决表 %s（先跑 decisions 阶段）" % p_dec, 404)
-            res = dec.apply_rule(
-                p_dec,
-                body.get("pattern") or "",
-                body.get("replacement") if body.get("replacement") is not None else "",
-                base,
-                exclude=body.get("exclude") or "",
-                group=body.get("group") or "",
-                only=body.get("only") or "eyes",
-                include_judged=bool(body.get("include_judged")),
-                lease_token=body.get("lease_token"),
-                actor=body.get("actor") or "rule:l2",
-                now=_now(),
-                scope=scope,
-                ocr_dir=ocr_dir,
-            )
-            conflict = res.get("conflict")
-            if conflict:
-                if conflict.get("kind") == "lease":
-                    holder = conflict.get("holder") or {}
-                    return _err(self, conflict["reason"], 409,
-                                detail="持有者：%s" % (holder.get("owner") or "?"))
-                return _err(self, conflict["reason"], 409,
-                            detail="revision %s -> %s" % (conflict["expected"], conflict["actual"]))
-            errors = res.get("errors") or []
-            if errors:
-                return _err(self, "L2 规则没有写盘（%d 处问题）" % len(errors), 400,
-                            detail=" | ".join(errors[:20]))
-            return _json(self, res)
-
-        if rest == ["manifest"] and method == "GET":
-            return _json(self, mf.read(root))
-
-        if rest == ["markdown"] and method == "GET":
-            p = _safe_rel(paths.report_dir(root), q.get("path") or "book.md")
-            if not p or not os.path.isfile(p):
-                return _err(self, "找不到 %s" % (q.get("path") or "book.md"), 404)
-            with open(p, "rb") as f:
-                return self._send_bytes(f.read(), "text/plain; charset=utf-8")
-
-        if rest == ["file"] and method == "GET":
-            p = _safe_rel(paths.report_dir(root), q.get("path") or "")
-            if not p or not os.path.isfile(p):
-                return _err(self, "找不到该文件", 404)
-            ctype = mimetypes.guess_type(p)[0] or "text/plain"
-            if ctype.startswith("text/"):
-                ctype += "; charset=utf-8"
-            with open(p, "rb") as f:
-                return self._send_bytes(f.read(), ctype)
-
-        if rest == ["epub"] and method == "GET":
-            has, p = runs._epub_of(root)
-            if not has:
-                return _err(self, "这本还没有 EPUB", 404)
-            with open(p, "rb") as f:
-                data = f.read()
-            name = os.path.basename(p)
-            return self._send_bytes(
-                data, "application/epub+zip", 200,
-                {"Content-Disposition": 'attachment; filename="%s"; filename*=UTF-8\'\'%s'
-                                        % (_ascii_name(name), urllib.parse.quote(name))})
-
-        if rest == ["epub", "context"] and method == "GET":
-            def _int_q(k, default):
-                v = q.get(k)
-                if v in (None, ""):
-                    return default
-                try:
-                    return int(v)
-                except (TypeError, ValueError):
-                    raise ValueError("参数 %s 必须是整数：%r" % (k, v))
-            return _json(self, epub_context_view(
-                root, rid, q.get("name"),
-                before=_int_q("before", 3),
-                after=_int_q("after", 3),
-                match=_int_q("match", 0),
-            ))
-
-        if rest == ["epub", "asset"] and method == "GET":
-            data, ctype, why = epub_asset_bytes(root, q.get("path"))
-            if data is None:
-                return _err(self, why, 404)
-            return self._send_bytes(data, ctype)
-
-        if rest == ["images"] and method == "GET":
-            p = _safe_rel(paths.images_dir(root), q.get("name") or "")
-            if not p or not os.path.isfile(p):
-                return _err(self, "找不到插图", 404)
-            with open(p, "rb") as f:
-                return self._send_bytes(f.read(), "image/png")
-
+        routes = {
+            ("POST", ("stages",)): lambda: _err(self, "缺少阶段名", 400),
+            ("POST", ("abort",)): lambda: _json(self, {"ok": HUB.abort(rid)}),
+            ("GET", ("decisions",)): lambda: _json(self, decisions_view(root, rid, q.get("only") or "eyes")),
+            ("POST", ("decisions",)): lambda: self._api_decisions_post(root),
+            ("POST", ("decisions", "relocate")): lambda: self._api_decisions_relocate(root),
+            ("POST", ("decisions", "batch")): lambda: self._api_decisions_batch(root),
+            ("GET", ("crop",)): lambda: self._api_media_crop(root, q),
+            ("GET", ("page",)): lambda: self._api_media_page(root, q),
+            ("GET", ("page-lines",)): lambda: self._api_media_page_lines(root, q),
+            ("GET", ("images",)): lambda: self._api_media_images(root, q),
+            ("POST", ("apply", "preview")): lambda: _json(self, plan_view(root)),
+            ("POST", ("apply",)): lambda: self._api_apply_exec(rid, root),
+            ("GET", ("status",)): lambda: self._api_status(rid, root),
+            ("GET", ("figures",)): lambda: _json(self, figures_view(root, rid)),
+            ("GET", ("report",)): lambda: _json(self, report_view(root)),
+            ("POST", ("toc", "override")): lambda: _json(self, save_toc_override(root, self._json_body())),
+            ("POST", ("notes", "bind")): lambda: _json(self, save_note_binding(root, self._json_body())),
+            ("GET", ("collab",)): lambda: self._api_collab_get(root),
+            ("POST", ("rule", "preview")): lambda: self._api_rule_preview(root),
+            ("POST", ("rule", "apply")): lambda: self._api_rule_apply(root),
+            ("GET", ("manifest",)): lambda: _json(self, mf.read(root)),
+            ("GET", ("markdown",)): lambda: self._api_markdown(root, q),
+            ("GET", ("file",)): lambda: self._api_file(root, q),
+            ("GET", ("epub",)): lambda: self._api_epub(root),
+            ("GET", ("epub", "context")): lambda: self._api_epub_context(rid, root, q),
+            ("GET", ("epub", "asset")): lambda: self._api_epub_asset(root, q),
+        }
+        handler = routes.get((method, tuple(rest)))
+        if handler is not None:
+            return handler()
         return _err(self, "没有这个接口：%s /api/runs/%s/%s" % (
             method, rid, "/".join(rest)), 404)
+
+    def _api_run_stage(self, rid, root, stage):
+        if stage not in RUNNABLE:
+            return _err(self, "未知阶段：%s（可选 %s）" % (stage, "/".join(RUNNABLE)), 400)
+        if HUB.running_of(rid):
+            return _err(self, "这个 run 已经有作业在跑", 409)
+        body = self._json_body()
+        if not isinstance(body, dict):
+            return _err(self, "请求体必须是 JSON 对象", 400)
+        explicit = dict(body.get("params") or {})
+        for k in ("from_", "from", "merge", "with_dual", "ocr_alt", "ocr_src", "only", "out",
+                  "pages", "dst", "lang", "psm", "tessdata", "limit_pages", "force"):
+            if k in body and k not in explicit and body[k] is not None:
+                explicit[k] = body[k]
+        if "from" in explicit and "from_" not in explicit:
+            explicit["from_"] = explicit.pop("from")
+        params = restore_params(root, explicit)
+        inp = restore_input(root)
+        pdf = body.get("pdf") or inp["pdf"]
+        argv = build_argv(root, [stage], params, pdf=pdf,
+                          title=body.get("title") or inp["title"],
+                          author=body.get("author") or inp["author"],
+                          publisher=body.get("publisher") or inp["publisher"])
+        job_stages = ["ocr2", "disagree", "decisions"] if (stage == "decisions" and params.get("with_dual")) else [stage]
+        j = HUB.start(rid, argv, job_stages)
+        return _json(self, {"job_id": j.id, "resolved": params,
+                            "argv": argv[2:]})
+
+    def _api_decisions_post(self, root):
+        body = self._json_body()
+        base = body.get("base_revision")
+        if base is None:
+            return _err(self, "缺少 base_revision（提交裁决必须带上打开清单时看到的 "
+                              "revision，见 API.md §4）", 400)
+        p_dec = paths.decisions_path(root)
+        if not os.path.exists(p_dec):
+            return _err(self, "裁决没有写盘（1 处问题）", 400,
+                        detail="找不到裁决表 %s（先跑 decisions 阶段）" % p_dec)
+        res = dec.submit(
+            p_dec, body.get("updates") or [], base_revision=base,
+            lease_token=body.get("lease_token"),
+            actor=body.get("actor") or "",
+            default_actor="webui", now=_now(),
+            force_l3=bool(body.get("force_l3")))
+        if res.get("conflict"):
+            return self._conflict_response(res["conflict"])
+        errors = res.get("errors") or []
+        if errors:
+            return _err(self, "裁决没有写盘（%d 处问题）" % len(errors), 400,
+                        detail=" | ".join(errors[:20]))
+        return _json(self, {
+            "changed": res["changed"], "skipped": res["skipped"], "errors": [],
+            "revision": res["revision"],
+            "escalated_l3": res["escalated_l3"],
+            "confirm_rate": res["confirm_rate"],
+            "remaining_pending": res["remaining_pending"],
+            "stop_hints": res["stop_hints"],
+        })
+
+    def _api_decisions_relocate(self, root):
+        body = self._json_body()
+        if not isinstance(body, dict):
+            return _err(self, "请求体必须是 JSON 对象", 400)
+        res = dec.relocate(paths.decisions_path(root), body.get("key"), body.get("action"),
+                           body.get("base_revision"), y0=body.get("y0"), text=body.get("text"),
+                           page=body.get("page"),
+                           lease_token=body.get("lease_token"), actor=body.get("actor") or "webui")
+        if res["conflict"]:
+            return _err(self, res["conflict"]["reason"], 409)
+        if not res["ok"]:
+            return _err(self, res["error"] or "操作失败", 400)
+        return _json(self, res)
+
+    def _api_decisions_batch(self, root):
+        body = self._json_body()
+        if not isinstance(body, dict):
+            return _err(self, "请求体必须是 JSON 对象", 400)
+        action = str(body.get("action") or "").strip()
+        p_dec = paths.decisions_path(root)
+        if not os.path.exists(p_dec):
+            return _err(self, "找不到裁决表 %s（先跑 decisions 阶段）" % p_dec, 404)
+        if action == "accept_confident":
+            dry_run = bool(body.get("dry_run"))
+            if not dry_run:
+                if body.get("confirm") is not True:
+                    return _err(self, "缺少 confirm=true（批量采纳必须显式确认）", 400)
+                if body.get("base_revision") is None:
+                    return _err(self, "缺少 base_revision（批量采纳必须带打开清单时的 revision）", 400)
+            min_ratio = body.get("min_ratio") if body.get("min_ratio") is not None else 10.0
+            res = dec.accept_confident(
+                p_dec,
+                body.get("base_revision"),
+                min_ratio=min_ratio,
+                only=body.get("only") or "eyes",
+                dry_run=dry_run,
+                lease_token=body.get("lease_token"),
+                actor=body.get("actor") or "rule:confident",
+                now=_now(),
+            )
+        elif action == "group_verdict":
+            if body.get("confirm") is not True:
+                return _err(self, "缺少 confirm=true（整组裁决必须显式确认）", 400)
+            if body.get("base_revision") is None:
+                return _err(self, "缺少 base_revision（整组裁决必须带打开清单时的 revision）", 400)
+            res = dec.apply_group_verdict(
+                p_dec,
+                body.get("group") or "",
+                body.get("verdict") or "",
+                body.get("base_revision"),
+                only=body.get("only") or "eyes",
+                lease_token=body.get("lease_token"),
+                actor=body.get("actor") or "webui",
+                now=_now(),
+            )
+        else:
+            return _err(self, "未知批量操作：%s（支持 accept_confident / group_verdict）" % action, 400)
+
+        if res.get("conflict"):
+            return self._conflict_response(res["conflict"])
+        errors = res.get("errors") or []
+        if errors or not res.get("ok"):
+            return _err(self, "批量裁决没有写盘（%d 处问题）" % max(1, len(errors)), 400,
+                        detail=" | ".join(errors[:20]))
+        return _json(self, res)
+
+    def _api_media_crop(self, root, q):
+        ctx_n = q.get("context")
+        kw = {}
+        if ctx_n not in (None, ""):
+            try:
+                kw["context"] = max(0, int(ctx_n))
+            except (TypeError, ValueError):
+                kw["context"] = 5
+        data, why = crop_png(root, q.get("page"), q.get("y0"), q.get("height"), **kw)
+        if data is None:
+            return _err(self, why, 404)
+        extra = {"X-Crop-Warning": urllib.parse.quote(why)} if why else None
+        return self._send_bytes(data, "image/png", extra=extra)
+
+    def _api_media_page(self, root, q):
+        data, why = page_png(root, q.get("page"), q.get("box"))
+        if data is None:
+            return _err(self, why, 404)
+        return self._send_bytes(data, "image/png")
+
+    def _api_media_page_lines(self, root, q):
+        data = page_lines_view(root, q.get("page"), q.get("src"))
+        if data is None:
+            return _err(self, "当前正文源没有该页的 OCR 行", 404)
+        return _json(self, data)
+
+    def _api_media_images(self, root, q):
+        p = _safe_rel(paths.images_dir(root), q.get("name") or "")
+        if not p or not os.path.isfile(p):
+            return _err(self, "找不到插图", 404)
+        with open(p, "rb") as f:
+            return self._send_bytes(f.read(), "image/png")
+
+    def _api_apply_exec(self, rid, root):
+        body = self._json_body()
+        if body.get("confirm") is not True:
+            return _err(self, "缺少 confirm=true（回填会覆写页级 JSON，必须显式确认）", 400)
+        if HUB.running_of(rid):
+            return _err(self, "这个 run 已经有作业在跑", 409)
+        lc = _lease_conflict_of(root, body.get("lease_token"))
+        if lc:
+            return _err(self, lc["reason"], 409,
+                        detail="持有者：%s" % (((lc.get("holder") or {}).get("owner")) or "?"))
+        src, why, _nc = _apply_target(root)
+        if not src:
+            return _err(self, why, 400)
+        raw_then = body.get("then")
+        if raw_then is None:
+            then_stages = ["layout", "md", "epub"]
+        elif isinstance(raw_then, list):
+            then_stages = [str(s).strip() for s in raw_then if str(s).strip()]
+        else:
+            then_stages = [s.strip() for s in str(raw_then).split(",") if s.strip()]
+        argv = [PY, BOOKFLOW, "apply", "--work", root,
+                "--src", os.path.basename(src), "--apply"]
+        if then_stages:
+            argv += ["--then", ",".join(then_stages)]
+        j = HUB.start(rid, argv, ["apply"] + then_stages)
+        return _json(self, {"job_id": j.id})
+
+    def _api_status(self, rid, root):
+        st = status_mod.book_status(root, repo=ROOT)
+        if st is None:
+            return _err(self, "找不到 run：%s" % rid, 404)
+        return _json(self, st)
+
+    def _api_collab_get(self, root):
+        doc, p_dec = _load_decisions(root)
+        if doc is None:
+            if not os.path.exists(p_dec):
+                return _json(self, {"missing": True, "revision": 0,
+                                    "lease": lease_mod.state({}),
+                                    "collab": dec.collab_stats({})})
+            return _err(self, "裁决表读不出来：%s" % p_dec, 500)
+        return _json(self, {
+            "missing": False,
+            "revision": dec.revision_of(doc),
+            "lease": lease_mod.state(doc),
+            "collab": dec.collab_stats(doc),
+        })
+
+    def _api_rule_preview(self, root):
+        resolved = self._resolve_rule_scope_and_ocr(root, "预览")
+        if resolved is None:
+            return
+        body, scope, ocr_dir = resolved
+        doc, p_dec = _load_decisions(root)
+        if doc is None:
+            if scope == "decisions":
+                return _err(self, "找不到裁决表 %s（先跑 decisions 阶段）" % p_dec, 404)
+            doc = {"version": 1, "revision": 0, "decisions": []}
+        prev = dec.preview_rule(
+            doc,
+            body.get("pattern") or "",
+            body.get("replacement") if body.get("replacement") is not None else "",
+            exclude=body.get("exclude") or "",
+            group=body.get("group") or "",
+            only=body.get("only") or "eyes",
+            include_judged=bool(body.get("include_judged")),
+            scope=scope,
+            ocr_dir=ocr_dir,
+        )
+        if not prev.get("ok"):
+            return _err(self, prev.get("error") or "规则无效", 400)
+        out = dict(prev)
+        out.pop("updates", None)
+        return _json(self, out)
+
+    def _api_rule_apply(self, root):
+        resolved = self._resolve_rule_scope_and_ocr(root, "应用")
+        if resolved is None:
+            return
+        body, scope, ocr_dir = resolved
+        base = body.get("base_revision")
+        if base is None:
+            return _err(self, "缺少 base_revision（批量应用规则必须带打开清单时的 revision）", 400)
+        if body.get("confirm") is not True:
+            return _err(self, "缺少 confirm=true（批量按规则改写裁决表必须显式确认）", 400)
+        p_dec = paths.decisions_path(root)
+        if scope == "decisions" and not os.path.exists(p_dec):
+            return _err(self, "找不到裁决表 %s（先跑 decisions 阶段）" % p_dec, 404)
+        res = dec.apply_rule(
+            p_dec,
+            body.get("pattern") or "",
+            body.get("replacement") if body.get("replacement") is not None else "",
+            base,
+            exclude=body.get("exclude") or "",
+            group=body.get("group") or "",
+            only=body.get("only") or "eyes",
+            include_judged=bool(body.get("include_judged")),
+            lease_token=body.get("lease_token"),
+            actor=body.get("actor") or "rule:l2",
+            now=_now(),
+            scope=scope,
+            ocr_dir=ocr_dir,
+        )
+        if res.get("conflict"):
+            return self._conflict_response(res["conflict"])
+        errors = res.get("errors") or []
+        if errors:
+            return _err(self, "L2 规则没有写盘（%d 处问题）" % len(errors), 400,
+                        detail=" | ".join(errors[:20]))
+        return _json(self, res)
+
+    def _api_markdown(self, root, q):
+        p = _safe_rel(paths.report_dir(root), q.get("path") or "book.md")
+        if not p or not os.path.isfile(p):
+            return _err(self, "找不到 %s" % (q.get("path") or "book.md"), 404)
+        with open(p, "rb") as f:
+            return self._send_bytes(f.read(), "text/plain; charset=utf-8")
+
+    def _api_file(self, root, q):
+        p = _safe_rel(paths.report_dir(root), q.get("path") or "")
+        if not p or not os.path.isfile(p):
+            return _err(self, "找不到该文件", 404)
+        ctype = mimetypes.guess_type(p)[0] or "text/plain"
+        if ctype.startswith("text/"):
+            ctype += "; charset=utf-8"
+        with open(p, "rb") as f:
+            return self._send_bytes(f.read(), ctype)
+
+    def _api_epub(self, root):
+        has, p = runs._epub_of(root)
+        if not has:
+            return _err(self, "这本还没有 EPUB", 404)
+        with open(p, "rb") as f:
+            data = f.read()
+        name = os.path.basename(p)
+        return self._send_bytes(
+            data, "application/epub+zip", 200,
+            {"Content-Disposition": 'attachment; filename="%s"; filename*=UTF-8\'\'%s'
+                                    % (_ascii_name(name), urllib.parse.quote(name))})
+
+    def _api_epub_context(self, rid, root, q):
+        def _int_q(k, default):
+            v = q.get(k)
+            if v in (None, ""):
+                return default
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                raise ValueError("参数 %s 必须是整数：%r" % (k, v))
+        return _json(self, epub_context_view(
+            root, rid, q.get("name"),
+            before=_int_q("before", 3),
+            after=_int_q("after", 3),
+            match=_int_q("match", 0),
+        ))
+
+    def _api_epub_asset(self, root, q):
+        data, ctype, why = epub_asset_bytes(root, q.get("path"))
+        if data is None:
+            return _err(self, why, 404)
+        return self._send_bytes(data, ctype)
 
     # ---- 租约 ----
     def _lease_api(self, method, root):
@@ -894,6 +882,19 @@ def serve(host="127.0.0.1", port=0, open_browser=True):
     finally:
         httpd.server_close()
     return 0
+
+
+# 兼容 `from webui import server` 与 `sys.path.insert(..., "webui"); import server`：
+# 两种导入路径必须共享同一个模块对象，避免出现两份独立 ROOT/HUB 状态导致跨模块分叉。
+_this_mod = sys.modules.get(__name__)
+if _this_mod is not None:
+    if __name__ == "webui.server":
+        sys.modules.setdefault("server", _this_mod)
+    elif __name__ == "server":
+        sys.modules.setdefault("webui.server", _this_mod)
+        _pkg = sys.modules.get("webui")
+        if _pkg is not None and not hasattr(_pkg, "server"):
+            setattr(_pkg, "server", _this_mod)
 
 
 if __name__ == "__main__":

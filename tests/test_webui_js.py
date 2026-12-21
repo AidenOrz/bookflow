@@ -28,6 +28,8 @@ if ROOT not in sys.path:
 from tests._tiers import slow  # noqa: E402
 PROOFREAD_JS = os.path.join(ROOT, "webui", "static", "js", "proofread.js")
 DIFF_JS = os.path.join(ROOT, "webui", "static", "js", "proofread", "diff.js")
+GALLERY_JS = os.path.join(ROOT, "webui", "static", "js", "output", "gallery.js")
+OUTPUT_JS = os.path.join(ROOT, "webui", "static", "js", "output.js")
 
 NODE = shutil.which("node")
 
@@ -41,6 +43,8 @@ import { stripRolePrefixes, cleanActorName, parseLegacyActor,
          normalizeGridPrefs, gridStyleOf, activeGridPresetId,
          remapGridPage } from %(mod)s;
 import { engineCaption } from %(diffMod)s;
+import { padPageName } from %(galleryMod)s;
+import { taskHash } from %(outputMod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
 function roundTrip(name, kind) {
@@ -62,7 +66,9 @@ const out = {
   gridPreset: %(gridPresetJs)s.map((x) => activeGridPresetId(x)),
   gridRemap: %(gridRemapJs)s.map((t) => remapGridPage(t[0], t[1], t[2], t[3])),
   evFallback: %(evFallbackJs)s.map((t) => resolveEvidenceView(t[0], t[1])),
-  engineCaps: %(engineCapJs)s.map((d) => engineCaption(d))
+  engineCaps: %(engineCapJs)s.map((d) => engineCaption(d)),
+  padPages: %(padPagesJs)s.map((p) => padPageName(p)),
+  taskHashes: %(taskHashesJs)s.map((t) => taskHash(t[0], t[1]))
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -101,6 +107,8 @@ def _probe():
         _PROBE_CACHE["r"] = _node_probe({
             "mod": _mod_url(),
             "diffMod": _js_url(DIFF_JS),
+            "galleryMod": _js_url(GALLERY_JS),
+            "outputMod": _js_url(OUTPUT_JS),
             "stripJs": json.dumps([
                 "小王", "agent:claude", "人:小王", "human:x", "人:agent:claude",
                 "agent：claude", "AGENT/y", "  agent:  小王  ", "", "人:", "agent:",
@@ -156,6 +164,11 @@ def _probe():
                 {"source": {"a": "ocr_fix", "b": "ocr_tess"}},
                 {"source": {}},
             ], ensure_ascii=False),
+            "padPagesJs": json.dumps([1, 15, 120, 0, None, "abc"]),
+            "taskHashesJs": json.dumps([
+                ["runs/lacan", "output"],
+                ["runs/book 1", ""],
+            ]),
         })
     return _PROBE_CACHE["r"]
 
@@ -335,14 +348,22 @@ class TestGridSizePrefs(unittest.TestCase):
 
     def test_output_and_evidence_safety_guards(self):
         output_js = os.path.join(ROOT, "webui", "static", "js", "output.js")
+        output_dir = os.path.join(ROOT, "webui", "static", "js", "output")
         evidence_js = os.path.join(ROOT, "webui", "static", "js", "proofread", "evidence.js")
         base_css = os.path.join(ROOT, "webui", "static", "css", "base.css")
-        with open(output_js, encoding="utf-8") as f:
-            out_src = f.read()
-        self.assertIn("getEpubContext", out_src)
-        self.assertNotIn("innerHTML", out_src)
-        self.assertNotIn("Math.min(20,", out_src, "前端不应写死 20 上限，应使用后端 max_window")
-        self.assertIn("remaining_before", out_src)
+        out_files = [output_js] + [
+            os.path.join(output_dir, f) for f in sorted(os.listdir(output_dir)) if f.endswith(".js")
+        ]
+        out_sources = []
+        for fp in out_files:
+            with open(fp, encoding="utf-8") as f:
+                src = f.read()
+            self.assertNotIn("innerHTML", src, "%s 不允许使用 innerHTML" % fp)
+            self.assertNotIn("Math.min(20,", src, "%s 不应写死 20 上限，应使用后端 max_window" % fp)
+            out_sources.append(src)
+        joined_out = "\n".join(out_sources)
+        self.assertIn("getEpubContext", joined_out)
+        self.assertIn("remaining_before", joined_out)
         with open(evidence_js, encoding="utf-8") as f:
             ev_src = f.read()
         self.assertIn("applyGridStyle(", ev_src)
@@ -374,6 +395,16 @@ class TestGridSizePrefs(unittest.TestCase):
             "来源 ocr_mineru",
             "A 侧 ocr_fix ｜ B 侧 ocr_tess",
             "",
+        ])
+
+    def test_output_submodule_pure_helpers(self):
+        """校验 output/ 子模块导出的纯函数（padPageName 与 taskHash）。"""
+        self.assertEqual(_probe()["padPages"], [
+            "p-001.png", "p-015.png", "p-120.png", "", "", "",
+        ])
+        self.assertEqual(_probe()["taskHashes"], [
+            "#/task/runs/lacan/output",
+            "#/task/runs/book%201",
         ])
 
 

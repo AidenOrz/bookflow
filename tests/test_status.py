@@ -23,6 +23,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import unittest.mock as mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -462,6 +463,19 @@ class TestEnvironmentDoc(_Tmp):
         text = self._doc()
         self.assertIn("解释器", text)
         self.assertTrue("PATH" in text, "要说清 PATH 上的解释器未必可用")
+
+    def test_doctor_handles_missing_gpu_vram_none(self):
+        """无 GPU / nvidia-smi 环境（vram_mib=None）时 doctor 不得崩溃。"""
+        with mock.patch(
+            "bookflow_lib.env.detect_mineru",
+            return_value={"available": False, "gpu_ok": False, "kit": "",
+                          "vram_mib": None, "reason": "未检测到 nvidia-smi"},
+        ):
+            rep = st.doctor()
+        mineru_items = [x for x in rep["items"] if x["name"] == "mineru"]
+        self.assertEqual(len(mineru_items), 1)
+        self.assertFalse(mineru_items[0]["ok"])
+        self.assertIn("未检测到显存", mineru_items[0]["why"])
 
 
 class TestCollect(_Tmp):

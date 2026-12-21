@@ -29,11 +29,15 @@ manifest 记录「跑过没有、跑成什么样」，**不替代阶段自己的
 它坏掉/缺失时必须让流水线照常跑（_read 里所有异常都吞掉返回空文档），
 因为一个元数据文件不该有能力挡住出书。
 """
+from __future__ import annotations
+
 import datetime
 import hashlib
 import os
+from typing import Any
 
 import jsonio
+import runtime_guard
 
 SCHEMA = "bookflow.manifest"
 SCHEMA_VERSION = 1
@@ -99,17 +103,30 @@ def _empty():
             "book_id": "", "input": {}, "params": {}, "stages": {}}
 
 
-def read(run_root):
+def read(run_root: str) -> dict[str, Any]:
     """公开读入口：<run>/manifest.json。"""
     import paths
     return _read(paths.manifest_path(run_root))
 
 
-def write(run_root, doc):
+def read_params(run_root: str) -> dict[str, Any]:
+    """统一读取并规范化 `manifest.params`（保证返回 dict，清理字符串空白）。"""
+    raw = read(run_root).get("params")
+    if not isinstance(raw, dict):
+        return {}
+    out = dict(raw)
+    for k in ("text_layer", "ocr_engine", "md_src", "device", "model"):
+        if k in out and out[k] is not None:
+            out[k] = str(out[k]).strip()
+    return out
+
+
+def write(run_root: str, doc: dict[str, Any] | None) -> str:
     import paths
     doc = dict(doc or {})
     doc["schema"] = SCHEMA
     doc["schema_version"] = SCHEMA_VERSION
+    runtime_guard.check_manifest_doc(doc)
     p = paths.manifest_path(run_root)
     d = os.path.dirname(os.path.abspath(p))
     os.makedirs(d, exist_ok=True)

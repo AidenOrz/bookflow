@@ -15,6 +15,7 @@ import jsonio
 import manifest
 import paths
 import stage_manifest
+from decisions_core.schema import HUMAN_PROTECTED_STATUSES, is_human_protected, is_invalid
 
 from ._facade import facade
 from .env import (
@@ -54,8 +55,8 @@ from .textlayer_ops import (
     uses_mineru,
 )
 
-# 旧 status 里代表"这条已经被人处理过"的取值（apply_decisions 回写 / 人工标记失效）
-_HUMAN_STATUSES = ("applied", "missing", "invalid")
+# 旧 status 里代表"这条已经被人处理过"的取值（apply_decisions 回写 / 人工标记失效），同源自 schema
+_HUMAN_STATUSES = HUMAN_PROTECTED_STATUSES
 # "原文变了、需要重新核对"的告警里最多列几个 key（再多终端就没法看了）
 _MERGE_WARN_MAX = 10
 MINERU_LAYOUT_DETAIL = "MinerU standard 已内置版面与高精度识别"
@@ -157,7 +158,7 @@ def stage_render(a):
 
 def stage_textlayer(a):
     """抽取 PDF 自带文字层 -> <work>/ocr_text/（不跑 OCR）。"""
-    facade("check_pdftotext", check_pdftotext)()
+    check_pdftotext()
     if not getattr(a, "pdf", ""):
         sys.exit("textlayer 阶段需要 --pdf")
     pdf = os.path.realpath(a.pdf)
@@ -292,15 +293,16 @@ def _merge_keep_status(old_doc, new_doc):
             e["level"] = "L3"
         if old.get("conflict_locked"):
             e["conflict_locked"] = True
-        if old.get("status") == "invalid":
-            for fld in ("page", "y0", "A", "B", "verdict", "replacement", "note"):
+        if is_invalid(old):
+            for fld in ("page", "y0", "A", "B", "verdict", "replacement", "note",
+                        "occ", "need_line_confirm", "bound_text"):
                 if fld in old:
                     e[fld] = old[fld]
             e["status"] = "invalid"
             continue
         text_changed = ((old.get("A") or "") != (e.get("A") or "")
                         or (old.get("B") or "") != (e.get("B") or ""))
-        if old_v != "?" or old.get("status") in _HUMAN_STATUSES or old.get("conflict_locked"):
+        if old_v != "?" or is_human_protected(old) or old.get("conflict_locked"):
             # A/B 一侧换了文本，旧判定的依据就没了。这条判据必须**只看 A/B 是否变**，
             # 不能挂在 `old.status in _HUMAN_STATUSES` 下面（submit() 写完盘到 apply 之前
             # 人工判定的 status 还是 "pending"）；且重置时**保留新条目的 note**，不能把
@@ -314,7 +316,7 @@ def _merge_keep_status(old_doc, new_doc):
                 e["note"] = old.get("note") or ""
         if e.get("verdict") == "C" and not e.get("replacement"):
             e["verdict"], e["replacement"] = "?", None
-        if old.get("status") in _HUMAN_STATUSES:
+        if is_human_protected(old):
             if not text_changed:
                 e["status"] = old["status"]
             else:
@@ -332,7 +334,7 @@ def _merge_keep_status(old_doc, new_doc):
 def stage_verify_guarded(a):
     """all 流程里的交叉验证：**失败也不能挡住出书**。"""
     try:
-        facade("stage_verify", stage_verify)(a)
+        stage_verify(a)
     except SystemExit as e:
         msg = e.code if isinstance(e.code, str) else str(e.code)
         print("  " + "!" * 68)
@@ -474,7 +476,7 @@ def stage_layout(a):
     facade("ensure_textlayer_coverage", ensure_textlayer_coverage)(a)
     src = facade("ocr_dir", ocr_dir)(a)
     if not getattr(a, "ocr_src", "") and os.path.basename(os.path.normpath(src)) == "ocr_layout":
-        dirs = tuple(d for d in facade("active_dirs", active_dirs)(a) if d != "ocr_layout")
+        dirs = tuple(d for d in active_dirs(a) if d != "ocr_layout")
         for name in dirs:
             cand = os.path.join(paths.work_dir(a.work), name)
             if os.path.isdir(cand) and [f for f in os.listdir(cand) if f.endswith(".json")]:
@@ -608,7 +610,7 @@ def stage_disagree(a):
     facade("check_dict", check_dict)()
     out = paths.report_dir(a.work, create=True)
     src = facade("ocr_dir", ocr_dir)(a)
-    facade("guard_disagree_source", guard_disagree_source)(a, src)
+    guard_disagree_source(a, src)
     alt_name = getattr(a, "ocr_alt", "") or ""
     if not alt_name:
         for cand in ("ocr_win", "ocr_tess", "ocr_alt"):
@@ -763,7 +765,7 @@ def stage_decisions(a):
 def stage_decisions_guarded(a):
     """all 流程中 audit 后自动收敛候选到 review/decisions.json（失败仅告警，绝不阻塞 epub）。"""
     try:
-        da = facade("build_args", build_args)(
+        da = build_args(
             work=a.work,
             ocr_src=getattr(a, "ocr_src", ""),
             text_layer=getattr(a, "text_layer", "verify"),
@@ -910,7 +912,7 @@ def stage_apply(a):
         if mineru:
             restored["ocr_src"] = src_arg
         layout_rebuilt = False
-        build_args_fn = facade("build_args", build_args)
+        build_args_fn = build_args
 
         def _run_then():
             nonlocal layout_rebuilt
@@ -950,7 +952,7 @@ def stage_apply(a):
                 elif st_name == "audit":
                     print("  -> 后继阶段：audit", flush=True)
                     aa = build_args_fn(**restored)
-                    stage_manifest.stage(work, "audit", lambda: facade("stage_audit", stage_audit)(aa))
+                    stage_manifest.stage(work, "audit", lambda: stage_audit(aa))
                     then_results.append({"stage": "audit", "status": "ok"})
                 else:
                     sys.exit("apply --then 不支持的阶段：%s（支持 layout/md/epub/audit）" % st_name)

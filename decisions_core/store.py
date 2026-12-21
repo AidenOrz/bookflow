@@ -1,8 +1,11 @@
 """decisions_core.store — 裁决表的合并、校验、读写与跨进程文件锁。"""
+from __future__ import annotations
+
 import contextlib
 import os
 import threading
 import time
+from typing import Any
 
 import jsonio
 
@@ -17,7 +20,7 @@ from .schema import (
 )
 
 
-def revision_of(doc):
+def revision_of(doc: dict[str, Any] | None) -> int:
     """读一份裁决表的 revision；缺失/非法一律当 0（老文件兼容，绝不因此报错）。
 
     这个值只回答「这份文件被人改过几次」，**不参与裁决语义**，所以坏了宁可当 0，
@@ -169,7 +172,7 @@ def load_any_list_as_queue(items):
     return from_queue(items)
 
 
-def read(path):
+def read(path: str) -> dict[str, Any]:
     """读 decisions.json（统一走 jsonio）。文件里直接是队列列表时按旧队列格式转换。"""
     data = jsonio.read(path)
     if isinstance(data, list):
@@ -187,7 +190,7 @@ def _decision_signature(doc):
             for e in (doc.get("decisions") or [])]
 
 
-def write(path, data, keep_lease=True):
+def write(path: str, data: dict[str, Any] | list[Any], keep_lease: bool = True) -> dict[str, Any]:
     """写 decisions.json（统一走 jsonio：先落 .tmp 再 rename，中途崩溃不留半个文件）。
 
     revision 的语义是「**内容**被人改过几次」，所以：
@@ -229,7 +232,7 @@ def counts(doc):
 # ---------------------------------------------------------------------------
 
 _THREAD_LOCKS_GUARD = threading.Lock()
-_THREAD_LOCKS = {}
+_THREAD_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _thread_lock_for(path):

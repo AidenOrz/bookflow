@@ -9,11 +9,15 @@
   python -X utf8 tests/run.py tests.test_lease -v
 """
 import argparse
+import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 import unittest
+import warnings
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -319,11 +323,147 @@ def parse_args(argv=None):
                    help="汇总显示最慢的前 N 个模块（默认 5，0 表示关闭）")
     p.add_argument("--list", action="store_true",
                    help="只列出匹配到的模块与分层统计，不实际运行")
+    p.add_argument("--gate", action="store_true",
+                   help="运行本地四项质量门禁（mypy + node --check + bench + --fast）")
+    p.add_argument("--no-strict", action="store_true",
+                   help="关闭测试期 BOOKFLOW_STRICT=1 与 ResourceWarning 转错")
     p.add_argument("-k", "--keyword", action="append", default=[],
                    help="按测试 ID 关键字过滤（可重复传入）")
     p.add_argument("targets", nargs="*",
                    help="可选：指定模块或用例名（如 test_lease / tests.test_webui）")
     return p.parse_args(argv)
+
+
+_GATE_MYPY_FILES = (
+    "contracts.py",
+    "page_id.py",
+    "pagedoc.py",
+    "manifest.py",
+    "imaging.py",
+    "runtime_guard.py",
+    "decisions_core/schema.py",
+    "decisions_core/store.py",
+    "bookflow_lib/sources.py",
+    "bookflow_lib/textlayer_ops.py",
+)
+
+
+def _run_gate_mypy():
+    t0 = time.perf_counter()
+    if not importlib.util.find_spec("mypy"):
+        return {"name": "mypy", "ok": True, "skipped": True, "elapsed_s": 0.0, "detail": "未安装 mypy，跳过"}
+    cmd = [sys.executable, "-m", "mypy", "--config-file", os.path.join(ROOT, "mypy.ini"),
+           *[os.path.join(ROOT, f) for f in _GATE_MYPY_FILES]]
+    cp = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    dt = round(time.perf_counter() - t0, 3)
+    out = (cp.stdout + "\n" + cp.stderr).strip()
+    return {"name": "mypy", "ok": cp.returncode == 0, "skipped": False, "elapsed_s": dt,
+            "detail": out.splitlines()[-1] if out else ("ok" if cp.returncode == 0 else "failed")}
+
+
+def _run_gate_node_check():
+    t0 = time.perf_counter()
+    node = shutil.which("node")
+    if not node:
+        return {"name": "node_check", "ok": True, "skipped": True, "elapsed_s": 0.0, "detail": "未安装 node，跳过"}
+    js_root = os.path.join(ROOT, "webui", "static", "js")
+    js_files = []
+    for dp, _dn, fn in os.walk(js_root):
+        for f in sorted(fn):
+            if f.endswith(".js"):
+                js_files.append(os.path.join(dp, f))
+    for fp in js_files:
+        cp = subprocess.run([node, "--check", fp], cwd=ROOT, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=30)
+        if cp.returncode != 0:
+            dt = round(time.perf_counter() - t0, 3)
+            return {"name": "node_check", "ok": False, "skipped": False, "elapsed_s": dt,
+                    "detail": "%s: %s" % (os.path.relpath(fp, ROOT), (cp.stderr or cp.stdout).strip())}
+    dt = round(time.perf_counter() - t0, 3)
+    return {"name": "node_check", "ok": True, "skipped": False, "elapsed_s": dt,
+            "detail": "%d JS files OK" % len(js_files)}
+
+
+def _run_gate_bench():
+    t0 = time.perf_counter()
+    cp = subprocess.run([sys.executable, os.path.join(ROOT, "bench.py"), "--fixture", "--json"],
+                        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    dt = round(time.perf_counter() - t0, 3)
+    if cp.returncode != 0:
+        return {"name": "bench", "ok": False, "skipped": False, "elapsed_s": dt,
+                "detail": (cp.stderr or cp.stdout).strip()[:300]}
+    try:
+        doc = json.loads(cp.stdout)
+        errs = int((doc.get("epub") or {}).get("validate_errors", -1))
+        ok = errs == 0
+        detail = "validate_errors=%d sha256=%s" % (errs, str(doc.get("book_md_sha256") or "")[:12])
+    except Exception as exc:
+        ok = False
+        detail = "JSON 解析失败：%s" % exc
+    return {"name": "bench", "ok": ok, "skipped": False, "elapsed_s": dt, "detail": detail}
+
+
+def _run_gate(args, patterns):
+    t_all = time.perf_counter()
+    checks = [_run_gate_mypy(), _run_gate_node_check(), _run_gate_bench()]
+
+    suite, load_errors = _load_suite(args.targets)
+    if load_errors:
+        checks.append({"name": "tests_fast", "ok": False, "skipped": False, "elapsed_s": 0.0,
+                       "detail": "; ".join(load_errors)})
+    else:
+        selected, tier_counts = _select_tests(suite, FAST, patterns)
+        human_out = None if args.json else sys.stdout
+        buffer = True if args.json else (not args.raw)
+        result = UnifiedResult(stream=human_out, verbose=args.verbose, buffer=buffer)
+        t0 = time.perf_counter()
+        _run_with_strict_env(unittest.TestSuite(selected), result, strict=not args.no_strict)
+        elapsed_s = time.perf_counter() - t0
+        rep = _build_report(FAST, selected, tier_counts, result, elapsed_s, args.top)
+        if not args.json:
+            _print_human(rep, sys.stdout, args.top)
+        checks.append({
+            "name": "tests_fast",
+            "ok": rep["ok"],
+            "skipped": False,
+            "elapsed_s": rep["elapsed_s"],
+            "detail": "%d passed, %d failed, %d errors, %d skipped"
+                      % (rep["passed"], rep["failed"], rep["errors"], rep["skipped"]),
+        })
+
+    all_ok = all(c["ok"] for c in checks)
+    gate_doc = {
+        "schema": "bookflow.gate",
+        "ok": all_ok,
+        "elapsed_s": round(time.perf_counter() - t_all, 3),
+        "checks": checks,
+    }
+    if args.json:
+        sys.stdout.write(json.dumps(gate_doc, ensure_ascii=False, indent=2) + "\n")
+    else:
+        sys.stdout.write("\n=== 质量门禁汇总 (%s, %.2fs) ===\n"
+                         % ("PASS" if all_ok else "FAIL", gate_doc["elapsed_s"]))
+        for c in checks:
+            tag = "SKIP" if c["skipped"] else ("OK  " if c["ok"] else "FAIL")
+            sys.stdout.write("  [%s] %-12s (%.2fs) %s\n" % (tag, c["name"], c["elapsed_s"], c["detail"]))
+    return 0 if all_ok else 1
+
+
+def _run_with_strict_env(run_suite, result, strict=True):
+    if not strict:
+        return run_suite.run(result)
+    prev_strict = os.environ.get("BOOKFLOW_STRICT")
+    prev_filters = list(warnings.filters)
+    os.environ.setdefault("BOOKFLOW_STRICT", "1")
+    warnings.simplefilter("error", ResourceWarning)
+    try:
+        return run_suite.run(result)
+    finally:
+        warnings.filters[:] = prev_filters
+        if prev_strict is None:
+            os.environ.pop("BOOKFLOW_STRICT", None)
+        else:
+            os.environ["BOOKFLOW_STRICT"] = prev_strict
 
 
 def main(argv=None):
@@ -336,6 +476,9 @@ def main(argv=None):
             part = part.strip().lower()
             if part:
                 patterns.append(part)
+
+    if args.gate:
+        return _run_gate(args, patterns)
 
     suite, load_errors = _load_suite(args.targets)
     if load_errors:
@@ -391,7 +534,7 @@ def main(argv=None):
     result = UnifiedResult(stream=human_out, verbose=args.verbose, buffer=buffer)
 
     t0 = time.perf_counter()
-    run_suite.run(result)
+    _run_with_strict_env(run_suite, result, strict=not args.no_strict)
     elapsed_s = time.perf_counter() - t0
 
     report = _build_report(mode, selected, tier_counts, result, elapsed_s, args.top)

@@ -65,9 +65,11 @@ sys.path.insert(0, HERE)
 
 import jsonio                  # noqa: E402
 import manifest as mf          # noqa: E402
+import page_id                 # noqa: E402
 import paths                   # noqa: E402
 import runs                    # noqa: E402
 import stdio                   # noqa: E402
+from decisions_core.schema import is_active_pending, is_invalid, is_locatable  # noqa: E402
 
 # 正文源的候选目录。**这是 runs.OCR_PRIORITY 的超集**：runs 那份只用于「md 能读到
 # 哪一份」的判断，是运行期契约；这里还要报告已经存在但不参与选源的目录
@@ -118,14 +120,8 @@ def _rel(root, p):
 
 
 def _page_no(name):
-    """文件名里的页号（`p-004.png.json` -> 4）。取不到返回 None。
-
-    与 `bookflow._page_no` 同一口径，但这里不 import bookflow：本模块要在
-    "OCR 依赖一个都没装"的机器上也能跑（status 的第一用途就是诊断环境）。
-    """
-    import re as _re
-    m = _re.search(r"(\d+)", name or "")
-    return int(m.group(1)) if m else None
+    """文件名里的页号（`p-004.png.json` -> 4）。取不到返回 None（委托 page_id.page_no）。"""
+    return page_id.page_no(name)
 
 
 # ---------------------------------------------------------------------------
@@ -184,10 +180,13 @@ def doctor():
 
     from bookflow_lib.env import detect_mineru
     mineru = detect_mineru()
+    vram_mib = mineru.get("vram_mib")
+    vram_label = ("%d MiB" % vram_mib) if isinstance(vram_mib, (int, float)) else "未检测到显存"
     items.append({"kind": "external", "name": "mineru", "optional": True,
-                  "ok": mineru["available"] and mineru["gpu_ok"], "path": mineru["kit"] or "",
-                  "why": "MinerU standard 识别与版面（%d MiB）" % mineru["vram_mib"],
-                  "stages": ["ocr"], "fix": mineru["reason"]})
+                  "ok": bool(mineru.get("available") and mineru.get("gpu_ok")),
+                  "path": mineru.get("kit") or "",
+                  "why": "MinerU standard 识别与版面（%s）" % vram_label,
+                  "stages": ["ocr"], "fix": mineru.get("reason") or ""})
 
     # Windows 原生 WinRT OCR（零安装第二 OCR 引擎，可选）
     if os.name == "nt":
@@ -309,27 +308,18 @@ def _ocr_dirs(root):
 def _chosen_source(root):
     """md 现在会读哪个 OCR 目录，以及它自己给出的理由。返回 (名字, 说明)。
 
-    直接调 `bookflow.ocr_dir()`——它是**唯一有权回答这个问题的地方**
-    （优先级 + 覆盖率换源 + 新鲜度告警 + 文字层派生判定全在里面）。
-    自己再抄一套顺序，就会得到"界面说能跑、md 实际选了另一份"，
-    而本项目栽在这种分歧上已经不止一次（见 webui/server.py:_apply_target 的注释）。
+    统一走 `bookflow_lib.sources.resolve_for_run(root)`（自动继承 manifest.params
+    的 text_layer 与 ocr_engine），不再另写一套选源逻辑或硬编码默认值。
     """
-    a = None
     try:
-        import bookflow
-        a = bookflow.build_args(work=root)
-    except Exception as e:       # noqa: BLE001
-        return "", "无法加载 bookflow（%s），选源结论不可用" % e
-    buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buf):
-            d = bookflow.ocr_dir(a)
-    except SystemExit as e:
-        return "", str(e).splitlines()[0] if str(e) else "没有可用的 OCR 结果"
+        from bookflow_lib.sources import resolve_for_run
+        res = resolve_for_run(root)
     except Exception as e:       # noqa: BLE001
         return "", "选源时出错：%s" % e
-    notes = [ln.strip() for ln in buf.getvalue().splitlines() if ln.strip()]
-    return os.path.basename(os.path.normpath(d or "")), " ｜ ".join(notes)
+    if not res.ok:
+        return "", res.error.splitlines()[0] if res.error else "没有可用的 OCR 结果"
+    notes = [ln.strip() for ln in res.messages if ln.strip()]
+    return res.chosen_name, " ｜ ".join(notes)
 
 
 # ---------------------------------------------------------------------------
@@ -359,12 +349,12 @@ def _decisions(root):
         st = e.get("status") or "pending"
         stats[v] = stats.get(v, 0) + 1
         status[st] += 1
-        if st != "invalid":
-            if e.get("page") and e.get("y0") is not None:
+        if not is_invalid(e):
+            if is_locatable(e):
                 locatable += 1
             else:
                 unlocatable += 1
-            if v == "?":
+            if is_active_pending(e):
                 pending_active += 1
         if e.get("by"):
             by[str(e["by"])] += 1

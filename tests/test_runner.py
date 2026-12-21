@@ -5,6 +5,8 @@ import json
 import os
 import sys
 import unittest
+import warnings
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -108,6 +110,119 @@ class TestRunnerSelectionAndOutput(unittest.TestCase):
         self.assertIn("diag-stdout-on-fail", f["stdout"])
         self.assertIn("diag-stderr-on-fail", f["stderr"])
         self.assertIn("boom", f["traceback"])
+
+
+class TestRuntimeGuardAndGate(unittest.TestCase):
+    def test_runtime_guard_strict_vs_non_strict(self):
+        import runtime_guard
+
+        with mock.patch.dict(os.environ, {"BOOKFLOW_STRICT": "1"}):
+            self.assertTrue(runtime_guard.is_strict())
+            with self.assertRaises(runtime_guard.BookflowInvariantError):
+                runtime_guard.invariant(False, "bad state", context="unit")
+
+        with mock.patch.dict(os.environ, {"BOOKFLOW_STRICT": "0"}):
+            self.assertFalse(runtime_guard.is_strict())
+            with warnings.catch_warnings(record=True) as rec:
+                warnings.simplefilter("always")
+                ok = runtime_guard.invariant(False, "bad state", context="unit")
+            self.assertFalse(ok)
+            self.assertTrue(any(issubclass(w.category, runtime_guard.BookflowInvariantWarning) for w in rec))
+
+    def test_runtime_guard_manifest_and_review_checks(self):
+        import runtime_guard
+
+        with mock.patch.dict(os.environ, {"BOOKFLOW_STRICT": "1"}):
+            runtime_guard.check_manifest_doc({"schema_version": 1, "stages": {"ocr": {"status": "ok"}}})
+            with self.assertRaises(runtime_guard.BookflowInvariantError):
+                runtime_guard.check_manifest_doc({"schema_version": 1, "stages": {"ocr": {"status": "bogus"}}})
+
+            runtime_guard.check_review_item("toc_overrides", {"action": "bind", "page": 2, "page_basis": "file"})
+            with self.assertRaises(runtime_guard.BookflowInvariantError):
+                runtime_guard.check_review_item("toc_overrides", {"action": "bind", "page": 2})
+
+            with self.assertRaises(runtime_guard.BookflowInvariantError):
+                runtime_guard.check_review_item("note_bindings", {"action": "bind", "body_page": 2})
+
+    def test_gate_and_no_strict_cli_flags(self):
+        args = test_run.parse_args(["--gate", "--json", "--no-strict", "-k", "lease"])
+        self.assertTrue(args.gate)
+        self.assertTrue(args.json)
+        self.assertTrue(args.no_strict)
+        self.assertEqual(args.keyword, ["lease"])
+
+
+class TestDiffCov(unittest.TestCase):
+    def test_compute_diff_from_coverage_json_lines_branches_and_core(self):
+        from tools import diff_cov
+
+        mod_rel = "apply_decisions.py"
+        mod_norm = diff_cov._norm(os.path.join(ROOT, mod_rel))
+        raw_changed = {mod_norm: {10, 11, 12, 13}}
+        cov_json = {
+            "files": {
+                mod_rel: {
+                    "executed_lines": [10, 11, 12, 99],
+                    "missing_lines": [13, 100],
+                    "executed_branches": [[10, 11], [12, -1]],
+                    "missing_branches": [[10, 13]],
+                    "summary": {
+                        "num_statements": 5,
+                        "covered_lines": 4,
+                        "num_branches": 3,
+                        "covered_branches": 2,
+                    },
+                }
+            }
+        }
+        rows, core = diff_cov.compute_diff_from_coverage_json(
+            cov_json, raw_changed, core_files=[mod_rel]
+        )
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual(r["covered"], 3)
+        self.assertEqual(r["changed_exec"], 4)
+        self.assertEqual(r["missed_lines"], [13])
+        self.assertEqual(r["covered_branches"], 2)
+        self.assertEqual(r["changed_branches"], 3)
+        self.assertEqual(r["missed_branches"], [[10, 13]])
+        self.assertEqual(r["branch_percent"], 66.7)
+        self.assertIsNotNone(core)
+        self.assertEqual(core["covered_branches"], 2)
+        self.assertEqual(core["total_branches"], 3)
+
+        rep = {
+            "total_lines": 4, "covered_lines": 3, "percent": 75.0,
+            "branch_supported": True, "total_branches": 3, "covered_branches": 2, "branch_percent": 66.7,
+            "files": rows, "core_summary": core, "base": "main", "engine": "coverage", "test_rc": 0,
+        }
+        self.assertEqual(diff_cov._check_thresholds(rep, 70.0, 60.0), [])
+        errs = diff_cov._check_thresholds(rep, 80.0, 70.0)
+        self.assertEqual(len(errs), 2)
+        md = diff_cov._format_markdown(rep)
+        self.assertIn("66.7%", md)
+        self.assertIn("核心决策模块覆盖率", md)
+
+    def test_diff_cov_trace_engine_cli_and_threshold_exit(self):
+        from tools import diff_cov
+
+        self.assertEqual(diff_cov.resolve_engine("trace"), "trace")
+        buf = io.StringIO()
+        with mock.patch.object(
+            diff_cov, "parse_git_diff_lines",
+            return_value={diff_cov._norm(os.path.join(ROOT, "runtime_guard.py")): {1, 20, 21}},
+        ):
+            with contextlib.redirect_stdout(buf):
+                rc = diff_cov.main([
+                    "--base", "main", "--engine", "trace", "--json", "--",
+                    "-k", "test_runtime_guard_strict",
+                ])
+        self.assertEqual(rc, 0, buf.getvalue())
+        doc = json.loads(buf.getvalue())
+        self.assertEqual(doc["schema"], "bookflow.diff_cov")
+        self.assertEqual(doc["engine"], "trace")
+        self.assertFalse(doc["branch_supported"])
+        self.assertEqual(doc["test_rc"], 0)
 
 
 if __name__ == "__main__":

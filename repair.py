@@ -22,6 +22,7 @@ try:
 except ImportError:
     RapidOCR = None
 import jsonio
+import page_id
 import pagedoc
 import stdio
 
@@ -55,22 +56,12 @@ from layout import elen  # noqa: E402
 
 
 def _page_image(pages_dir, name):
-    """页名 -> pages/ 里真实存在的页图（容忍补零位数不同）。没有就抛 OSError。
+    """页名 -> pages/ 里真实存在的页图（容忍补零位数不同）。没有就交由 Image.open 抛 FileNotFoundError。
 
     与 run_layout / make_review 同一口径：pdftoppm 不补零（9 页的书出 p-1.png），
-    而页级 JSON 一律叫 p-001.png。三个模块各自拼名字就会各自在小书上崩。
+    而页级 JSON 一律叫 p-001.png。三个模块统一委托 page_id.page_image_path。
     """
-    p = os.path.join(pages_dir, name)
-    if os.path.exists(p):
-        return p
-    m = re.search(r"(\d+)", os.path.basename(name or ""))
-    if m and os.path.isdir(pages_dir):
-        want = int(m.group(1))
-        for f in sorted(os.listdir(pages_dir)):
-            mm = re.search(r"(\d+)", f)
-            if f.lower().endswith(".png") and mm and int(mm.group(1)) == want:
-                return os.path.join(pages_dir, f)
-    return p          # 交给 Image.open 抛原生的 FileNotFoundError，别吞
+    return page_id.page_image_path(pages_dir, name) or os.path.join(pages_dir, name)
 
 
 def median_char_width(files):
