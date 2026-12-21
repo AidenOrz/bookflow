@@ -255,8 +255,19 @@ def setup_embedded_python(
 
     ort_pkg = "onnxruntime-directml" if backend == "directml" else "onnxruntime"
     pkgs = [*BASE_PIP_PACKAGES, ort_pkg]
+    # Python Embeddable 的 python*._pth 会忽略子进程 PYTHONPATH，导致 pip 隔离构建
+    # jieba 源码包时找不到 setuptools；先直装构建依赖再关闭隔离安装，最后卸载瘦身。
     subprocess.run(
-        [py_exe, "-m", "pip", "install", "--no-cache-dir", "--no-warn-script-location", *pkgs],
+        [py_exe, "-m", "pip", "install", "--no-cache-dir", "--no-warn-script-location", "setuptools", "wheel"],
+        check=True,
+    )
+    subprocess.run(
+        [py_exe, "-m", "pip", "install", "--no-cache-dir", "--no-warn-script-location",
+         "--no-build-isolation", *pkgs],
+        check=True,
+    )
+    subprocess.run(
+        [py_exe, "-m", "pip", "uninstall", "-y", "setuptools", "wheel"],
         check=True,
     )
     if bundle_models:
@@ -439,6 +450,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     stdio.utf8_stdio()
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(line_buffering=True)
+            except Exception:
+                pass
     args = parse_args(argv)
     out_dir = os.path.abspath(args.out)
     archive_name = "bookflow-v%s-win64-%s" % (args.version.lstrip("v"), args.backend)
