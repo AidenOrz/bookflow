@@ -1,0 +1,110 @@
+"""Windows 便携包构建器与 `--app` 独立窗口模式的回归测试（零网络，归 fast 层）。"""
+import hashlib
+import os
+import sys
+import tempfile
+import unittest
+import unittest.mock as mock
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import bookflow                    # noqa: E402
+import paths                       # noqa: E402
+from tools import build_portable_win as bpw  # noqa: E402
+from webui import server as ws     # noqa: E402
+
+
+class TestBuildPortableWin(unittest.TestCase):
+    def test_patch_embed_pth_enables_site_and_appends_root_idempotently(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-bpw-pth-") as tmp:
+            pth = os.path.join(tmp, "python313._pth")
+            with open(pth, "w", encoding="utf-8") as f:
+                f.write("python313.zip\n.\n#import site\n")
+
+            bpw.patch_embed_pth(tmp)
+            with open(pth, encoding="utf-8") as f:
+                content1 = f.read()
+            self.assertIn("\n../..\n", content1)
+            self.assertIn("\nimport site\n", content1)
+            self.assertNotIn("#import site", content1)
+
+            # 再次执行保持幂等
+            bpw.patch_embed_pth(tmp)
+            with open(pth, encoding="utf-8") as f:
+                content2 = f.read()
+            self.assertEqual(content1, content2)
+
+    def test_skip_runtime_cli_builds_clean_zip_and_sha256(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-bpw-out-") as out_dir:
+            rc = bpw.main(["--version", "1.0.0", "--backend", "cpu", "--out", out_dir, "--skip-runtime"])
+            self.assertEqual(rc, 0)
+
+            stage_dir = os.path.join(out_dir, "bookflow-v1.0.0-win64-cpu")
+            zip_path = os.path.join(out_dir, "bookflow-v1.0.0-win64-cpu.zip")
+            sums_path = os.path.join(out_dir, "SHA256SUMS.txt")
+            self.assertTrue(os.path.isdir(stage_dir))
+            self.assertTrue(os.path.isfile(zip_path))
+            self.assertTrue(os.path.isfile(sums_path))
+
+            # 便携目录识别验证
+            with mock.patch.dict(os.environ, {"BOOKFLOW_HOME": ""}, clear=False):
+                d_root, d_mode = paths.data_root_mode(stage_dir)
+            self.assertEqual((d_root, d_mode), (os.path.join(os.path.abspath(stage_dir), "data"), "portable"))
+
+            # zip 内容白名单与负向防泄漏检查
+            with zipfile.ZipFile(zip_path) as zf:
+                names = set(zf.namelist())
+            prefix = "bookflow-v1.0.0-win64-cpu/"
+            for must_have in (
+                ".portable",
+                "Bookflow.bat",
+                "Bookflow.vbs",
+                "Bookflow-CLI.bat",
+                "使用说明.txt",
+                "bookflow.py",
+                "pyproject.toml",
+                "webui/static/index.html",
+                "assets/style.css",
+            ):
+                self.assertIn(prefix + must_have, names, f"zip 缺少必需文件 {must_have}")
+
+            for name in names:
+                rel = name[len(prefix):]
+                for forbidden in ("tests/", "tools/", ".git/", "runs/", "input/", "__pycache__/"):
+                    self.assertFalse(rel.startswith(forbidden), f"zip 误打入禁止目录：{name}")
+                self.assertFalse(rel.endswith(".pyc"), f"zip 误打入字节码：{name}")
+
+            # 启动器不得残留开发机私人路径
+            for launcher in ("Bookflow.bat", "Bookflow-CLI.bat"):
+                with open(os.path.join(stage_dir, launcher), encoding="utf-8") as f:
+                    self.assertNotIn("E:\\ocr-venv", f.read())
+
+            # SHA256SUMS.txt 与实际 zip 一致
+            h = hashlib.sha256()
+            with open(zip_path, "rb") as f:
+                h.update(f.read())
+            want_line = f"{h.hexdigest()}  bookflow-v1.0.0-win64-cpu.zip"
+            with open(sums_path, encoding="utf-8") as f:
+                self.assertIn(want_line, f.read())
+
+
+class TestAppWindowMode(unittest.TestCase):
+    def test_parser_accepts_ui_app_flag(self):
+        args = bookflow.build_parser().parse_args(["ui", "--app", "--port", "8800"])
+        self.assertEqual(args.stage, "ui")
+        self.assertTrue(args.app)
+        self.assertEqual(args.port, 8800)
+
+    def test_open_app_window_falls_back_to_webbrowser(self):
+        with mock.patch.object(ws, "_find_app_browser", return_value=""), \
+                mock.patch("webbrowser.open") as mock_open:
+            used_app = ws._open_app_window("http://127.0.0.1:8765")
+        self.assertFalse(used_app)
+        mock_open.assert_called_once_with("http://127.0.0.1:8765")
+
+
+if __name__ == "__main__":
+    unittest.main()

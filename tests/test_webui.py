@@ -579,6 +579,26 @@ class TestUploadReplaced(ServerCase):
         self.assertEqual(st, 200, d3)
         self.assertTrue(d3["replaced"], "同名换了内容，界面必须知道")
 
+    def test_upload_rejects_oversize_413_non_pdf_400_and_exposes_version(self):
+        # 1) /api/version 返回完整元数据
+        st_v, dv = self.jreq("GET", "/api/version")
+        self.assertEqual(st_v, 200, dv)
+        for k in ("app_version", "api_version", "data_root", "code_root", "data_mode", "max_upload_mb"):
+            self.assertIn(k, dv)
+
+        # 2) 非 PDF 文件头 -> 400 且不留 __tmp__ 临时文件
+        bad = _multipart(b"PLAIN TEXT NOT PDF", filename="fake.pdf")
+        st_b, db = self.jreq_raw("POST", "/api/upload", bad, "multipart/form-data; boundary=B")
+        self.assertEqual(st_b, 400, db)
+        tmp_dir = paths.input_dir("__tmp__")
+        self.assertFalse(os.path.isdir(tmp_dir) and bool(os.listdir(tmp_dir)))
+
+        # 3) 超限 -> 413 Payload Too Large
+        big = _multipart(b"%PDF-1.4 " + (b"x" * 2048), filename="big.pdf")
+        with mock.patch.object(ws, "max_upload_bytes", return_value=256):
+            st_l, dl = self.jreq_raw("POST", "/api/upload", big, "multipart/form-data; boundary=B")
+        self.assertEqual(st_l, 413, dl)
+
 
 class TestSanitize(unittest.TestCase):
     def test_ids_and_ascii_names(self):

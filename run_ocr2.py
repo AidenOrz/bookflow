@@ -40,7 +40,7 @@
      "schema": "bookflow.pages", "schema_version": 1,
      "producer": {"name": "tesseract", "version": "5.4.0.20240606"},
      "engine": {"name": "tesseract", "version": "5.4.0.20240606", "lang": "chi_sim",
-                "psm": 3, "tessdata": "E:\\ocr-venv\\tessdata"}}
+                "psm": 3, "tessdata": "<runtime>/tessdata"}}
 
 页面宽高走 PNG 文件头的 IHDR（24 字节），不加载整张图：只为拿两个整数把每张约 6MB 的
 灰度页图解码进内存是白花的（300 页 × 6MB 的峰值，在 5 个进程里更明显）。
@@ -147,7 +147,7 @@ FAIL_RATIO_MAX = 0.2
 PROGRESS_EVERY = 20
 
 EXE_FALLBACK = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-TESSDATA_WORK = r"E:\ocr-venv\tessdata"
+TESSDATA_WORK = os.path.join(HERE, "runtime", "tessdata")
 TESSDATA_PROGRAM_FILES = r"C:\Program Files\Tesseract-OCR\tessdata"
 
 # 页级 JSON 的来由标记。

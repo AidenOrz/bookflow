@@ -9,8 +9,8 @@
 ```powershell
 python bookflow.py ui            # 起服务并打开浏览器
 python bookflow.py ui --port 8800 --no-open
-start-ui.bat                     # Windows 一键启动（自动探测 E:\ocr-venv / .venv / venv）
-.\bookflow.ps1 ui                # PowerShell 入口（同样自动探测解释器，可透传任意子命令）
+start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON / runtime\python / .venv / venv，自动注入内置 poppler）
+.\bookflow.ps1 ui                # PowerShell 入口（同样自动探测解释器与内置运行时，可透传任意子命令）
 ```
 
 前端是**纯静态文件**（`webui/static/`），由后端在 `/` 直接托管：
@@ -71,8 +71,12 @@ start-ui.bat                     # Windows 一键启动（自动探测 E:\ocr-ve
   前端必须给每一行都画操作入口，并把 `why_not` **写在行内**（只放 tooltip 等于没写）。
 - `pending_decisions`：`decisions.json` 里 `verdict == "?"` 的条数；没有裁决表时为 0。
 
+### GET /api/version
+返回应用版本、当前数据根、代码根、数据目录模式与上传上限：
+`{"app_version": "1.0.0", "api_version": "bookflow-webui/1", "data_root": "...", "code_root": "...", "data_mode": "dev|portable|env|user|user_fallback", "max_upload_mb": 2048}`。
+
 ### GET /api/doctor
-返回环境自检结果（直接转发 `status.doctor()`）：`{ok, missing, missing_required, items, blocked_stages, python, python_version}`。
+返回环境自检结果（直接转发 `status.doctor()`）：`{ok, missing, missing_required, items, blocked_stages, python, python_version, app_version, data_root, data_mode, onnx_backend}`。
 
 ### POST /api/probe-local
 校验本机 PDF 路径（不上传文件体到内存）。请求体 `{"pdf_path": "D:/books/a.pdf"}`，返回：
@@ -83,7 +87,8 @@ start-ui.bat                     # Windows 一键启动（自动探测 E:\ocr-ve
 返回单本书的状态汇总（直接转发 `status.book_status(root, repo=ROOT)`，结构与 `bookflow.py status --json` 一致）。
 
 ### POST /api/upload
-`multipart/form-data`，字段名 `file`（PDF）。落盘到 `input/<book-id>/source.pdf`。
+`multipart/form-data`，字段名 `file`（PDF，支持可选 `book_id` 文本字段）。**流式分块落盘**到 `input/<book-id>/source.pdf` 并同步校验 `%PDF-` 文件头与计算 SHA-256（避免大扫描书打爆内存）。
+可通过环境变量 `BOOKFLOW_MAX_UPLOAD_MB` 调整上限（默认 `2048` MiB）；超限返回 `413`，非 multipart 或非 PDF 文件返回 `400`。
 
 ```json
 {"upload_id": "lacan", "path": "input/lacan/source.pdf", "pages": 310,

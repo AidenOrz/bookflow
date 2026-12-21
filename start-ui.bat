@@ -3,9 +3,15 @@ setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
 
+if exist "%~dp0runtime\poppler\Library\bin" set "PATH=%~dp0runtime\poppler\Library\bin;%PATH%"
+if exist "%~dp0runtime\poppler\bin" set "PATH=%~dp0runtime\poppler\bin;%PATH%"
+if exist "%~dp0runtime\tesseract" set "PATH=%~dp0runtime\tesseract;%PATH%"
+
 set "PY="
-if exist "E:\ocr-venv\Scripts\python.exe" (
-    set "PY=E:\ocr-venv\Scripts\python.exe"
+if defined BOOKFLOW_PYTHON if exist "%BOOKFLOW_PYTHON%" (
+    set "PY=%BOOKFLOW_PYTHON%"
+) else if exist "%~dp0runtime\python\python.exe" (
+    set "PY=%~dp0runtime\python\python.exe"
 ) else if exist "%~dp0.venv\Scripts\python.exe" (
     set "PY=%~dp0.venv\Scripts\python.exe"
 ) else if exist "%~dp0venv\Scripts\python.exe" (

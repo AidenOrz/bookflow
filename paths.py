@@ -56,15 +56,76 @@ WORK_DIRS = ("pages", "ocr", "ocr_mineru", "ocr_fix", "ocr_alt", "ocr_medium",
 FLAT_MARKERS = ("pages", "out", "ocr", "ocr_mineru", "ocr_fix", "ocr_layout",
                 "ocr_merged", "ocr_text", "ocr_text_raw", "ocr_alt", "ocr_medium")
 
-# 本模块就放在仓库根，所以仓库根 == 模块所在目录。
-# （写成 dirname(dirname(...)) 会指到仓库的**上一级**——实测第一次就是这么错的，
-#  于是 runs 发现把 E:\workspace 当成了仓库根。）
+# 代码根（脚本、前端静态资源、内置样式与 runtime/）；永远指向安装/仓库目录。
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+CODE_ROOT = REPO_ROOT
+APP_VERSION = "1.0.0"
+
+
+def code_root():
+    """代码根：脚本、webui/static、assets/style.css、runtime/ 所在目录。"""
+    return CODE_ROOT
+
+
+def _user_data_dir():
+    """操作系统标准可写用户数据目录。"""
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "Bookflow")
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "bookflow")
+
+
+def _is_writable_dir(d):
+    """探测目录（或其最近存在的父目录）是否可写，不留残留文件。"""
+    import tempfile
+
+    cur = os.path.abspath(d)
+    while not os.path.exists(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+    if not os.path.isdir(cur):
+        return False
+    try:
+        with tempfile.NamedTemporaryFile(prefix=".bf-write-test-", dir=cur, delete=True):
+            return True
+    except OSError:
+        return False
+
+
+def data_root_mode(code_dir=None):
+    """解析用户数据根目录及模式。
+
+    优先级：
+    1. 环境变量 BOOKFLOW_HOME（显式覆盖）
+    2. 便携模式标记 <code_dir>/.portable（可写则用 <code_dir>/data，只读退回用户数据目录）
+    3. 源码开发态（<code_dir>/.git 存在）继续使用 <code_dir>
+    4. 其他安装态使用操作系统标准用户数据目录
+    """
+    env_home = (os.environ.get("BOOKFLOW_HOME") or "").strip()
+    if env_home:
+        return os.path.abspath(env_home), "env"
+    cdir = os.path.abspath(code_dir or CODE_ROOT)
+    if os.path.exists(os.path.join(cdir, ".portable")):
+        cand = os.path.join(cdir, "data")
+        if _is_writable_dir(cand):
+            return cand, "portable"
+        return _user_data_dir(), "user_fallback"
+    if os.path.exists(os.path.join(cdir, ".git")):
+        return cdir, "dev"
+    return _user_data_dir(), "user"
+
+
+def data_root():
+    """用户数据根：dist/ input/ runs/ 默认都放在这里。"""
+    return data_root_mode()[0]
 
 
 def repo_root():
-    """仓库根：本模块所在目录。dist/ input/ runs/ 都相对它。"""
-    return REPO_ROOT
+    """兼容入口：返回用户数据根（源码开发态下与 REPO_ROOT 一致）。"""
+    return data_root()
 
 
 def is_tiered(run_root):

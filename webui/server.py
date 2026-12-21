@@ -6,12 +6,14 @@
 - `webui.views` ：裁决/QA/报告/图示投影、PDF 探测与参数/命令行组装
 - `webui.server`：HTTP 路由、`Handler`、SSE 推送与服务启动
 """
+import atexit
 import json
 import mimetypes
 import os
 import queue
 import re
 import shutil
+import signal
 import socket
 import sys
 import threading
@@ -19,10 +21,10 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
+CODE_ROOT = os.path.dirname(HERE)
 STATIC = os.path.join(HERE, "static")
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+if CODE_ROOT not in sys.path:
+    sys.path.insert(0, CODE_ROOT)
 
 import decisions as dec        # noqa: E402
 import jsonio                  # noqa: E402
@@ -31,6 +33,8 @@ import manifest as mf          # noqa: E402
 import paths                   # noqa: E402
 import runs                    # noqa: E402
 import status as status_mod    # noqa: E402
+
+ROOT = paths.data_root()
 
 from webui.crops import _safe_rel, crop_png, page_png  # noqa: E402
 from webui.jobs import (                               # noqa: E402
@@ -52,10 +56,12 @@ from webui.jobs import (                               # noqa: E402
     record_command,
 )
 from webui.views import (                              # noqa: E402
+    MAX_JSON_BYTES,
     QA_LEVELS,
     QA_LIST_CAPS,
     QA_LOWER_BOUND_KINDS,
     RERUN_PARAM_KEYS,
+    PayloadTooLarge,
     _apply_target,
     _ascii_name,
     _bf_args,
@@ -79,6 +85,7 @@ from webui.views import (                              # noqa: E402
     epub_asset_bytes,
     epub_context_view,
     figures_view,
+    max_upload_bytes,
     page_lines_view,
     plan_view,
     qa_counts,
@@ -90,6 +97,7 @@ from webui.views import (                              # noqa: E402
     restore_params,
     save_note_binding,
     save_toc_override,
+    stream_multipart_upload,
 )
 
 API_VERSION = "bookflow-webui/1"
@@ -117,10 +125,15 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _body(self):
-        """读完整条请求体（一条连接上的多条请求不串包）。"""
+        """读完整条请求体（一条连接上的多条请求不串包；非上传请求受 MAX_JSON_BYTES 限制）。"""
         if getattr(self, "_cached_body", None) is not None:
             return self._cached_body
         n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_JSON_BYTES:
+            self.close_connection = True
+            raise PayloadTooLarge(
+                "请求体超过上限（最大 %d MiB）" % (MAX_JSON_BYTES // (1024 * 1024))
+            )
         self._cached_body = self.rfile.read(n) if n else b""
         return self._cached_body
 
@@ -165,11 +178,16 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(u.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
-        self._body()
         try:
+            # /api/upload 走流式分块落盘，禁止提前把整份大 PDF 读入内存
+            if not (method == "POST" and path == "/api/upload"):
+                self._body()
             if path.startswith("/api/"):
                 return self._api(method, path, q)
             return self._static(path)
+        except PayloadTooLarge as e:
+            self.close_connection = True
+            return _err(self, str(e), 413)
         except ValueError as e:
             return _err(self, str(e), 400)
         except dec.LockTimeout as e:
@@ -212,6 +230,16 @@ class Handler(BaseHTTPRequestHandler):
                 "presets": PRESETS,
                 "runnable": list(RUNNABLE),
                 "runs": runs.all_summaries(ROOT),
+            })
+
+        if parts == ["api", "version"] and method == "GET":
+            return _json(self, {
+                "app_version": paths.APP_VERSION,
+                "api_version": API_VERSION,
+                "data_root": ROOT,
+                "code_root": paths.code_root(),
+                "data_mode": paths.data_root_mode()[1],
+                "max_upload_mb": max_upload_bytes() // (1024 * 1024),
             })
 
         if parts == ["api", "doctor"] and method == "GET":
@@ -698,36 +726,49 @@ class Handler(BaseHTTPRequestHandler):
         return _json(self, {"ok": False, "reason": res.get("reason") or "",
                             "lease": lease_mod.state({}), "revision": None})
 
-    # ---- 上传 ----
+    # ---- 上传（流式分块落盘） ----
     def _upload(self):
         ctype = self.headers.get("Content-Type") or ""
         m = re.search(r'boundary=(?:"([^;]+)"|([^;]+))', ctype)
         if "multipart/form-data" not in ctype or not m:
+            self.close_connection = True
             return _err(self, "需要 multipart/form-data", 400)
-        boundary = (m.group(1) or m.group(2)).strip().strip('"')
-        raw = self._body()
-        fields = _parse_multipart(raw, boundary.encode())
-        f = fields.get("file")
-        if not f or not f.get("data"):
-            return _err(self, "缺少 file 字段", 400)
-        fname = f.get("filename") or "book.pdf"
-        hint = (fields.get("book_id") or {}).get("text") or fname
+        boundary = (m.group(1) or m.group(2)).strip().strip('"').encode("latin-1")
+        raw_cl = (self.headers.get("Content-Length") or "").strip()
+        try:
+            content_length = int(raw_cl)
+        except ValueError:
+            self.close_connection = True
+            return _err(self, "缺少合法的 Content-Length", 400)
+
         d0 = paths.input_dir("__tmp__", create=True)
-        tmp_pdf = os.path.join(d0, "probe.pdf")
-        with open(tmp_pdf, "wb") as fh:
-            fh.write(f["data"])
-        book_id = _sanitize_id(os.path.splitext(os.path.basename(hint))[0])
-        if len(book_id) < 3:
-            book_id = _fallback_id(tmp_pdf, fname)
-        new_sha = mf.sha256_of(tmp_pdf) if os.path.isfile(tmp_pdf) else ""
-        shutil.rmtree(d0, ignore_errors=True)
-        d = paths.input_dir(book_id, create=True)
-        dst = os.path.join(d, "source.pdf")
-        old_sha = mf.sha256_of(dst) if os.path.isfile(dst) else ""
-        tmp = dst + ".tmp"
-        with open(tmp, "wb") as fh:
-            fh.write(f["data"])
-        os.replace(tmp, dst)
+        tmp_pdf = os.path.join(d0, "upload-%d-%d.pdf.tmp" % (os.getpid(), threading.get_ident()))
+        try:
+            info = stream_multipart_upload(
+                self.rfile, content_length, boundary, tmp_pdf, max_bytes=max_upload_bytes()
+            )
+            self._cached_body = b""
+            fname = info["filename"] or "book.pdf"
+            hint = info["book_id"] or fname
+            book_id = _sanitize_id(os.path.splitext(os.path.basename(hint))[0])
+            if len(book_id) < 3:
+                book_id = _fallback_id(tmp_pdf, fname)
+            new_sha = info["sha256"]
+            d = paths.input_dir(book_id, create=True)
+            dst = os.path.join(d, "source.pdf")
+            old_sha = mf.sha256_of(dst) if os.path.isfile(dst) else ""
+            os.replace(tmp_pdf, dst)
+        finally:
+            if os.path.exists(tmp_pdf):
+                try:
+                    os.remove(tmp_pdf)
+                except OSError:
+                    pass
+            try:
+                if os.path.isdir(d0) and not os.listdir(d0):
+                    os.rmdir(d0)
+            except OSError:
+                pass
         meta = _pdf_meta(dst, fname)
         pages = _pdf_pages(dst)
         jsonio.write(os.path.join(d, "meta.json"), {
@@ -853,7 +894,49 @@ def find_port(host, start=8765, tries=40):
     raise OSError("从 %d 起找不到可用端口" % start)
 
 
-def serve(host="127.0.0.1", port=0, open_browser=True):
+def _find_app_browser():
+    """在常见安装位置与 PATH 中寻找支持 `--app=` 独立窗口的 Chromium 内核浏览器。"""
+    candidates = []
+    if os.name == "nt":
+        for base in (
+            os.environ.get("ProgramFiles(x86)"),
+            os.environ.get("ProgramFiles"),
+            os.environ.get("LOCALAPPDATA"),
+        ):
+            if not base:
+                continue
+            candidates.append(os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"))
+            candidates.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    for name in ("msedge", "microsoft-edge", "google-chrome", "chromium", "chrome"):
+        hit = shutil.which(name)
+        if hit:
+            candidates.append(hit)
+    for exe in candidates:
+        if exe and os.path.isfile(exe):
+            return exe
+    return ""
+
+
+def _open_app_window(url):
+    """尝试以无地址栏独立窗口打开 WebUI；失败时自动退回系统默认浏览器。"""
+    import subprocess
+    import webbrowser
+
+    exe = _find_app_browser()
+    if exe:
+        try:
+            kwargs = {}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0)
+            subprocess.Popen([exe, "--app=%s" % url], close_fds=True, **kwargs)
+            return True
+        except OSError:
+            pass
+    webbrowser.open(url)
+    return False
+
+
+def serve(host="127.0.0.1", port=0, open_browser=True, app_window=False):
     """起服务。port=0 时自动挑 8765 起第一个可用端口。"""
     if not os.path.isdir(STATIC):
         sys.exit("前端目录不存在：%s\nWebUI 需要 webui/static/ 下的静态文件。" % STATIC)
@@ -861,25 +944,36 @@ def serve(host="127.0.0.1", port=0, open_browser=True):
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     url = "http://%s:%d" % (host, port)
+    atexit.register(HUB.shutdown_all)
+
+    def _on_term(_signum, _frame):
+        HUB.shutdown_all()
+        raise KeyboardInterrupt
+
+    for sig_name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _on_term)
+            except (ValueError, OSError):
+                pass
+
     print("bookflow WebUI: %s" % url)
-    print("  工作目录：%s" % ROOT)
+    print("  数据目录：%s（模式：%s）" % (ROOT, paths.data_root_mode()[1]))
     print("  发现的 run：%s" % (", ".join(runs.list_ids(ROOT)) or "（无）"))
     print("  Ctrl+C 结束。作业与日志随服务退出而中断（中间产物都落盘，可续跑）。")
     if open_browser:
-        import webbrowser
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        if app_window:
+            threading.Timer(0.6, lambda: _open_app_window(url)).start()
+        else:
+            import webbrowser
+            threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\n  收到中断，正在结束作业…")
-        for j in list(HUB.jobs.values()):
-            if j.status == "running" and j.proc:
-                try:
-                    import bookflow
-                    bookflow.kill_tree(j.proc)
-                except Exception:
-                    pass
     finally:
+        HUB.shutdown_all()
         httpd.server_close()
     return 0
 

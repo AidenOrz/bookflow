@@ -135,6 +135,9 @@ def doctor():
     把全部缺项一次列清楚。实测踩过：`check_env` 只报第一个缺失阶段，
     用户补装一个再重跑、又冒出一个，来回三轮。
     """
+    from bookflow_lib.env import detect_onnx_backend, inject_bundled_runtime_path
+    inject_bundled_runtime_path()
+
     def mod(name):
         try:
             __import__(name)
@@ -217,11 +220,16 @@ def doctor():
             continue
         for s in x["stages"]:
             blocked.setdefault(s, []).append(x["name"])
+    data_root, data_mode = paths.data_root_mode()
     return {"ok": not missing_required, "missing": missing,
             "missing_required": missing_required, "items": items,
             "blocked_stages": blocked,
             "python": sys.executable,
-            "python_version": "%d.%d.%d" % sys.version_info[:3]}
+            "python_version": "%d.%d.%d" % sys.version_info[:3],
+            "app_version": paths.APP_VERSION,
+            "data_root": data_root,
+            "data_mode": data_mode,
+            "onnx_backend": detect_onnx_backend()}
 
 
 # ---------------------------------------------------------------------------

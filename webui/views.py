@@ -1,5 +1,6 @@
 """webui.views — 裁决/QA/报告/图示投影、PDF 探测与参数/命令行组装。"""
 import argparse
+import hashlib
 import math
 import os
 import posixpath
@@ -1234,6 +1235,212 @@ def restore_input(run_root):
 
 def _ascii_name(name):
     return re.sub(r"[^A-Za-z0-9._-]", "_", name) or "book.epub"
+
+
+class PayloadTooLarge(ValueError):
+    """HTTP 请求体或上传文件超过允许上限。"""
+
+
+MAX_JSON_BYTES = 16 * 1024 * 1024
+MAX_TEXT_FIELD_BYTES = 64 * 1024
+_PDF_MAGIC = b"%PDF-"
+
+
+def max_upload_bytes():
+    """单次 PDF 上传上限（字节），可通过 BOOKFLOW_MAX_UPLOAD_MB 覆盖，默认 2048 MiB。"""
+    raw = (os.environ.get("BOOKFLOW_MAX_UPLOAD_MB") or "").strip()
+    mb = 2048
+    if raw:
+        try:
+            mb = max(1, int(raw))
+        except ValueError:
+            mb = 2048
+    return mb * 1024 * 1024
+
+
+def _parse_part_headers(head_bytes):
+    name = filename = None
+    for line in head_bytes.split(b"\r\n"):
+        try:
+            t = line.decode("utf-8")
+        except UnicodeDecodeError:
+            t = line.decode("latin-1")
+        m = re.search(r'name="([^"]*)"', t)
+        if m and name is None:
+            name = m.group(1)
+        m = re.search(r'filename="([^"]*)"', t)
+        if m:
+            filename = m.group(1)
+    return name, filename
+
+
+def stream_multipart_upload(rfile, content_length, boundary, dest_path,
+                            max_bytes=None, chunk_size=1024 * 1024):
+    """分块流式解析 multipart/form-data，把 `file` 字段直接落盘并同步计算 SHA-256。
+
+    避免把数百 MB~数 GB 的扫描 PDF 整份读进内存，同时校验 PDF 文件头魔数。
+    返回 `{"filename": str, "book_id": str, "size": int, "sha256": str}`。
+    """
+    limit = max_upload_bytes() if max_bytes is None else int(max_bytes)
+    try:
+        total = int(content_length)
+    except (TypeError, ValueError):
+        raise ValueError("缺少合法的 Content-Length")
+    if total < 0:
+        raise ValueError("Content-Length 不能为负数")
+    if total > limit:
+        raise PayloadTooLarge(
+            "上传文件超过上限（最大 %d MiB）；大文件请直接填写本机 PDF 路径导入"
+            % max(1, limit // (1024 * 1024))
+        )
+    if not boundary:
+        raise ValueError("缺少 multipart boundary")
+
+    first_delim = b"--" + boundary
+    delim = b"\r\n--" + boundary
+    guard = len(delim) + 2
+    remaining = total
+    buf = bytearray()
+    state = "preamble"
+    cur_name = cur_filename = None
+    cur_fh = None
+    cur_text = bytearray()
+    sha = hashlib.sha256()
+    head = bytearray()
+    file_bytes = 0
+    file_seen = False
+    book_id_val = ""
+    saved_filename = "book.pdf"
+    chunk_sz = max(64, int(chunk_size))
+
+    def _fill():
+        nonlocal remaining
+        if remaining <= 0:
+            return False
+        want = min(chunk_sz, remaining)
+        data = rfile.read(want)
+        if not data:
+            return False
+        remaining -= len(data)
+        buf.extend(data)
+        return True
+
+    def _emit(chunk):
+        nonlocal file_bytes
+        if not chunk:
+            return
+        if cur_fh is not None:
+            file_bytes += len(chunk)
+            if file_bytes > limit:
+                raise PayloadTooLarge("上传文件超过大小上限")
+            if len(head) < len(_PDF_MAGIC):
+                need = len(_PDF_MAGIC) - len(head)
+                head.extend(chunk[:need])
+            sha.update(chunk)
+            cur_fh.write(chunk)
+        elif cur_name == "book_id" and cur_filename is None:
+            if len(cur_text) < MAX_TEXT_FIELD_BYTES:
+                cur_text.extend(chunk[:MAX_TEXT_FIELD_BYTES - len(cur_text)])
+
+    def _close_part():
+        nonlocal cur_fh, book_id_val
+        if cur_fh is not None:
+            cur_fh.close()
+            cur_fh = None
+        elif cur_name == "book_id" and cur_filename is None:
+            book_id_val = cur_text.decode("utf-8", "replace").strip()
+
+    try:
+        while state != "done":
+            if state == "preamble":
+                idx = buf.find(first_delim)
+                if idx >= 0:
+                    need = idx + len(first_delim) + 2
+                    while len(buf) < need and _fill():
+                        pass
+                    suffix = bytes(buf[idx + len(first_delim):idx + len(first_delim) + 2])
+                    if suffix == b"--":
+                        state = "done"
+                        break
+                    if suffix == b"\r\n":
+                        del buf[:need]
+                        state = "headers"
+                        continue
+                    raise ValueError("multipart 起始边界格式无效")
+                if len(buf) > len(first_delim) + 4:
+                    del buf[:len(buf) - (len(first_delim) + 4)]
+                if not _fill():
+                    raise ValueError("multipart 请求体不完整：未找到起始边界")
+
+            elif state == "headers":
+                idx = buf.find(b"\r\n\r\n")
+                if idx >= 0:
+                    head_bytes = bytes(buf[:idx])
+                    del buf[:idx + 4]
+                    cur_name, cur_filename = _parse_part_headers(head_bytes)
+                    cur_text = bytearray()
+                    if cur_name == "file" and cur_filename is not None:
+                        if file_seen:
+                            raise ValueError("一次只支持上传一个 file 字段")
+                        file_seen = True
+                        saved_filename = cur_filename or "book.pdf"
+                        cur_fh = open(dest_path, "wb")
+                    state = "body"
+                    continue
+                if len(buf) > MAX_TEXT_FIELD_BYTES:
+                    raise ValueError("multipart 字段头过长")
+                if not _fill():
+                    raise ValueError("multipart 请求体不完整：字段头未结束")
+
+            elif state == "body":
+                idx = buf.find(delim)
+                if idx >= 0:
+                    _emit(bytes(buf[:idx]))
+                    _close_part()
+                    del buf[:idx + len(delim)]
+                    while len(buf) < 2 and _fill():
+                        pass
+                    suffix = bytes(buf[:2])
+                    if suffix == b"--":
+                        state = "done"
+                        break
+                    if suffix == b"\r\n":
+                        del buf[:2]
+                        state = "headers"
+                        continue
+                    state = "done"
+                    break
+                if len(buf) > guard:
+                    emit_len = len(buf) - guard
+                    _emit(bytes(buf[:emit_len]))
+                    del buf[:emit_len]
+                if not _fill():
+                    raise ValueError("multipart 请求体不完整：缺少结束边界")
+
+        # 排空可能残余的 trailing CRLF/bytes（保持 keep-alive 连接干净）
+        while remaining > 0 and _fill():
+            buf.clear()
+
+        if not file_seen or file_bytes <= 0:
+            raise ValueError("缺少 file 字段")
+        if not bytes(head).startswith(_PDF_MAGIC):
+            raise ValueError("上传的文件不是有效的 PDF（缺少 %PDF- 文件头）")
+        return {
+            "filename": saved_filename,
+            "book_id": book_id_val,
+            "size": file_bytes,
+            "sha256": sha.hexdigest(),
+        }
+    except Exception:
+        if cur_fh is not None:
+            cur_fh.close()
+            cur_fh = None
+        if os.path.exists(dest_path):
+            try:
+                os.remove(dest_path)
+            except OSError:
+                pass
+        raise
 
 
 def _parse_multipart(raw, boundary):
