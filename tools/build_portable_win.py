@@ -41,6 +41,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import paths  # noqa: E402
+import stdio  # noqa: E402
 
 RUNTIME_DIRS = ("bookflow_lib", "decisions_core", "layout", "webui", "assets")
 ROOT_META_FILES = ("pyproject.toml", "requirements.txt", "LICENSE", "README.md")
@@ -437,6 +438,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    stdio.utf8_stdio()
     args = parse_args(argv)
     out_dir = os.path.abspath(args.out)
     archive_name = "bookflow-v%s-win64-%s" % (args.version.lstrip("v"), args.backend)

@@ -49,6 +49,9 @@ jobs:
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Build & verify portable zip
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         shell: pwsh
         run: |
           $argsList = @(
@@ -61,7 +64,7 @@ jobs:
           if ("${{ steps.cfg.outputs.bundle }}") {
             $argsList += "${{ steps.cfg.outputs.bundle }}"
           }
-          python @argsList
+          python -X utf8 @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload portable artifact

@@ -90,6 +90,20 @@ class TestBuildPortableWin(unittest.TestCase):
             with open(sums_path, encoding="utf-8") as f:
                 self.assertIn(want_line, f.read())
 
+    def test_cli_runs_under_cp1252_stdout(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory(prefix=".tmp-bpw-cp1252-") as out_dir:
+            env = dict(os.environ)
+            env.pop("PYTHONUTF8", None)
+            env["PYTHONIOENCODING"] = "cp1252"
+            cp = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "tools", "build_portable_win.py"),
+                 "--skip-runtime", "--no-zip", "--out", out_dir],
+                cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self.assertEqual(cp.returncode, 0, f"stdout={cp.stdout}\nstderr={cp.stderr}")
+
 
 class TestAppWindowMode(unittest.TestCase):
     def test_parser_accepts_ui_app_flag(self):
