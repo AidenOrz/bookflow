@@ -207,5 +207,65 @@ class TestLocalEnvAndMineruHint(unittest.TestCase):
         self.assertEqual(info2["kit"], fake_kit)
 
 
+class TestStartUiBat(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows cmd.exe launcher test")
+    def test_start_ui_bat_resolves_python_via_real_cmd(self):
+        import json
+        import shutil
+        import subprocess
+
+        stub = (
+            "import json, sys\n"
+            "print(json.dumps({'exe': sys.executable, 'argv': sys.argv[1:]}))\n"
+        )
+        src_bat = os.path.join(ROOT, "start-ui.bat")
+
+        def _run_bat(tmp_dir, env_override=None, env_file_text=None):
+            bat_path = os.path.join(tmp_dir, "start-ui.bat")
+            shutil.copy2(src_bat, bat_path)
+            with open(os.path.join(tmp_dir, "bookflow.py"), "w", encoding="utf-8") as f:
+                f.write(stub)
+            if env_file_text is not None:
+                with open(os.path.join(tmp_dir, "bookflow.env"), "w", encoding="utf-8") as f:
+                    f.write(env_file_text)
+            run_env = dict(os.environ)
+            run_env.pop("BOOKFLOW_PYTHON", None)
+            if env_override:
+                run_env.update(env_override)
+            return subprocess.run(
+                ["cmd.exe", "/c", bat_path, "--no-open"],
+                cwd=tmp_dir,
+                env=run_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+
+        # 1) 未设 BOOKFLOW_PYTHON 且无本地 venv（复现原 9009 故障）
+        with tempfile.TemporaryDirectory(prefix=".tmp-bat-default-") as tmp:
+            cp = _run_bat(tmp)
+            self.assertEqual(cp.returncode, 0, f"stdout={cp.stdout}\nstderr={cp.stderr}")
+            got = json.loads(cp.stdout.strip().splitlines()[-1])
+            self.assertEqual(got["argv"], ["ui", "--no-open"])
+
+        # 2) BOOKFLOW_PYTHON 指向不存在路径 -> 安全回退 python
+        with tempfile.TemporaryDirectory(prefix=".tmp-bat-missing-") as tmp:
+            cp = _run_bat(tmp, env_override={"BOOKFLOW_PYTHON": os.path.join(tmp, "nope.exe")})
+            self.assertEqual(cp.returncode, 0, f"stdout={cp.stdout}\nstderr={cp.stderr}")
+            got = json.loads(cp.stdout.strip().splitlines()[-1])
+            self.assertEqual(got["argv"], ["ui", "--no-open"])
+
+        # 3) bookflow.env 设置 BOOKFLOW_PYTHON（含 # 注释行）-> 命中配置解释器
+        with tempfile.TemporaryDirectory(prefix=".tmp-bat-envfile-") as tmp:
+            cp = _run_bat(tmp, env_file_text=f"# comment line\nBOOKFLOW_PYTHON=\"{sys.executable}\"\n")
+            self.assertEqual(cp.returncode, 0, f"stdout={cp.stdout}\nstderr={cp.stderr}")
+            got = json.loads(cp.stdout.strip().splitlines()[-1])
+            self.assertEqual(got["argv"], ["ui", "--no-open"])
+            self.assertEqual(os.path.normcase(got["exe"]), os.path.normcase(sys.executable))
+
+
 if __name__ == "__main__":
     unittest.main()
