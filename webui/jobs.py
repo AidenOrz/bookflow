@@ -14,9 +14,10 @@ if ROOT not in sys.path:
 
 import paths  # noqa: E402
 import runs   # noqa: E402
+from bookflow_lib.env import inject_bundled_runtime_path  # noqa: E402
 
 PY = sys.executable
-BOOKFLOW = os.path.join(ROOT, "bookflow.py")
+BOOKFLOW = os.path.join(paths.code_root(), "bookflow.py")
 
 LOG_KEEP = 4000
 SSE_REPLAY = 200
@@ -185,6 +186,7 @@ class Hub(object):
     def _run(self, j):
         import bookflow  # noqa: F401 —— 延迟导入：bookflow 会 import 一堆东西
         repo_root = _server_attr("ROOT", ROOT)
+        inject_bundled_runtime_path()
         try:
             proc = subprocess.Popen(
                 j.argv, cwd=repo_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

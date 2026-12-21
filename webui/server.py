@@ -19,10 +19,10 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
+CODE_ROOT = os.path.dirname(HERE)
 STATIC = os.path.join(HERE, "static")
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+if CODE_ROOT not in sys.path:
+    sys.path.insert(0, CODE_ROOT)
 
 import decisions as dec        # noqa: E402
 import jsonio                  # noqa: E402
@@ -31,6 +31,8 @@ import manifest as mf          # noqa: E402
 import paths                   # noqa: E402
 import runs                    # noqa: E402
 import status as status_mod    # noqa: E402
+
+ROOT = paths.data_root()
 
 from webui.crops import _safe_rel, crop_png, page_png  # noqa: E402
 from webui.jobs import (                               # noqa: E402

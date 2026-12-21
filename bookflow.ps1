@@ -4,8 +4,23 @@ param(
 )
 
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Candidates = @(
-    "E:\ocr-venv\Scripts\python.exe",
+$BundledBins = @(
+    (Join-Path $RepoRoot "runtime\poppler\Library\bin"),
+    (Join-Path $RepoRoot "runtime\poppler\bin"),
+    (Join-Path $RepoRoot "runtime\tesseract")
+)
+foreach ($bin in $BundledBins) {
+    if (Test-Path -LiteralPath $bin -PathType Container) {
+        $env:PATH = "$bin;$env:PATH"
+    }
+}
+
+$Candidates = @()
+if ($env:BOOKFLOW_PYTHON) {
+    $Candidates += $env:BOOKFLOW_PYTHON
+}
+$Candidates += @(
+    (Join-Path $RepoRoot "runtime\python\python.exe"),
     (Join-Path $RepoRoot ".venv\Scripts\python.exe"),
     (Join-Path $RepoRoot "venv\Scripts\python.exe")
 )

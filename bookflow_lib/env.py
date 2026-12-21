@@ -14,6 +14,49 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 PY = sys.executable
 
+
+def inject_bundled_runtime_path(base_dir=None):
+    """将随包内置的 Poppler / Tesseract 运行时目录前置注入 PATH（幂等）。"""
+    root = os.path.abspath(base_dir or paths.code_root())
+    candidates = (
+        os.path.join(root, "runtime", "poppler", "Library", "bin"),
+        os.path.join(root, "runtime", "poppler", "bin"),
+        os.path.join(root, "runtime", "tesseract"),
+    )
+    existing = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    seen = {os.path.normcase(os.path.normpath(p)) for p in existing}
+    added = []
+    for c in candidates:
+        if os.path.isdir(c):
+            key = os.path.normcase(os.path.normpath(c))
+            if key not in seen:
+                added.append(c)
+                seen.add(key)
+    if added:
+        os.environ["PATH"] = os.pathsep.join(added + existing)
+    return added
+
+
+def detect_onnx_backend():
+    """轻量探测 ONNX Runtime 推理后端，不加载任何模型。"""
+    try:
+        import onnxruntime as ort
+        providers = list(ort.get_available_providers() or [])
+    except Exception:        # noqa: BLE001
+        return {"available": False, "providers": [], "gpu": False, "backend": "none"}
+    if "DmlExecutionProvider" in providers:
+        backend, gpu = "directml", True
+    elif "CUDAExecutionProvider" in providers:
+        backend, gpu = "cuda", True
+    elif "CPUExecutionProvider" in providers:
+        backend, gpu = "cpu", False
+    else:
+        backend, gpu = ("cpu" if providers else "none"), False
+    return {"available": True, "providers": providers, "gpu": gpu, "backend": backend}
+
+
+inject_bundled_runtime_path()
+
 BASE_PKGS = ("PIL", "numpy")          # cover / make_review / run_layout / repair 都用得上
 STAGE_PKGS = {
     "render": (),
