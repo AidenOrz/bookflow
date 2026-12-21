@@ -1,21 +1,74 @@
 # Bookflow
 
-扫描版 PDF → 可跳转、可重排的 **EPUB 3.0** 电纸书。整条链路本地离线运行，不上传任何页面或文本，保护版权书籍隐私。
+**把扫描版 PDF 变成对手机和阅读器友好的 EPUB 3.0 电子书。**
+
+Bookflow 是一套完全运行在本地的扫描书数字化工作流。它面向中文扫描版 PDF，打通了从文字识别、版面结构重建、插图表格保留、人机协同精校到 EPUB 3.0 封装的完整链路——不上传任何文件到云，产出可自由重排、目录清晰、支持弹窗脚注的精排电子书。并且提供完善的接口方便agent使用。
+
+> **本地离线运行** · **目录驱动分章** · **EPUB 3.0 弹窗脚注** · **插图与表格保留** · **双 OCR 交叉比对** · **WebUI + AI Agent 协同校对**
 
 > **AI Agent 使用说明**：绿色便携包请先阅读包根目录 `agent.md`；源码仓库请阅读根目录 [AGENT_GUIDE.md](AGENT_GUIDE.md)（打包便携包时自动重命名为 `agent.md`，不混入开发文档）。
 
 ---
+
+## 适合什么场景
+
+在手机、电纸书或平板上直接看扫描版 PDF，往往意味着反复双指缩放、无法调字号、目录跳转失效；而普通格式转换工具面对无文字层的扫描件，可能会出现莫名其妙的换行、空格，把页眉页码混进正文、丢掉插图表格、把脚注错配。
+
+Bookflow 专门针对这类**高难度扫描书**设计：
+
+- **学术与社科专著**：需要精准还原多级章节目录、保留大量译注/脚注，并且支持在阅读器里点击浮层查看。
+- **图文并茂的扫描本**：自动识别图形区域与表格结构，完成插图入书与表格聚块，而不是静默丢弃。
+- **专业级别的精校需求**：拒绝「黑盒自动乱改错字」，通过双引擎分歧召回、对照切图与分级裁决机制，让你（或 AI Agent）只花精力处理真正存疑的词句。
 
 ## 核心特性
 
 - **目录驱动分章**：先解析印刷目录页拿到权威条目与层级，再在正文中顺序单调匹配——不靠字号猜，`第X章 / 第X节 / 一、` 三级稳定还原。
 - **页眉页脚自适应**：从数据统计学习书眉与页码位置，避免硬阈值误删正文首行。
 - **EPUB 3 弹窗脚注**：正文渲染为 `<a epub:type="noteref">`，注文为 `<aside epub:type="footnote">`，兼容 Apple Books / Thorium / Kobo 浮层弹出；锚不上正文的注降级为章末注，**一条不丢**。
-- **宁可少连不可错连**：脚注仅在「本页正文恰好一个该号 + 注区恰好一条同号」时内联，杜绝盲目按序错配。
 - **保守纠错 + 人机协同校对台**：`fix.py` 仅自动修「错误写法根本不是词」的对子；两可候选进 `review/decisions.json`，在本地 Web 工作台或通过 AI Agent 按 L0–L3 分级裁决、回填并一键重编 EPUB。
-- **多引擎可扩展**：默认内置 **RapidOCR + PP-DocLayoutV3**（CPU/GPU 均可用）；支持 Windows 原生 WinRT `winocr` / Tesseract 第二引擎交叉比对；可选接入独立环境 **MinerU** 引擎（≥6 GiB NVIDIA 显存）。
+- **多引擎可扩展**：默认内置 **RapidOCR + PP-DocLayoutV3**（CPU/GPU 均可用）；支持 Windows 原生 WinRT `winocr` / Tesseract 第二引擎交叉比对；可选接入独立环境 **MinerU** 引擎（≥6 GiB NVIDIA 显存）。**强烈建议安装MinerU，大幅增加准确率**
+
+## 特色能力：人机协同精校
+
+OCR 很难对 100% 的古旧扫描页做到零误差。Bookflow 没有强行把所有存疑文字「猜一个覆盖掉」，而是提供了一套可审计、可回滚的裁决闭环：
+
+- **本地工作台直接校对**：在 `bookflow.py ui` 中结合原图切块逐条确认。
+- **Markdown 表格批量处理**：通过 `make_table.py` 将待裁决项按词对分组导出为精简两列表格，填完后一键回填。
+- **接入多模态 AI Agent 协同**：支持用结构化 JSON 查询全局状态，把待裁决项切成「一屏 N 条」对照图交给多模态模型判读，再通过带并发锁（`lease.py`）的无头命令安全回写：
+
+```bash
+# 获取全部书目的机器可读状态
+python bookflow.py status --all-runs --json
+
+# 生成「一屏 20 条」待裁决对照图与索引
+python bookflow.py review --work ./runs/mybook --pending --n 20 --json
+
+# 解析模型回复并带锁提交裁决
+python bookflow.py review --parse \
+  --sheet ./runs/mybook/report/review-0001.json \
+  --input reply.txt \
+  --out parsed.json
+
+python bookflow.py judge \
+  --work ./runs/mybook \
+  --input parsed.json \
+  --actor "agent:claude" \
+  --json
+```
+
+关于 AI Agent 接入规范与 L0–L3 分级裁决策略，请参阅 [AGENT_GUIDE.md](AGENT_GUIDE.md)（便携包内为 `agent.md`）与 [PROMPTS.md](PROMPTS.md)。
 
 ---
+## 处理流程一览
+
+Bookflow 将「扫描件转精排书」拆分为相互解耦的阶段，每个阶段的产物分层保存在独立的 `runs/` 目录中，支持断点续跑与按需重跑：
+
+| 阶段 | 核心工作 | 关键机制 |
+| --- | --- | --- |
+| 1. 图像与文字层提取 | 渲染页图、提取 PDF 书签与文字层、执行 OCR | 支持主 OCR（RapidOCR / MinerU）与第二引擎（Tesseract）交叉比对及补识别 |
+| 2. 版面与结构重建 | 清理页眉页脚、合段、分章、锚定脚注与图表 | 页眉阈值从全书统计自适应学习；以印刷目录页或书签驱动分章；脚注严格唯一配对，未锚定项降级章末注 |
+| 3. 质检与人机校对 | 召回形近字与双引擎分歧，完成人工或 AI 裁决 | 仅自动修正明显非词的形近错误；存疑项进入分级裁决表，支持本地 WebUI、Markdown 表格或多模态模型批量审阅 |
+| 4. 成书与校验 | 裁切封面、生成 EPUB 3.0 并执行结构体检 | 输出标准 `noteref` / `aside` 弹窗脚注、嵌入样式表与插图表格，自动校验 EPUB 规范与成书比例 |
 
 ## 方式一：Windows 绿色便携包（推荐普通读者，免安装）
 
@@ -50,9 +103,6 @@
    - 超过 500 MiB 的高清扫描书建议在「新建任务」页直接填写 **本机 PDF 路径** 导入，速度更快。
 4. **首次 OCR 模型缓存**：
    - 若下载的是未预置模型的标准包（`bundle_models=false`），首次运行 OCR 时会自动联网下载一次模型到本地缓存，完成后可完全离线使用。
-5. **推荐 EPUB3 阅读器**：
-   - Windows / macOS：**Thorium Reader**、**Apple Books**、**Calibre E-book Viewer**
-   - 墨水屏 / 移动端：**Kobo**、**KOReader**、**多看 / 微信读书**（注：部分老阅读器不支持弹窗脚注，会自动显示为可点击跳注）。
 
 ---
 
@@ -112,7 +162,7 @@ $py = ".\.venv\Scripts\python.exe"
 
 ---
 
-## 本地配置文件 `bookflow.env`（含 MinerU 启用教程）
+## 本地配置文件 `bookflow.env`
 
 所有可选路径与参数都可以在根目录的 **`bookflow.env`** 中配置，无需修改系统环境变量：
 
@@ -174,12 +224,12 @@ MinerU（v4.x，标准档识别 + 版面分析）与默认 RapidOCR 依赖冲突
 | `tools/build_portable_win.py` | Windows 绿色便携整合包构建器（配 `.github/workflows/release.yml` 自动发版） |
 | `tools/diff_cov.py` | 增量与核心决策模块行/分支覆盖率工具 |
 
+
 ---
-
-## 关于扫描书与版权
-
-仓库只包含代码、文档与合成脱敏测试夹具。**扫描页、OCR 中间结果、成品 EPUB 与个人 `bookflow.env` 均不入库**。
-
 ## 许可
 
 [MIT](LICENSE)
+
+## 赞赏码
+
+<img src="./赞赏码.jpg" alt="赞赏码" width="280" />

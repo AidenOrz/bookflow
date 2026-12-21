@@ -47,7 +47,7 @@ import paths  # noqa: E402
 import stdio  # noqa: E402
 
 RUNTIME_DIRS = ("bookflow_lib", "decisions_core", "layout", "webui", "assets")
-ROOT_META_FILES = ("README.md", "bookflow.env.example", "pyproject.toml", "requirements.txt", "LICENSE")
+ROOT_META_FILES = ("README.md", "bookflow.env.example", "pyproject.toml", "requirements.txt", "LICENSE", "赞赏码.jpg")
 ROOT_META_RENAMES = (("AGENT_GUIDE.md", "agent.md"),)
 EXCLUDE_DIR_NAMES = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".hypothesis", "tests", "tools"}
 EXCLUDE_EXTS = (".pyc", ".pyo", ".pyd.tmp")
