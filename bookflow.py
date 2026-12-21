@@ -195,6 +195,8 @@ def build_parser():
                          "产出的是一本**残书**，只适合看排版，不要拿去交付")
     ap.add_argument("--port", type=int, default=0, help="ui 阶段：监听端口（0=自动挑）")
     ap.add_argument("--no-open", action="store_true", help="ui 阶段：不自动打开浏览器")
+    ap.add_argument("--app", action="store_true",
+                    help="ui 阶段：以 Edge/Chrome 独立应用窗口打开（不可用时退回默认浏览器）")
     ap.add_argument("--json", dest="as_json", action="store_true",
                     help="status/review/judge/apply 阶段：stdout 只输出 JSON（给程序读）")
     ap.add_argument("--all-runs", dest="all_runs", action="store_true",
@@ -278,7 +280,7 @@ def main():
         sys.path.insert(0, os.path.join(HERE, "webui"))
         import server as _webui
         try:
-            return _webui.serve(port=a.port, open_browser=not a.no_open)
+            return _webui.serve(port=a.port, open_browser=not a.no_open, app_window=a.app)
         except OSError as e:
             sys.exit("WebUI 起不来：%s\n  换个端口试试：--port 8800" % e)
     if a.stage in ("render", "ocr", "textlayer", "all") and not a.pdf:

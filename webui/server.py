@@ -894,7 +894,49 @@ def find_port(host, start=8765, tries=40):
     raise OSError("从 %d 起找不到可用端口" % start)
 
 
-def serve(host="127.0.0.1", port=0, open_browser=True):
+def _find_app_browser():
+    """在常见安装位置与 PATH 中寻找支持 `--app=` 独立窗口的 Chromium 内核浏览器。"""
+    candidates = []
+    if os.name == "nt":
+        for base in (
+            os.environ.get("ProgramFiles(x86)"),
+            os.environ.get("ProgramFiles"),
+            os.environ.get("LOCALAPPDATA"),
+        ):
+            if not base:
+                continue
+            candidates.append(os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"))
+            candidates.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    for name in ("msedge", "microsoft-edge", "google-chrome", "chromium", "chrome"):
+        hit = shutil.which(name)
+        if hit:
+            candidates.append(hit)
+    for exe in candidates:
+        if exe and os.path.isfile(exe):
+            return exe
+    return ""
+
+
+def _open_app_window(url):
+    """尝试以无地址栏独立窗口打开 WebUI；失败时自动退回系统默认浏览器。"""
+    import subprocess
+    import webbrowser
+
+    exe = _find_app_browser()
+    if exe:
+        try:
+            kwargs = {}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0)
+            subprocess.Popen([exe, "--app=%s" % url], close_fds=True, **kwargs)
+            return True
+        except OSError:
+            pass
+    webbrowser.open(url)
+    return False
+
+
+def serve(host="127.0.0.1", port=0, open_browser=True, app_window=False):
     """起服务。port=0 时自动挑 8765 起第一个可用端口。"""
     if not os.path.isdir(STATIC):
         sys.exit("前端目录不存在：%s\nWebUI 需要 webui/static/ 下的静态文件。" % STATIC)
@@ -921,8 +963,11 @@ def serve(host="127.0.0.1", port=0, open_browser=True):
     print("  发现的 run：%s" % (", ".join(runs.list_ids(ROOT)) or "（无）"))
     print("  Ctrl+C 结束。作业与日志随服务退出而中断（中间产物都落盘，可续跑）。")
     if open_browser:
-        import webbrowser
-        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+        if app_window:
+            threading.Timer(0.6, lambda: _open_app_window(url)).start()
+        else:
+            import webbrowser
+            threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
