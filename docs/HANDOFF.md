@@ -1,8 +1,21 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-16
+更新时间：2026-12-21
 
-## 2026-12-16：架构硬化与可维护性全量改造（分支 `refactor/architecture-hardening`）
+## 2026-12-21：桌面打包发布前置改造（分支 `feat/desktop-packaging`）
+
+按「先做阶段 1 + 阶段 2」推进，在不破坏源码开发态与既有契约的前提下完成桌面打包底座：
+
+1. **阶段 1（提交 `564429e`）—— 代码/数据目录解耦与硬编码清理**：
+   - `paths.py` 新增 `APP_VERSION = "1.0.0"`、`code_root()`、`data_root_mode()`、`data_root()`（优先级：`BOOKFLOW_HOME` > `.portable` 可写 `data/` > 源码 `.git` 开发态 > 系统用户数据目录），`repo_root()` 委托 `data_root()`。
+   - `bookflow_lib/env.py` 新增 `inject_bundled_runtime_path()` 与 `detect_onnx_backend()`；`status.doctor()` 附加版本、数据根模式与推理后端信息。
+   - 清除 `start-ui.bat`、`bookflow.ps1`、`run_ocr2.py` 中硬编码的 `E:\ocr-venv` 路径，支持内置 `runtime/python`、`runtime/poppler` 与 `runtime/tessdata`。
+2. **阶段 2 —— 大文件流式上传、退出收尸、版本接口与 `pyproject.toml`**：
+   - `webui/views.py` 与 `webui/server.py` 将 `POST /api/upload` 改造为流式分块落盘（单遍写盘 + 增量 SHA-256 + `%PDF-` 文件头校验 + `BOOKFLOW_MAX_UPLOAD_MB` 上限返回 `413`），非上传请求受 `MAX_JSON_BYTES = 16 MiB` 限制。
+   - `webui/jobs.py` 新增 `Hub.shutdown_all()`，并在 `webui/server.py:serve()` 注册 `atexit` 与 `SIGTERM`/`SIGBREAK` 清理子进程树。
+   - 新增 `GET /api/version` 接口与根目录 `pyproject.toml`（声明 `1.0.0` 及 `layout`/`gpu-win`/`cpu`/`dev` 可选依赖）。
+
+## 2026-12-16：架构硬化与可维护性全量改造（分支 `refactor/architecture-hardening`，已合入 `main` `9a5c357`）
 
 针对「新加功能反复引发跨模块分叉与非预期回归」的六个结构性根因，按 P0/P1/P2 分 4 个独立提交落地改造（对外 CLI / JSON / WebUI HTTP 契约 100% 兼容）：
 

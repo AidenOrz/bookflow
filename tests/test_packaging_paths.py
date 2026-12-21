@@ -94,5 +94,79 @@ class TestBundledRuntimeAndHardcoding(unittest.TestCase):
         self.assertTrue(run_ocr2.TESSDATA_WORK.endswith(os.path.join("runtime", "tessdata")))
 
 
+class TestStreamingUploadAndShutdown(unittest.TestCase):
+    def test_stream_multipart_upload_tiny_chunks_and_sha256(self):
+        import hashlib
+        import io
+        from webui import views
+
+        payload = b"%PDF-1.7\n" + (b"0123456789ABCDEF" * 200)
+        boundary = b"----TestBound123"
+        body = (
+            b"--" + boundary + b"\r\n"
+            b'Content-Disposition: form-data; name="book_id"\r\n\r\n'
+            b"demo-stream\r\n"
+            b"--" + boundary + b"\r\n"
+            b'Content-Disposition: form-data; name="file"; filename="demo.pdf"\r\n'
+            b"Content-Type: application/pdf\r\n\r\n"
+            + payload
+            + b"\r\n--" + boundary + b"--\r\n"
+        )
+        with tempfile.TemporaryDirectory(prefix=".tmp-pkg-up-") as tmp:
+            dest = os.path.join(tmp, "out.pdf")
+            # 使用 chunk_size=64 故意劈开 boundary / header / payload 边界
+            info = views.stream_multipart_upload(
+                io.BytesIO(body), len(body), boundary, dest, max_bytes=1024 * 1024, chunk_size=64
+            )
+            self.assertEqual(info["book_id"], "demo-stream")
+            self.assertEqual(info["filename"], "demo.pdf")
+            self.assertEqual(info["size"], len(payload))
+            self.assertEqual(info["sha256"], hashlib.sha256(payload).hexdigest())
+            with open(dest, "rb") as f:
+                self.assertEqual(f.read(), payload)
+
+    def test_stream_multipart_upload_rejects_oversize_and_non_pdf(self):
+        import io
+        from webui import views
+
+        boundary = b"B"
+        bad_body = (
+            b"--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fake.pdf\"\r\n"
+            b"Content-Type: application/pdf\r\n\r\nNOT-A-PDF\r\n--B--\r\n"
+        )
+        with tempfile.TemporaryDirectory(prefix=".tmp-pkg-upbad-") as tmp:
+            dest = os.path.join(tmp, "bad.pdf")
+            with self.assertRaises(views.PayloadTooLarge):
+                views.stream_multipart_upload(io.BytesIO(bad_body), len(bad_body), boundary, dest, max_bytes=10)
+            self.assertFalse(os.path.exists(dest))
+
+            with self.assertRaises(ValueError):
+                views.stream_multipart_upload(io.BytesIO(bad_body), len(bad_body), boundary, dest, max_bytes=1024)
+            self.assertFalse(os.path.exists(dest))
+
+    def test_hub_shutdown_all_kills_running_jobs_only(self):
+        from webui import jobs
+
+        hub = jobs.Hub()
+        j_run = jobs.Job("j1", "runs/a", ["ocr"], ["py"])
+        j_run.status = "running"
+        j_run.proc = mock.MagicMock()
+
+        j_done = jobs.Job("j2", "runs/b", ["md"], ["py"])
+        j_done.status = "done"
+        j_done.proc = mock.MagicMock()
+
+        hub.jobs = {"j1": j_run, "j2": j_done}
+        hub.by_run = {"runs/a": "j1"}
+
+        with mock.patch("bookflow_lib.env.kill_tree") as mock_kill:
+            killed = hub.shutdown_all()
+        self.assertEqual(killed, 1)
+        mock_kill.assert_called_once_with(j_run.proc)
+        self.assertEqual(j_run.status, "aborted")
+        self.assertEqual(j_done.status, "done")
+        self.assertEqual(hub.by_run, {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -253,5 +253,26 @@ class Hub(object):
         j.push("job", {"job_id": j.id, "status": "killed", "rc": None})
         return True
 
+    def shutdown_all(self):
+        """服务退出收尸：清理所有仍在运行的子进程树（幂等、绝不抛）。"""
+        with self.lock:
+            active = [j for j in self.jobs.values() if j.status == "running" and j.proc is not None]
+        if not active:
+            return 0
+        from bookflow_lib.env import kill_tree
+        killed = 0
+        for j in active:
+            try:
+                kill_tree(j.proc)
+                j.status = "aborted"
+                j.ended = time.time()
+                j.push("job", {"job_id": j.id, "status": "aborted", "rc": None})
+                killed += 1
+            except Exception:        # noqa: BLE001
+                pass
+        with self.lock:
+            self.by_run.clear()
+        return killed
+
 
 HUB = Hub()
