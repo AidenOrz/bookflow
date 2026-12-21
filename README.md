@@ -97,6 +97,7 @@ $py = "python"
 | `paths.py` / `manifest.py` / `runs.py` | 目录分层解析 / 本次运行的事实源 / run 发现与进度 |
 | `webui/` | 本地面板：`server.py`（纯标准库后端）+ `static/`（零构建前端） |
 | `tools/migrate_layout.py` | 平铺工作目录 → 分层布局的可回滚迁移 |
+| `tools/build_portable_win.py` / `pyproject.toml` | Windows 绿色便携整合包构建器（配 `.github/workflows/release.yml` 自动发版）与标准包元数据 |
 | `epub3.py` / `make_epub.py` | EPUB3 构建（弹窗脚注 `noteref`/`aside`）与 CLI |
 | `assets/style.css` | 成书样式表 |
 | `cover.py` / `check_epub.py` | 封面裁切 / EPUB 结构校验 |

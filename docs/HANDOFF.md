@@ -10,10 +10,15 @@
    - `paths.py` 新增 `APP_VERSION = "1.0.0"`、`code_root()`、`data_root_mode()`、`data_root()`（优先级：`BOOKFLOW_HOME` > `.portable` 可写 `data/` > 源码 `.git` 开发态 > 系统用户数据目录），`repo_root()` 委托 `data_root()`。
    - `bookflow_lib/env.py` 新增 `inject_bundled_runtime_path()` 与 `detect_onnx_backend()`；`status.doctor()` 附加版本、数据根模式与推理后端信息。
    - 清除 `start-ui.bat`、`bookflow.ps1`、`run_ocr2.py` 中硬编码的 `E:\ocr-venv` 路径，支持内置 `runtime/python`、`runtime/poppler` 与 `runtime/tessdata`。
-2. **阶段 2 —— 大文件流式上传、退出收尸、版本接口与 `pyproject.toml`**：
+2. **阶段 2（提交 `2ce0aa8`）—— 大文件流式上传、退出收尸、版本接口与 `pyproject.toml`**：
    - `webui/views.py` 与 `webui/server.py` 将 `POST /api/upload` 改造为流式分块落盘（单遍写盘 + 增量 SHA-256 + `%PDF-` 文件头校验 + `BOOKFLOW_MAX_UPLOAD_MB` 上限返回 `413`），非上传请求受 `MAX_JSON_BYTES = 16 MiB` 限制。
    - `webui/jobs.py` 新增 `Hub.shutdown_all()`，并在 `webui/server.py:serve()` 注册 `atexit` 与 `SIGTERM`/`SIGBREAK` 清理子进程树。
    - 新增 `GET /api/version` 接口与根目录 `pyproject.toml`（声明 `1.0.0` 及 `layout`/`gpu-win`/`cpu`/`dev` 可选依赖）。
+3. **阶段 3 —— `--app` 独立应用窗口与 Windows 绿色便携包构建器**：
+   - `bookflow.py ui --app` / `webui/server.py:_open_app_window()` 支持以本机 Edge/Chrome 独立无地址栏窗口打开工作台（不可用时自动退回默认浏览器）。
+   - 新增 `tools/build_portable_win.py`：白名单收集运行期文件（排除 `tests/`、`tools/`、`.git/`、`runs/`、`__pycache__/`），生成 `.portable`、`Bookflow.bat`、`Bookflow.vbs`、`Bookflow-CLI.bat`、`使用说明.txt`、`runtime/python`、`runtime/poppler`、`.zip` 与 `SHA256SUMS.txt`，内置清空 PATH 隔离验收；新增 `tests/test_build_portable.py`。
+4. **阶段 4 —— GitHub Release 自动发版工作流**：
+   - 新增 `.github/workflows/release.yml`：支持 `v*` tag 自动发版与 `workflow_dispatch` 手动选择 `cpu`/`directml` 和 `--bundle-models`，在 `windows-latest` 构建并隔离验收便携包后上传产物与 Release。
 
 ## 2026-12-16：架构硬化与可维护性全量改造（分支 `refactor/architecture-hardening`，已合入 `main` `9a5c357`）
 
