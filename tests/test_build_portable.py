@@ -37,6 +37,24 @@ class TestBuildPortableWin(unittest.TestCase):
                 content2 = f.read()
             self.assertEqual(content1, content2)
 
+    def test_default_backend_is_directml_and_workflow_matches(self):
+        self.assertEqual(bpw.parse_args([]).backend, "directml")
+        wf_path = os.path.join(ROOT, ".github", "workflows", "release.yml")
+        with open(wf_path, encoding="utf-8") as f:
+            wf_text = f.read()
+        self.assertRegex(wf_text, r'default:\s*"directml"')
+        self.assertIn('else { "directml" }', wf_text)
+
+        with tempfile.TemporaryDirectory(prefix=".tmp-bpw-dml-") as out_dir:
+            rc = bpw.main(["--version", "1.0.0", "--out", out_dir, "--skip-runtime"])
+            self.assertEqual(rc, 0)
+            zip_path = os.path.join(out_dir, "bookflow-v1.0.0-win64-directml.zip")
+            sums_path = os.path.join(out_dir, "SHA256SUMS.txt")
+            self.assertTrue(os.path.isfile(zip_path))
+            self.assertTrue(os.path.isfile(sums_path))
+            with open(sums_path, encoding="utf-8") as f:
+                self.assertIn("  bookflow-v1.0.0-win64-directml.zip", f.read())
+
     def test_skip_runtime_cli_builds_clean_zip_and_sha256(self):
         with tempfile.TemporaryDirectory(prefix=".tmp-bpw-out-") as out_dir:
             rc = bpw.main(["--version", "1.0.0", "--backend", "cpu", "--out", out_dir, "--skip-runtime"])
@@ -78,10 +96,25 @@ class TestBuildPortableWin(unittest.TestCase):
             ):
                 self.assertIn(prefix + must_have, names, f"zip 缺少必需文件 {must_have}")
             self.assertNotIn(prefix + "使用说明.txt", names, "旧简化版使用说明.txt 应已合并到 README.md")
+            self.assertNotIn(prefix + "AGENT_GUIDE.md", names, "AGENT_GUIDE.md 应在包内重命名为 agent.md")
+            self.assertNotIn(prefix + "AGENTS.md", names, "开发用 AGENTS.md 不得打进便携包")
+
+            # 使用者手册逐字节校验与防开发内容混入
+            with open(os.path.join(ROOT, "AGENT_GUIDE.md"), "rb") as f:
+                want_guide = f.read()
+            with zipfile.ZipFile(zip_path) as zf:
+                got_guide = zf.read(prefix + "agent.md")
+            self.assertEqual(got_guide, want_guide, "包内 agent.md 必须与仓库 AGENT_GUIDE.md 逐字节一致")
+            guide_text = got_guide.decode("utf-8")
+            for required_cmd in ("bookflow.py all", "bookflow.py doctor", "bookflow.py status",
+                                 "bookflow.py apply", "bookflow.env"):
+                self.assertIn(required_cmd, guide_text)
+            for dev_only in ("tests/run.py", "tools/diff_cov.py", "E:\\ocr-venv", "docs/HANDOFF.md"):
+                self.assertNotIn(dev_only, guide_text)
 
             for name in names:
                 rel = name[len(prefix):]
-                for forbidden in ("tests/", "tools/", ".git/", "runs/", "input/", "__pycache__/"):
+                for forbidden in ("tests/", "tools/", "docs/", ".git/", "runs/", "input/", "__pycache__/"):
                     self.assertFalse(rel.startswith(forbidden), f"zip 误打入禁止目录：{name}")
                 self.assertFalse(rel.endswith(".pyc"), f"zip 误打入字节码：{name}")
 

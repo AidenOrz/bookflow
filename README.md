@@ -2,7 +2,7 @@
 
 扫描版 PDF → 可跳转、可重排的 **EPUB 3.0** 电纸书。整条链路本地离线运行，不上传任何页面或文本，保护版权书籍隐私。
 
-> **AI Agent 请先阅读根目录 [agent.md](agent.md)**（包含环境识别、配置、CLI/JSON 契约、退出码、租约协议与排障速查）。
+> **AI Agent 使用说明**：绿色便携包请先阅读包根目录 `agent.md`；源码仓库请阅读根目录 [AGENT_GUIDE.md](AGENT_GUIDE.md)（打包便携包时自动重命名为 `agent.md`，不混入开发文档）。
 
 ---
 
@@ -19,13 +19,13 @@
 
 ## 方式一：Windows 绿色便携包（推荐普通读者，免安装）
 
-便携包已内置 **Python 3.13 运行时**、**Poppler（`pdftoppm` / `pdftotext` / `pdfinfo`）** 与 **RapidOCR / 版面分析依赖**，无需手动装 Python 或配置系统环境变量。
+便携包已内置 **Python 3.13 运行时**、**Poppler（`pdftoppm` / `pdftotext` / `pdfinfo`）** 与 **RapidOCR / 版面分析依赖**，默认启用 **DirectML**（支持 Windows 独显/核显加速，无可用 GPU 时自动回退 CPU），无需手动装 Python 或配置系统环境变量。
 
 ### 1. 下载与校验
-1. 从 GitHub Releases 或 Actions 产物下载 `bookflow-v1.0.0-win64-cpu.zip`（以及 `SHA256SUMS.txt`）。
+1. 从 GitHub Releases 或 Actions 产物下载 `bookflow-v1.0.0-win64-directml.zip`（以及 `SHA256SUMS.txt`；也可在 Actions 手动构建纯 `cpu` 版）。
 2. 可选完整性校验（PowerShell）：
    ```powershell
-   Get-FileHash .\bookflow-v1.0.0-win64-cpu.zip -Algorithm SHA256
+   Get-FileHash .\bookflow-v1.0.0-win64-directml.zip -Algorithm SHA256
    ```
    核对输出哈希与 `SHA256SUMS.txt` 中对应行一致。
 3. **解压到普通可写目录**（例如 `D:\Bookflow\`，尽量避免放进 `C:\Program Files\`；中文与空格路径均兼容）。
@@ -107,7 +107,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -X utf8 tests/run.py --gate                       # mypy + node --check + bench + fast
 & $py -X utf8 tests/run.py --all                        # 全量回归（含矩阵 / Hypothesis / E2E）
 & $py -X utf8 tools/diff_cov.py --base main --core -- --fast  # 增量与核心模块覆盖率
-& $py -X utf8 tools/build_portable_win.py --backend cpu --verify  # 构建 Windows 绿色便携包
+& $py -X utf8 tools/build_portable_win.py --verify              # 构建 Windows 绿色便携包（默认 directml，可选 --backend cpu）
 ```
 
 ---
@@ -160,12 +160,12 @@ MinerU（v4.x，标准档识别 + 版面分析）与默认 RapidOCR 依赖冲突
 
 | 路径 | 说明 |
 |---|---|
-| [agent.md](agent.md) | **AI Agent 首读手册与接口契约**（环境配置、CLI/JSON schema、退出码、租约与 FAQ） |
-| [AGENTS.md](AGENTS.md) | 项目级开发、修复与强测试规则（面向源码协作） |
+| [AGENT_GUIDE.md](AGENT_GUIDE.md) | **面向使用者的 AI Agent 操作手册**（环境配置、全流程与校对命令、FAQ；打包时重命名为便携包根目录 `agent.md`） |
+| [AGENTS.md](AGENTS.md) | 项目级开发、修复与强测试规则（面向源码协作，不打进便携包） |
+| [docs/AGENT_CONTRACT.md](docs/AGENT_CONTRACT.md) | 开发用完整接口契约与测试基准（JSON schema、退出码、租约、WebUI API，不打进便携包） |
 | [webui/API.md](webui/API.md) | WebUI 前后端接口契约（冻结） |
 | [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | 依赖与解释器清单（唯一事实源） |
 | [docs/architecture.md](docs/architecture.md) | 系统目标、边界、模块清单与数据契约 |
-| [docs/README.md](docs/README.md) | 深入命令参考、实测数据与已知限制 |
 | [docs/HANDOFF.md](docs/HANDOFF.md) | 当前进度与版本交接记录 |
 | [docs/MEMORY.md](docs/MEMORY.md) | 长期工程铁律与踩坑速查 |
 | [PROMPTS.md](PROMPTS.md) | 分级裁决策略与提示词（L0–L3） |

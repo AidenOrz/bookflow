@@ -1,6 +1,6 @@
 # ENVIRONMENT — 依赖、解释器与自检
 
-> 这份文件是**环境依赖的唯一事实源**。README、AGENTS.md、agent.md、MEMORY.md 里谈到依赖时
+> 这份文件是**环境依赖的唯一事实源**。README、AGENTS.md、AGENT_CONTRACT.md、MEMORY.md 里谈到依赖时
 > 只写一句指向这里，不各写一套——已经有过两处说法互相矛盾（一处说"别用 PATH 上的
 > anaconda"，另一处示例却直接把 `$py` 设成 `python`）。
 >
@@ -103,7 +103,7 @@ Get-Command pdftoppm      # E:\misaka\poppler\poppler-26.09.0\Library\bin\pdftop
 
 注意**只有必经阶段**（`render` / `ocr` / `md` / `audit` / `epub`）的依赖缺失才值得停手。
 `layout` / `textlayer` / `verify` 是可选增强，缺依赖最多是少一道保险，书照样出——
-这条语义与 `status` 的 `ESSENTIAL` 同源，见 [../agent.md](../agent.md) §2.1。
+这条语义与 `status` 的 `ESSENTIAL` 同源，见 [AGENT_CONTRACT.md](AGENT_CONTRACT.md) §2.1。
 
 退出码：`0` 必需依赖齐全 ｜ `3` 缺必需项 ｜ `1` 参数错。
 
