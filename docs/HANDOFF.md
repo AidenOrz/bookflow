@@ -2,6 +2,17 @@
 
 更新时间：2026-12-22
 
+## 2026-12-22（四续）：修复单候选 QA 条目错误划线与空 B 候选误判
+
+1. **修复差异与分组（`webui/views.py`、`make_table.py`）**：
+   - `views._diff_of()` 在 `A` 或 `B` 任一侧为空时返回 `[]`，避免对 QA 低置信/可疑短行（`B=""`）生成覆盖整行的伪 `delete` 差异导致全文被划删除线；双侧非空的局部删字仍保留精确 `delete` 高亮。
+   - `make_table.group_of()` 对单侧为空条目归并至 `QA 低置信行` / `QA 可疑短行` / `待人工核对（无建议）` / `待人工核对（无原文）`；`highlight()` 与 `row_of()` 不再输出 `【原文】` 与 `目录→∅`。
+2. **前后端防空 B 误判与统计过滤（`decisions_core/collab.py`、`make_table.py`、`webui/static/js/proofread/*`、`view-proofread.css`）**：
+   - `collab._apply_updates_in_memory()` 与 `make_table.merge_into()` 拦截空 `B` 条目判 `B`；`collab_stats()` 将单侧条目排除出 `high_freq_groups`。
+   - 前端 `diff.js` 导出 `hasCandidateB()` / `shouldHighlightDiff()`；`decide.js` / `evidence.js` 对无 `B` 候选隐藏空白 B 框、保留说明文案、禁用「采用 B」并隐藏无有效 B 项的「整组采用 B」；`proofread.js` 快捷键 `judge("B")` 与 `adoptWholeGroup("B")` 同步拦截。
+   - `view-proofread.css` 补齐 `.pr-btn:disabled` 禁用态样式及网格 `.pr-grid-text mark.d-delete` 删除线样式。
+3. **文档与回归测试**：同步 `webui/API.md`，新增 `tests/test_webui.py`、`tests/test_make_table.py`、`tests/test_webui_js.py` 回归用例。
+
 ## 2026-12-22（再再续）：修复 MinerU 空白页 `KeyError: 'blocks'` 与阶段误跳变
 
 1. **修复 `run_mineru.py` 解析空白页崩溃**：

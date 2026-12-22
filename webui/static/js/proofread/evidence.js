@@ -1,7 +1,7 @@
 // 校对页中栏：原页证据图（单条精校与网格快扫）渲染。
 import { el, clear, fmt, toast } from "../ui.js";
 import { pageUrl, cropUrl } from "../api.js";
-import { VERDICT_LABEL, renderDiffSide, plainSide, engineCaption } from "./diff.js";
+import { VERDICT_LABEL, renderDiffSide, plainSide, engineCaption, hasCandidateB, shouldHighlightDiff } from "./diff.js";
 
 export const GRID_PREFS_KEY = "bookflow.proofread.gridPrefs.v1";
 
@@ -401,6 +401,8 @@ export function renderGridEvidence(ctx) {
       );
     }
 
+    const hasB = hasCandidateB(it);
+    const showDiff = shouldHighlightDiff(it);
     let bodyLines = [];
     if (it.unlocated) {
       bodyLines = [
@@ -415,17 +417,28 @@ export function renderGridEvidence(ctx) {
             )
           : null
       ].filter(Boolean);
-    } else {
+    } else if (hasB) {
       bodyLines = [
         el("div", { class: "pr-grid-line" },
           el("span", { class: "pr-grid-side", text: "A" }),
           el("span", { class: "pr-grid-text" },
-            Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "a", it.A) : plainSide(it.A))
+            showDiff ? renderDiffSide(it.diff, "a", it.A) : plainSide(it.A))
         ),
         el("div", { class: "pr-grid-line" },
           el("span", { class: "pr-grid-side", text: "B" }),
           el("span", { class: "pr-grid-text" },
-            Array.isArray(it.diff) && it.diff.length ? renderDiffSide(it.diff, "b", it.B) : plainSide(it.B))
+            showDiff ? renderDiffSide(it.diff, "b", it.B) : plainSide(it.B))
+        )
+      ];
+    } else {
+      bodyLines = [
+        el("div", { class: "pr-grid-line" },
+          el("span", { class: "pr-grid-side", text: "A" }),
+          el("span", { class: "pr-grid-text" }, plainSide(it.A))
+        ),
+        el("div", { class: "pr-grid-line" },
+          el("span", { class: "pr-grid-side", text: "注" }),
+          el("span", { class: "pr-grid-text muted", text: it.note || "无 B 候选，请核对 A 或点「精校」改写" })
         )
       ];
     }
@@ -440,6 +453,10 @@ export function renderGridEvidence(ctx) {
         toast("该条目需在单条精校中整行确认", "warn");
         return;
       }
+      if (v === "B" && !hasB) {
+        toast("这一条没有 B 候选，请选 A 保留原文或点「精校」改写", "warn");
+        return;
+      }
       local.set(it.key, { verdict: v, replacement: null });
       paintBadge();
       ctx.refreshProgress();
@@ -447,7 +464,7 @@ export function renderGridEvidence(ctx) {
 
     const actRow = el("div", { class: "pr-grid-actions" },
       el("button", { class: "btn btn-sm", type: "button", disabled: lockAB, onclick: () => quickSet("A") }, "A"),
-      el("button", { class: "btn btn-sm", type: "button", disabled: lockAB, onclick: () => quickSet("B") }, "B"),
+      el("button", { class: "btn btn-sm", type: "button", disabled: lockAB || !hasB, title: !hasB ? "本条无 B 候选" : "", onclick: () => quickSet("B") }, "B"),
       el("button", { class: "btn btn-sm btn-ghost", type: "button", disabled: !!it.unlocated, onclick: () => quickSet("?") }, "跳过"),
       el("span", { class: "spacer" }),
       el("button", {

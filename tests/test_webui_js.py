@@ -42,7 +42,7 @@ import { stripRolePrefixes, cleanActorName, parseLegacyActor,
          resolveEvidenceView,
          normalizeGridPrefs, gridStyleOf, activeGridPresetId,
          remapGridPage } from %(mod)s;
-import { engineCaption } from %(diffMod)s;
+import { engineCaption, hasCandidateB, shouldHighlightDiff } from %(diffMod)s;
 import { padPageName } from %(galleryMod)s;
 import { taskHash } from %(outputMod)s;
 
@@ -67,6 +67,7 @@ const out = {
   gridRemap: %(gridRemapJs)s.map((t) => remapGridPage(t[0], t[1], t[2], t[3])),
   evFallback: %(evFallbackJs)s.map((t) => resolveEvidenceView(t[0], t[1])),
   engineCaps: %(engineCapJs)s.map((d) => engineCaption(d)),
+  singleCand: %(singleCandJs)s.map((it) => ({ hasB: hasCandidateB(it), showDiff: shouldHighlightDiff(it) })),
   padPages: %(padPagesJs)s.map((p) => padPageName(p)),
   taskHashes: %(taskHashesJs)s.map((t) => taskHash(t[0], t[1]))
 };
@@ -163,6 +164,12 @@ def _probe():
                 {"source": {"a": "ocr_mineru", "b": ""}},
                 {"source": {"a": "ocr_fix", "b": "ocr_tess"}},
                 {"source": {}},
+            ], ensure_ascii=False),
+            "singleCandJs": json.dumps([
+                {"A": "目录", "B": "", "diff": [{"op": "delete", "i1": 0, "i2": 2}]},
+                {"A": "它是很对的", "B": "它是对的", "diff": [{"op": "delete", "i1": 2, "i2": 3}]},
+                {"A": "", "B": "新行", "diff": [{"op": "insert", "j1": 0, "j2": 2}]},
+                {"A": "原文", "B": "建议", "diff": []},
             ], ensure_ascii=False),
             "padPagesJs": json.dumps([1, 15, 120, 0, None, "abc"]),
             "taskHashesJs": json.dumps([
@@ -395,6 +402,15 @@ class TestGridSizePrefs(unittest.TestCase):
             "来源 ocr_mineru",
             "A 侧 ocr_fix ｜ B 侧 ocr_tess",
             "",
+        ])
+
+    def test_single_candidate_diff_guard_matrix(self):
+        """单候选（空 B 或空 A）即使残留 diff 也不得高亮划线；双候选局部删字正常高亮。"""
+        self.assertEqual(_probe()["singleCand"], [
+            {"hasB": False, "showDiff": False},
+            {"hasB": True, "showDiff": True},
+            {"hasB": True, "showDiff": False},
+            {"hasB": True, "showDiff": False},
         ])
 
     def test_output_submodule_pure_helpers(self):

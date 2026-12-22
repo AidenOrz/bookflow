@@ -12,6 +12,16 @@ export function opClass(op) {
   return "d-equal";
 }
 
+export function hasCandidateB(item) {
+  return !!(item && typeof item.B === "string" && item.B.length > 0);
+}
+
+export function shouldHighlightDiff(item) {
+  return !!(item && typeof item.A === "string" && item.A.length > 0
+    && hasCandidateB(item)
+    && Array.isArray(item.diff) && item.diff.length > 0);
+}
+
 // 渲染一侧**完整文本**，并把差异区间高亮。
 // 注意：后端 diff[] 只带差异片段（i1/i2 是它在 A 里的下标，j1/j2 是 B 里的），
 // 不含中间的相同文字。所以不能「只渲染 diff」——那样一行只显示被换掉的那个字

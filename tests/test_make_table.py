@@ -103,6 +103,38 @@ class TestRenderParse(unittest.TestCase):
         self.assertEqual(len(mt.parse(mt.render(both, only="noise"))[0]), 1)
         self.assertEqual(len(mt.parse(mt.render(both, only="all"))[0]), 2)
 
+    def test_single_side_empty_b_grouping_highlight_and_merge_guard(self):
+        """单侧为空（如 QA 短行/低置信行）不产出碎片 X→∅、不整行包【】，
+        且回读时若人工误填 verdict=B 必须拦截报错。"""
+        short_e = ent(5, 573.8, "目录", "", note="QA 可疑短行(目录)：请看图核对，保留选 A 或人工改写选 C")
+        low_e = ent(6, 120.0, "輩", "", note="QA 低置信行(0.53 輩)：请看图核对，保留选 A 或人工改写选 C")
+        plain_e = ent(7, 130.0, "孤立行", "", note="无建议")
+        no_a_e = ent(8, 140.0, "", "补充行", note="无原文")
+
+        self.assertEqual(mt.group_of(short_e), "QA 可疑短行")
+        self.assertEqual(mt.group_of(low_e), "QA 低置信行")
+        self.assertEqual(mt.group_of(plain_e), "待人工核对（无建议）")
+        self.assertEqual(mt.group_of(no_a_e), "待人工核对（无原文）")
+        self.assertEqual(mt.highlight("目录", ""), "目录")
+        self.assertNotIn("【", mt.highlight("目录", ""))
+        self.assertNotIn("目录→∅", mt.row_of(short_e))
+        self.assertIn("仅核对原文", mt.row_of(short_e))
+
+        doc = doc_of(short_e, low_e)
+        md = mt.render(doc, only="all")
+        self.assertNotIn("目录→∅", md)
+        self.assertNotIn("【目录】", md)
+        rows, parse_errs = mt.parse(md)
+        self.assertEqual(parse_errs, [])
+        self.assertEqual(len(rows), 2)
+
+        # 回读强行填 B 必须返回错误且不修改条目
+        got = mt.merge_into(doc, [{"key": short_e["key"], "verdict": "B", "y0": 573.8, "replacement": None}])
+        self.assertEqual(len(got), 3)
+        self.assertEqual(got[0], 0)
+        self.assertTrue(any("B 候选" in msg for msg in got[2]), got[2])
+        self.assertEqual(doc["decisions"][0]["verdict"], "?")
+
 
 class TestGroupVerdict(unittest.TestCase):
 

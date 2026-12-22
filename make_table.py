@@ -93,8 +93,24 @@ def classify(e):
     return "noise"
 
 
+def _single_side_group(e):
+    """单侧为空的待核对条目分组名（如 QA 低置信/可疑短行），避免产出碎片化的 X→∅。"""
+    a_text = e.get("A") or ""
+    b_text = e.get("B") or ""
+    if a_text and not b_text:
+        note = e.get("note") or ""
+        if "QA 低置信行" in note:
+            return "QA 低置信行"
+        if "QA 可疑短行" in note:
+            return "QA 可疑短行"
+        return "待人工核对（无建议）"
+    if not a_text and b_text:
+        return "待人工核对（无原文）"
+    return ""
+
+
 def group_of(e):
-    """分组键：优先用 note 里记的**词对**，没有才退回差异段。
+    """分组键：优先用 note 里记的**词对**，其次处理单侧核对项，没有才退回差异段。
 
     为什么优先 note：跨行条目（p-287）的 A/B 差异段只有一个「人→入」，
     但语义是「人狱→入狱」；按差异段分组会把它和「介人→介入」混成一组，
@@ -103,6 +119,9 @@ def group_of(e):
     s = _suggestion_of(e)
     if s:
         return s
+    single = _single_side_group(e)
+    if single:
+        return single
     ss = segs(e.get("A"), e.get("B"))
     return ",".join("%s→%s" % (a or EMPTY, b or EMPTY) for a, b in ss) or "（无差异）"
 
@@ -160,6 +179,11 @@ def highlight(A, B, maxlen=WIDE):
     find() 会指到第一个，把标记打在正确位置之前的字上。
     """
     A, B = A or "", B or ""
+    if not A or not B:
+        s = A
+        if len(s) > maxlen:
+            s = s[: maxlen - 8] + "……" + s[-6:]
+        return esc(s)
     sm = SequenceMatcher(None, A, B, autojunk=False)
     out, last = [], 0
     for tag, i1, i2, _j1, _j2 in sm.get_opcodes():
@@ -220,8 +244,13 @@ def row_of(e, ctx=None, sug=None):
         # 与 group_of 同口径：note 里记了词对就用它（跨行条目的差异段只是半个词）
         sug = _suggestion_of(e)
         if not sug:
-            ss = segs(e.get("A"), e.get("B"))
-            sug = "；".join("%s→%s" % (a or EMPTY, b or EMPTY) for a, b in ss)
+            a_text = e.get("A") or ""
+            b_text = e.get("B") or ""
+            if a_text and not b_text:
+                sug = "仅核对原文（无 B 建议）"
+            else:
+                ss = segs(a_text, b_text)
+                sug = "；".join("%s→%s" % (a or EMPTY, b or EMPTY) for a, b in ss)
     y0 = e.get("y0")
     return "| `%s` | %s | %s | %s | %s |  |  |" % (
         e.get("key") or "?",
@@ -430,6 +459,10 @@ def merge_into(doc, rows):
             errors.append("键 %s：判定 %s 需要回填，但这一条还没有「行 y0」"
                           "（翻原书找到含错字的那一行，把它的真实 y0 填进「行 y0」列）"
                           % (r["key"], r["verdict"]))
+            continue
+        if r["verdict"] == "B" and not (e.get("B") or ""):
+            errors.append("键 %s：该条目没有 B 候选，不能判为 B（请选 A 保留原文或 C 自行输入）"
+                          % r["key"])
             continue
         if e.get("verdict") == r["verdict"] and e.get("replacement") == r["replacement"]:
             continue                      # 没改就别动 status，保住幂等

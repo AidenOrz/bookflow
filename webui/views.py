@@ -63,16 +63,24 @@ def _lease_conflict_of(run_root, token):
 
 
 def _diff_of(A, B):
-    """字符级差异段（opcode 口径，前端照它渲染高亮，不再自己算）。"""
+    """字符级差异段（opcode 口径，前端照它渲染高亮，不再自己算）。
+
+    任一侧为空（如 QA 低置信/可疑短行无 B 候选）时返回空数组，避免
+    SequenceMatcher 生成覆盖整行的伪 delete/insert 导致候选全文被划删除线。
+    """
+    a_text = A or ""
+    b_text = B or ""
+    if not a_text or not b_text:
+        return []
     from difflib import SequenceMatcher
-    sm = SequenceMatcher(None, A or "", B or "", autojunk=False)
+    sm = SequenceMatcher(None, a_text, b_text, autojunk=False)
     out = []
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
             continue
         out.append({"op": "replace" if (tag == "replace") else
                     ("delete" if tag == "delete" else "insert"),
-                    "a": (A or "")[i1:i2], "b": (B or "")[j1:j2],
+                    "a": a_text[i1:i2], "b": b_text[j1:j2],
                     "i1": i1, "i2": i2, "j1": j1, "j2": j2})
     return out
 
