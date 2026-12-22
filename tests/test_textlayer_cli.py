@@ -334,6 +334,60 @@ class TestPageFiltering(unittest.TestCase):
         n = bookflow.copy_usable_pages(raw, dst, include_empty=True)
         self.assertEqual(n, 2)
 
+    def test_page_image_index_supports_tiered_layout_and_padding(self):
+        """P0 #1: 分层布局 <run>/work/pages 含 2 位 / 4 位页名时，page_image_index(work) 必须返回真实映射。"""
+        import paths as _paths
+        for pad, sample_no in ((2, 17), (4, 1005)):
+            with self.subTest(pad=pad):
+                run_root = mk_work()
+                self.addCleanup(shutil.rmtree, run_root, True)
+                _paths.ensure_tiered(run_root)
+                pdir = _paths.pages_dir(run_root, create=True)
+                fmt = "p-%0" + str(pad) + "d.png"
+                open(os.path.join(pdir, fmt % 1), "wb").close()
+                open(os.path.join(pdir, fmt % sample_no), "wb").close()
+                idx = bookflow.page_image_index(run_root)
+                self.assertEqual(idx, {1: fmt % 1, sample_no: fmt % sample_no})
+                raw = _paths.ocr_dir(run_root, bookflow.TEXTLAYER_RAW_DIR, create=True)
+                dst = _paths.ocr_dir(run_root, bookflow.TEXTLAYER_DIR, create=True)
+                write_page(raw, "p-001.png", cjk(300))
+                write_page(raw, "p-%03d.png" % sample_no, cjk(300))
+                bookflow.copy_usable_pages(raw, dst, index=idx)
+                self.assertTrue(os.path.exists(os.path.join(dst, (fmt % 1) + ".json")))
+                self.assertTrue(os.path.exists(os.path.join(dst, (fmt % sample_no) + ".json")))
+                # 下游交集检查：ocr_fix 若按 pdftoppm 同名落盘，disagree 必须能配对成功
+                ocr_fix = _paths.ocr_dir(run_root, "ocr_fix", create=True)
+                write_page(ocr_fix, fmt % 1, cjk(300))
+                write_page(ocr_fix, fmt % sample_no, cjk(300))
+                self.assertEqual(set(os.listdir(dst)) & set(os.listdir(ocr_fix)),
+                                 {(fmt % 1) + ".json", (fmt % sample_no) + ".json"})
+
+    def test_copy_usable_pages_prunes_stale_empty_stubs_for_backfill(self):
+        """P0 #2: 先 only 写出空页，再切 verify --force 时必须清掉空桩，让 complete_textlayer 补齐。"""
+        raw = os.path.join(self.work, bookflow.TEXTLAYER_RAW_DIR)
+        dst = os.path.join(self.work, bookflow.TEXTLAYER_DIR)
+        ocr_fix = os.path.join(self.work, "ocr_fix")
+        write_page(raw, "p-001.png", cjk(300))
+        write_page(raw, "p-002.png", "")
+        write_page(ocr_fix, "p-002.png", cjk(260))
+
+        # 先以 only 模式写出空页
+        self.assertEqual(bookflow.copy_usable_pages(raw, dst, overwrite=True, include_empty=True), 2)
+        self.assertTrue(os.path.exists(os.path.join(dst, "p-002.png.json")))
+
+        # 切回 verify --force（overwrite=True, include_empty=False）：旧空桩必须被删
+        self.assertEqual(bookflow.copy_usable_pages(raw, dst, overwrite=True, include_empty=False), 1)
+        self.assertFalse(os.path.exists(os.path.join(dst, "p-002.png.json")))
+
+        # 下游穿透：complete_textlayer 能够补回第 2 页正文
+        self.assertEqual(bookflow.complete_textlayer(self.work, "ocr_fix"), 1)
+        doc2 = jsonio.read(os.path.join(dst, "p-002.png.json"))
+        self.assertTrue(doc2["lines"])
+
+        # 混合态：overwrite=False 时必须保留已补齐的页
+        self.assertEqual(bookflow.copy_usable_pages(raw, dst, overwrite=False, include_empty=False), 2)
+        self.assertTrue(os.path.exists(os.path.join(dst, "p-002.png.json")))
+
 
 # ---------------------------------------------------------------------------
 # 渲染与选源的完整性（非空 != 完整）

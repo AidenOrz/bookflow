@@ -181,12 +181,13 @@ def read(path: str) -> dict[str, Any]:
 
 
 def _decision_signature(doc):
-    """只比较「人能看到的内容」：每条 key/verdict/replacement/status。
+    """只比较「人能看到的内容」：每条 key/A/B/verdict/replacement/status。
 
     用来判断这次写盘是不是**真的有变化**。不能整份比 JSON——note/level 这类字段
     由生成端刷新时本来就会变，那不算「有人改过」。
     """
-    return [(e.get("key"), e.get("verdict"), e.get("replacement"), e.get("status"))
+    return [(e.get("key"), e.get("A"), e.get("B"),
+             e.get("verdict"), e.get("replacement"), e.get("status"))
             for e in (doc.get("decisions") or [])]
 
 

@@ -2,6 +2,19 @@
 
 更新时间：2026-12-23
 
+## 2026-12-23（续）：修复核心后端 P0/P1 数据一致性、并发锁与版面缺陷
+
+- **P0 后端修复（`page_id.py`、`bookflow_lib/textlayer_ops.py`、`bookflow_lib/stages.py`）**：
+  - `page_id.page_image_index(work)` 改走 `paths.pages_dir(work)`，修复分层布局 `<run>/work/pages` 下 `<100`/`>=1000` 页 PDF 的 `verify` 阶段静默 0 页比对。
+  - `textlayer_ops.copy_usable_pages()` 将 `keep.add(name)` 移至 `overwrite=False` 分支与 `page_has_text` 过滤之后，避免 `--text-layer only` 切回 `--text-layer verify --force` 时旧空桩阻塞 `complete_textlayer` 补页。
+  - `stages._restore_apply_args()` 补齐 `clean_typography` 恢复逻辑（显式 `--no-clean-typography` 优先），修复 `apply --then md,epub` 静默覆盖关闭排版清洗设置。
+- **P1 后端修复（`disagree.py`、`layout/__init__.py`、`decisions_core/{sources,rules,store}.py`、`apply_decisions.py`、`jsonio.py`、`make_table.py`、`tools/split_disagree.py`、`bookflow_lib/stages.py`）**：
+  - `disagree._page_candidates()` 在外文 2 词合并/拆分前校验两词间隙仅含空白或连字符，防止吞掉中间中文夹注（如 `self（自我）image`）。
+  - `layout/__init__.py` 在星号注接管页时先收集被移出圈号注 ID，并同步清理相邻页 `subs` 中所有悬空跨页圈号引用，消除 `FN_NO_DEF`。
+  - `decisions_core/sources.py`（`from_audit` / `from_fix_candidates`）与 `decisions_core/rules.py`（`scope="book"`）修复同页同 `y0` 多框碰撞，并在 `preview_rule(..., include_judged=True)` 下跳过 `is_invalid(e)` 条目。
+  - `apply_decisions.writeback()` 在锁内回写前核对磁盘 `verdict`/`replacement` 是否仍与快照一致，防并发改判被误标 `applied`；`decisions_core/store._decision_signature()` 纳入 `A`/`B`；`jsonio.py` 临时文件名改用 PID+TID 并在异常时清理；为 `stage_verify`、`stage_decisions --merge`、`make_table --import`、`tools/split_disagree.prune_pending` 补齐 `dec.locked()`。
+- **回归测试**：在 `tests/test_textlayer_cli.py`、`tests/test_stage_run.py`、`tests/test_toc_and_note_binding.py`、`tests/test_cli_unify_and_fastfix.py`、`tests/test_decisions.py` 补充全部 8 处修复的 2×2 边界、并发与下游穿透用例。
+
 ## 2026-12-23：修复校对页「选 A / 选 B」丢改动状态与 WebUI 并发/样式缺陷
 
 - **校对页状态丢失全链路修复（`webui/static/js/proofread.js`、`proofread/evidence.js`、`settings.js`、`main.js`）**：

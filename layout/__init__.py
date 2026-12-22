@@ -319,11 +319,24 @@ def build(src=None, meta=None):
         # 星号通道接管这些页。extract_notes 把同一页注区合成了**一整条**无注号
         # 条目，留着会和星号切分出的注重复落盘（实测 83+75=158 条，同一条注
         # 出现两遍）。这些页只保留星号版本。
+        removed_ids = {
+            it["id"]
+            for pi in star_notes
+            for it in (notes.get(pi) or [])
+            if it.get("id")
+        }
         for pi in star_notes:
             notes.pop(pi, None)
             orphan.pop(pi, None)
-        for key in [k for k in subs if k[0] in star_notes]:
-            del subs[key]
+        for key in list(subs.keys()):
+            if key[0] in star_notes:
+                del subs[key]
+            elif removed_ids:
+                kept = [x for x in subs[key] if x[2] not in removed_ids]
+                if kept:
+                    subs[key] = kept
+                else:
+                    del subs[key]
         # 两个通道都从 fn1 开始编号，混排时只重排冲突的星号引用。
         ids = {it["id"] for group in notes.values() for it in group}
         seq = max([sum(map(len, star_notes.values()))] + [int(n[2:]) for n in ids])

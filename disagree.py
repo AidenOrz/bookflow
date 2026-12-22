@@ -337,24 +337,28 @@ def _page_candidates(la, lb, dic, stats=None):
             while ai < i2 and bj < j2:
                 # 优先检查 2 词合并（A 拆分、B 粘连）
                 if ai + 1 < i2 and wpos_a[ai][0] == wpos_a[ai + 1][0]:
-                    joined_a = wa[ai] + wa[ai + 1]
-                    sim_21 = SequenceMatcher(None, joined_a, wb[bj], autojunk=False).ratio()
-                    sim_11 = SequenceMatcher(None, wa[ai], wb[bj], autojunk=False).ratio()
-                    if sim_21 >= 0.85 and sim_21 > sim_11 + 0.1:
-                        pairs_t.append((ai, ai + 2, bj, bj + 1))
-                        ai += 2
-                        bj += 1
-                        continue
+                    between_a = (la[wpos_a[ai][0]].get("t") or "")[wpos_a[ai][2]:wpos_a[ai + 1][1]]
+                    if re.fullmatch(r"[\s\-‐‑–—]*", between_a):
+                        joined_a = wa[ai] + wa[ai + 1]
+                        sim_21 = SequenceMatcher(None, joined_a, wb[bj], autojunk=False).ratio()
+                        sim_11 = SequenceMatcher(None, wa[ai], wb[bj], autojunk=False).ratio()
+                        if sim_21 >= 0.85 and sim_21 > sim_11 + 0.1:
+                            pairs_t.append((ai, ai + 2, bj, bj + 1))
+                            ai += 2
+                            bj += 1
+                            continue
                 # 优先检查 2 词拆分（A 粘连、B 拆分）
                 if bj + 1 < j2 and wpos_b[bj][0] == wpos_b[bj + 1][0]:
-                    joined_b = wb[bj] + wb[bj + 1]
-                    sim_12 = SequenceMatcher(None, wa[ai], joined_b, autojunk=False).ratio()
-                    sim_11 = SequenceMatcher(None, wa[ai], wb[bj], autojunk=False).ratio()
-                    if sim_12 >= 0.85 and sim_12 > sim_11 + 0.1:
-                        pairs_t.append((ai, ai + 1, bj, bj + 2))
-                        ai += 1
-                        bj += 2
-                        continue
+                    between_b = (lb[wpos_b[bj][0]].get("t") or "")[wpos_b[bj][2]:wpos_b[bj + 1][1]]
+                    if re.fullmatch(r"[\s\-‐‑–—]*", between_b):
+                        joined_b = wb[bj] + wb[bj + 1]
+                        sim_12 = SequenceMatcher(None, wa[ai], joined_b, autojunk=False).ratio()
+                        sim_11 = SequenceMatcher(None, wa[ai], wb[bj], autojunk=False).ratio()
+                        if sim_12 >= 0.85 and sim_12 > sim_11 + 0.1:
+                            pairs_t.append((ai, ai + 1, bj, bj + 2))
+                            ai += 1
+                            bj += 2
+                            continue
                 # 一对一词级替换
                 pairs_t.append((ai, ai + 1, bj, bj + 1))
                 ai += 1

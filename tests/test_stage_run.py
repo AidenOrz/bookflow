@@ -961,5 +961,58 @@ class TestSubprocessHandling(unittest.TestCase):
         bookflow.kill_tree(None)
 
 
+class TestRestoreApplyArgsCleanTypography(_TmpCase):
+    """P0 #3: _restore_apply_args 必须恢复 clean_typography 并在 apply --then md 中透传。"""
+
+    def test_clean_typography_matrix(self):
+        from bookflow_lib import stages
+
+        cases = [
+            # (manifest 值是否存在, manifest 值, base_args 值, 期望结果)
+            (True, False, True, False),
+            (True, True, False, False),
+            (True, True, True, True),
+            (False, None, True, True),
+            (False, None, False, False),
+        ]
+        for idx, (has_mp, mp_val, base_val, want) in enumerate(cases):
+            with self.subTest(has_mp=has_mp, mp_val=mp_val, base_val=base_val):
+                root = self.run_root("ct-%d" % idx)
+                if has_mp:
+                    mf.set_params(root, clean_typography=mp_val)
+                base_a = bookflow.build_args(work=root, clean_typography=base_val)
+                got = stages._restore_apply_args(root, base_a)
+                self.assertEqual(got["clean_typography"], want)
+
+    def test_stage_apply_then_md_preserves_no_clean_typography(self):
+        from bookflow_lib import stages
+
+        root = self.run_root("ct-then")
+        ocr_d = paths.ocr_dir(root, "ocr_fix", create=True)
+        jsonio.write(os.path.join(ocr_d, "p-001.png.json"), {
+            "name": "p-001.png", "w": 800, "h": 1200,
+            "lines": [{"x0": 80, "y0": 100.0, "x1": 700, "y1": 140.0, "t": "你好 世界", "s": 0.99}],
+        })
+        mf.set_params(root, clean_typography=False, text_layer="off")
+        dp = paths.decisions_path(root)
+        dec.write(dp, dec.merge([]))
+        seen_cmds = []
+
+        def fake_sh(cmd):
+            seen_cmds.append(list(cmd))
+
+        a = bookflow.build_args(work=root, do_apply=True, then="md", src="ocr_fix")
+        with mock.patch.object(stages, "sh", side_effect=fake_sh), \
+                mock.patch.object(bookflow, "sh", side_effect=fake_sh), \
+                mock.patch.object(stages, "sh_capture", return_value=(0, "将应用 0 / 已应用 0 / 找不到 0")), \
+                mock.patch.object(bookflow, "sh_capture", return_value=(0, "将应用 0 / 已应用 0 / 找不到 0")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            stages.stage_apply(a)
+        md_cmds = [c for c in seen_cmds if any("make_md.py" in str(x) for x in c)]
+        self.assertEqual(len(md_cmds), 1)
+        self.assertIn("--no-clean-typography", md_cmds[0])
+        self.assertIs(mf.read(root)["params"]["clean_typography"], False)
+
+
 if __name__ == "__main__":
     unittest.main()

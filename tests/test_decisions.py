@@ -1525,5 +1525,116 @@ class TestMergeKeepStatus(unittest.TestCase):
         self.assertEqual(keys, {"p-001.png@100", "p-002.png@200"})
 
 
+class TestRuleInvalidAndConcurrencyFixes(unittest.TestCase):
+    """P1 #9b (invalid 过滤) 与 P1 #10 (writeback 并发核对 / A,B 签名 / jsonio 并发写)。"""
+
+    def test_preview_and_apply_rule_include_judged_skips_invalid(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-dec-inv-") as d:
+            dp = os.path.join(d, "decisions.json")
+            ocr_d = os.path.join(d, "ocr")
+            os.makedirs(ocr_d, exist_ok=True)
+            jsonio.write(os.path.join(ocr_d, "p-001.png.json"), {
+                "name": "p-001.png", "w": 800, "h": 1200,
+                "lines": [
+                    {"x0": 0, "y0": 100.0, "x1": 500, "y1": 130.0, "t": "这里已经失效", "s": 0.99},
+                    {"x0": 0, "y0": 200.0, "x1": 500, "y1": 230.0, "t": "这里已经确认", "s": 0.99},
+                ],
+            })
+            e_inv = dec.make_decision("p-001.png", 100.0, A="这里已经失效", B="这里己经失效",
+                                      verdict="?", status="invalid")
+            e_ok = dec.make_decision("p-001.png", 200.0, A="这里已经确认", B="这里己经确认",
+                                     verdict="A", status="pending")
+            doc = dec.write(dp, dec.merge([e_inv, e_ok]))
+            rev = dec.revision_of(doc)
+
+            for sc in ("decisions", "book"):
+                with self.subTest(scope=sc):
+                    prev = dec.preview_rule(dec.read(dp), r"已经", "己经",
+                                            include_judged=True, scope=sc, ocr_dir=ocr_d)
+                    self.assertTrue(prev["ok"], prev)
+                    self.assertEqual(prev["skipped_reasons"].get("invalid"), 1)
+                    self.assertEqual([it["key"] for it in prev["items"]], ["p-001.png@200"])
+
+            res = dec.apply_rule(dp, r"已经", "己经", rev, include_judged=True,
+                                 scope="decisions", actor="rule:l2")
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["changed"], 1)
+            by_k = {e["key"]: e for e in dec.read(dp)["decisions"]}
+            self.assertEqual(by_k["p-001.png@100"]["status"], "invalid")
+            self.assertEqual(by_k["p-001.png@200"]["verdict"], "B")
+
+    def test_writeback_skips_concurrently_rejudged_entry(self):
+        import apply_decisions as ad
+
+        with tempfile.TemporaryDirectory(prefix=".tmp-wb-race-") as d:
+            dp = os.path.join(d, "decisions.json")
+            e1 = dec.make_decision("p-001.png", 100.0, A="原文一", B="新文一", verdict="B", status="pending")
+            e2 = dec.make_decision("p-001.png", 200.0, A="原文二", B="新文二", verdict="B", status="pending")
+            snap = dec.write(dp, dec.merge([e1, e2]))
+
+            # 模拟回填执行期间，磁盘上的 e1 被并发改判为 C（新 replacement）
+            disk = dec.read(dp)
+            disk["decisions"][0]["verdict"] = "C"
+            disk["decisions"][0]["replacement"] = "人工终稿一"
+            dec.write(dp, disk)
+
+            items = [
+                {"entry": snap["decisions"][0], "kind": "apply"},
+                {"entry": snap["decisions"][1], "kind": "apply"},
+            ]
+            ad.writeback(snap, items, dp)
+            after = {e["key"]: e for e in dec.read(dp)["decisions"]}
+            self.assertEqual(after["p-001.png@100"]["verdict"], "C")
+            self.assertEqual(after["p-001.png@100"]["replacement"], "人工终稿一")
+            self.assertEqual(after["p-001.png@100"]["status"], "pending", "并发改判的条目不得被误标为 applied")
+            self.assertEqual(after["p-001.png@200"]["status"], "applied")
+
+    def test_decision_signature_tracks_ab_changes(self):
+        with tempfile.TemporaryDirectory(prefix=".tmp-sig-ab-") as d:
+            dp = os.path.join(d, "decisions.json")
+            doc0 = dec.write(dp, dec.merge([
+                dec.make_decision("p-001.png", 100.0, A="甲", B="乙", verdict="?"),
+            ]))
+            rev0 = dec.revision_of(doc0)
+            # 仅变 note 不升 revision
+            doc1 = dec.read(dp)
+            doc1["decisions"][0]["note"] = "仅刷新说明"
+            doc1 = dec.write(dp, doc1)
+            self.assertEqual(dec.revision_of(doc1), rev0)
+            # 变 A 或 B 必须升 revision
+            doc2 = dec.read(dp)
+            doc2["decisions"][0]["A"] = "甲新"
+            doc2 = dec.write(dp, doc2)
+            self.assertEqual(dec.revision_of(doc2), rev0 + 1)
+            doc3 = dec.read(dp)
+            doc3["decisions"][0]["B"] = "乙新"
+            doc3 = dec.write(dp, doc3)
+            self.assertEqual(dec.revision_of(doc3), rev0 + 2)
+
+    def test_jsonio_write_concurrent_threads_no_collision(self):
+        import threading
+
+        with tempfile.TemporaryDirectory(prefix=".tmp-jsonio-mt-") as d:
+            fp = os.path.join(d, "shared.json")
+            errs = []
+
+            def worker(tid):
+                for i in range(25):
+                    try:
+                        jsonio.write(fp, {"tid": tid, "i": i}, indent=1)
+                    except Exception as exc:  # noqa: BLE001
+                        errs.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(t,)) for t in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errs, [], "并发 jsonio.write 不得撞临时文件报错")
+            got = jsonio.read(fp)
+            self.assertIn("tid", got)
+            self.assertEqual([f for f in os.listdir(d) if f.endswith(".tmp")], [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

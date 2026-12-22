@@ -417,10 +417,12 @@ def writeback(doc, items, decisions_path):
     """
     updated = {}
     for it in items:
+        e0 = it["entry"]
+        has_snap = "verdict" in e0
         if it["kind"] in ("apply", "already"):
-            updated[it["entry"]["key"]] = "applied"
+            updated[e0["key"]] = ("applied", has_snap, e0.get("verdict"), e0.get("replacement"))
         elif it["kind"] == "missing":
-            updated[it["entry"]["key"]] = "missing"
+            updated[e0["key"]] = ("missing", has_snap, e0.get("verdict"), e0.get("replacement"))
     with dec.locked(decisions_path):
         disk = None
         if os.path.exists(decisions_path):
@@ -432,8 +434,11 @@ def writeback(doc, items, decisions_path):
         for e in target.get("decisions") or []:
             if dec.is_invalid(e):
                 continue
-            if e.get("key") in updated:
-                e["status"] = updated[e["key"]]
+            k = e.get("key")
+            if k in updated:
+                new_st, has_snap, snap_v, snap_r = updated[k]
+                if not has_snap or (e.get("verdict") == snap_v and e.get("replacement") == snap_r):
+                    e["status"] = new_st
             elif e.get("verdict") in ("A", "?"):
                 e["status"] = e.get("status") or "pending"
         dec.write(decisions_path, target)

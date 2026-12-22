@@ -679,5 +679,84 @@ class TestBookflowCliSubcommands(_Tmp):
         self.assertIn("ocr2", mdoc.get("stages") or {})
 
 
+class TestDisagreeTermGapAndSameY0Collisions(_Tmp):
+    """P1 #8a: 外文 2 词合并间隙守卫；P1 #9a: 同页同 y0 多框不碰撞并穿透回填。"""
+
+    def test_disagree_foreign_term_merge_guards_intervening_cjk(self):
+        import disagree
+
+        # 负向：两词中间夹中文括号解释，不得 2 合 1 删掉「（自我）」
+        la_cjk = [{"t": "关于 self（自我）image 的讨论", "x0": 0, "y0": 100.0, "x1": 500, "y1": 130.0, "s": 0.99}]
+        lb_cjk = [{"t": "关于 selfimage 的讨论", "x0": 0, "y0": 100.0, "x1": 500, "y1": 130.0, "s": 0.99}]
+        cands_cjk = list(disagree._page_candidates(la_cjk, lb_cjk, {}))
+        for _a_line, b_line, _v, _why in cands_cjk:
+            self.assertIn("（自我）", b_line["t"], "外文 2 词合并不许静默删除夹注汉字")
+
+        # 正向：两词之间仅空格或连字符时，仍正常检出 2 合 1 分歧
+        for sep in (" ", "-"):
+            with self.subTest(sep=sep):
+                la_ok = [{"t": "关于 self%simage 的讨论" % sep, "x0": 0, "y0": 100.0, "x1": 500, "y1": 130.0, "s": 0.99}]
+                lb_ok = [{"t": "关于 selfimage 的讨论", "x0": 0, "y0": 100.0, "x1": 500, "y1": 130.0, "s": 0.99}]
+                cands_ok = list(disagree._page_candidates(la_ok, lb_ok, {}))
+                self.assertEqual(len(cands_ok), 1)
+                self.assertEqual(cands_ok[0][1]["t"], "关于 selfimage 的讨论")
+
+    def test_same_y0_multi_box_no_collision_and_apply_penetration(self):
+        import apply_decisions as ad
+
+        root = os.path.join(self.d, "samey0")
+        paths.ensure_tiered(root)
+        ocr_d = paths.ocr_dir(root, "ocr_fix", create=True)
+        # 同一页相同 y0=200.0 并排两个文本框（表格两列）
+        _write_page_json(ocr_d, "p-001.png", [
+            {"x0": 60, "y0": 200.0, "x1": 360, "y1": 240.0, "t": "左列已经完成", "s": 0.99},
+            {"x0": 420, "y0": 200.0, "x1": 740, "y1": 240.0, "t": "右列已经结束", "s": 0.99},
+        ], w=800, h=1200)
+
+        # 1) from_audit: 两条独立决策（@200 与 @200#2），不会把右列偏移拼到左列
+        audit_hits = [
+            {"wrong": "已经", "right": "己经", "page": 1, "ctx": "左列已经完成"},
+            {"wrong": "已经", "right": "己经", "page": 1, "ctx": "右列已经结束"},
+        ]
+        da = dec.from_audit(audit_hits, None, ocr_d)
+        self.assertEqual(len(da["decisions"]), 2)
+        self.assertEqual([e["key"] for e in da["decisions"]], ["p-001.png@200", "p-001.png@200#2"])
+        self.assertEqual([e["B"] for e in da["decisions"]], ["左列己经完成", "右列己经结束"])
+
+        # 2) from_fix_candidates: 同理产出两条独立条目
+        rep_p = os.path.join(paths.report_dir(root, create=True), "report.json")
+        jsonio.write(rep_p, {
+            "fix_candidates": [
+                {"rule": "r1", "suggest": "已经→己经", "page": 1, "ctx": "左列已经完成"},
+                {"rule": "r1", "suggest": "已经→己经", "page": 1, "ctx": "右列已经结束"},
+            ],
+        })
+        df = dec.from_fix_candidates(rep_p, ocr_d)
+        self.assertEqual(len(df["decisions"]), 2)
+        self.assertEqual([e["key"] for e in df["decisions"]], ["p-001.png@200", "p-001.png@200#2"])
+        self.assertEqual([e["B"] for e in df["decisions"]], ["左列己经完成", "右列己经结束"])
+
+        # 3) preview_rule + apply_rule (scope="book"): 同 y0 两框均能独立新增并穿透回填
+        dp = paths.decisions_path(root)
+        dec.write(dp, dec.merge([]))
+        rev = dec.revision_of(dec.read(dp))
+        prev = dec.preview_rule(dec.read(dp), r"已经", "己经", scope="book", ocr_dir=ocr_d)
+        self.assertTrue(prev["ok"], prev)
+        self.assertEqual(prev["matched"], 2)
+        self.assertEqual([it["key"] for it in prev["items"]], ["p-001.png@200", "p-001.png@200#2"])
+        res = dec.apply_rule(dp, r"已经", "己经", rev, scope="book", ocr_dir=ocr_d, actor="rule:l2")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["added"], 2)
+        self.assertEqual(res["changed"], 2)
+
+        # 下游穿透：喂给 apply_decisions.plan + apply_items，两列都准确替换
+        doc_final = dec.read(dp)
+        items, pages = ad.plan(doc_final, ocr_d)
+        self.assertEqual([it["kind"] for it in items], ["apply", "apply"])
+        ad.apply_items(items, pages, ocr_d, no_backup=True)
+        after_lines = [L["t"] for L in jsonio.read(os.path.join(ocr_d, "p-001.png.json"))["lines"]]
+        self.assertEqual(after_lines, ["左列己经完成", "右列己经结束"])
+
+
 if __name__ == "__main__":
     unittest.main()

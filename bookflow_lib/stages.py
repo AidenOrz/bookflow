@@ -375,11 +375,12 @@ def stage_verify(a):
     picked = dec.load_any(cand, kind="disagree",
                           report=os.path.join(out, "report.json"),
                           ocr=primary)
-    if os.path.exists(dst):
-        doc = _merge_keep_status(dec.read(dst), picked)
-    else:
-        doc = picked
-    dec.write(dst, doc)
+    with dec.locked(dst):
+        if os.path.exists(dst):
+            doc = _merge_keep_status(dec.read(dst), picked)
+        else:
+            doc = picked
+        dec.write(dst, doc)
     n = len(doc["decisions"])
     print("  交叉验证候选 -> %s（共 %d 条：%s）"
           % (dst, n, ", ".join("%s=%d" % kv for kv in sorted(dec.counts(doc).items()))))
@@ -793,16 +794,17 @@ def stage_decisions(a):
         if picked is None:
             sys.exit(why)
 
-    if getattr(a, "merge", False) and os.path.exists(dst):
-        old_doc = dec.read(dst)
-        old_src = dict(old_doc.get("source") or {})
-        picked = _merge_keep_status(old_doc, picked)
-        if (old_src.get("a_engine") or old_src.get("b_engine")) and not (
-                picked.get("source", {}).get("a_engine") or picked.get("source", {}).get("b_engine")):
-            for k in ("a", "b", "a_engine", "b_engine", "bucket", "buckets"):
-                if k in old_src and old_src[k]:
-                    picked["source"][k] = old_src[k]
-    dec.write(dst, picked)
+    with dec.locked(dst):
+        if getattr(a, "merge", False) and os.path.exists(dst):
+            old_doc = dec.read(dst)
+            old_src = dict(old_doc.get("source") or {})
+            picked = _merge_keep_status(old_doc, picked)
+            if (old_src.get("a_engine") or old_src.get("b_engine")) and not (
+                    picked.get("source", {}).get("a_engine") or picked.get("source", {}).get("b_engine")):
+                for k in ("a", "b", "a_engine", "b_engine", "bucket", "buckets"):
+                    if k in old_src and old_src[k]:
+                        picked["source"][k] = old_src[k]
+        dec.write(dst, picked)
     n = len(picked["decisions"])
     print("  裁决表 -> %s（%d 条，来源 %s）" % (dst, n, from_))
     print("  下一步：python bookflow.py apply --work %s --decisions %s [--apply]" % (a.work, dst))
@@ -886,6 +888,11 @@ def _restore_apply_args(work, base_args):
         "text_layer": mp.get("text_layer") or getattr(base_args, "text_layer", "verify"),
         "no_layout": bool(mp.get("no_layout")) or bool(getattr(base_args, "no_layout", False)),
         "conservative_fix": bool(mp.get("conservative_fix")) if "conservative_fix" in mp else bool(getattr(base_args, "conservative_fix", False)),
+        "clean_typography": (
+            False if getattr(base_args, "clean_typography", True) is False
+            else (bool(mp.get("clean_typography")) if "clean_typography" in mp
+                  else bool(getattr(base_args, "clean_typography", True)))
+        ),
         "toc_depth": mp.get("toc_depth") or getattr(base_args, "toc_depth", 3),
     }
 
