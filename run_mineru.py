@@ -17,6 +17,7 @@ import pagedoc
 import stdio
 from bookflow_lib.env import detect_mineru, pdf_page_count
 from bookflow_lib.textlayer_ops import page_image_index
+from page_id import page_no as _page_no
 
 
 REGION_MAP = {
@@ -33,11 +34,91 @@ REGION_MAP = {
 TOC_END = re.compile(r"[（(\[【]?\s*\d{1,4}\s*[)）\]】]?\s*$")
 TOC_PAGE = re.compile(r"^[.…．·\s]*" + TOC_END.pattern)
 SENT_END = re.compile(r"[。！？；…”」』!?](?!\s*[*\\①-⑳㉑-㉟⁰¹²³⁴-⁹。！？；，、…”」』）)】》])")
+# 仅剥离合法 HTML/XML 标签，避免误删正文中如 <国家化> 这类尖括号中文内容。
+_HTML_TAG_RE = re.compile(r"</?[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^<>]*)?/?>")
+TERM_WORD_RE = re.compile(r"[A-Za-z\u00C0-\u024F\u0370-\u03FF\u1F00-\u1FFF]{2,}")
+_WATERMARK_RE = re.compile(r"pdfFactory|fineprint", re.I)
+
+
+def find_term_pages(ocr_dir, limit_pages=0):
+    """扫描 ocr_dir（通常是 ocr_text）中含外文/学术术语（>=2 字母）的 1 基页号升序列表。"""
+    if not ocr_dir or not os.path.isdir(ocr_dir):
+        return []
+    found = set()
+    for fn in os.listdir(ocr_dir):
+        if not fn.endswith(".png.json"):
+            continue
+        no = _page_no(fn)
+        if not no:
+            continue
+        if limit_pages and no > limit_pages:
+            continue
+        try:
+            doc = pagedoc.read(os.path.join(ocr_dir, fn))
+        except (ValueError, OSError):
+            continue
+        text = " ".join((L.get("t") or "") for L in (doc.get("lines") or []))
+        if not text:
+            continue
+        cleaned = _WATERMARK_RE.sub(" ", text)
+        if TERM_WORD_RE.search(cleaned):
+            found.add(no)
+    return sorted(found)
+
+
+def compress_page_ranges(page_nos):
+    """把 [10, 11, 14, 17, 18, 19] 压成 '10-11,14,17-19'。"""
+    nums = sorted({int(x) for x in page_nos if int(x) > 0})
+    if not nums:
+        return ""
+    ranges = []
+    start = end = nums[0]
+    for n in nums[1:]:
+        if n == end + 1:
+            end = n
+        else:
+            ranges.append(f"{start}-{end}" if start != end else str(start))
+            start = end = n
+    ranges.append(f"{start}-{end}" if start != end else str(start))
+    return ",".join(ranges)
+
+
+def parse_pages_spec(spec):
+    """把 '10-11,14,17-19' 解析回 {10, 11, 14, 17, 18, 19}。"""
+    out = set()
+    for part in str(spec or "").split(","):
+        p = part.strip()
+        if not p:
+            continue
+        if "-" in p:
+            a, b = p.split("-", 1)
+            lo, hi = int(a.strip()), int(b.strip())
+            if lo <= 0 or hi < lo:
+                raise ValueError("无效页码区间：%r" % (p,))
+            out.update(range(lo, hi + 1))
+        else:
+            n = int(p)
+            if n <= 0:
+                raise ValueError("无效页码：%r" % (p,))
+            out.add(n)
+    return out
+
+
+def page_has_ocr_mode(path, mode="ocr"):
+    """检查页级 JSON 是否已记录指定的 MinerU ocr_mode。"""
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        doc = pagedoc.read(path)
+    except (ValueError, OSError):
+        return False
+    eng = doc.get("engine") or {}
+    return isinstance(eng, dict) and eng.get("name") == "mineru" and eng.get("ocr_mode") == mode
 
 
 def flatten_text(node):
     if isinstance(node, str):
-        text = re.sub(r"<[^>]+>", " ", node) if "<" in node else node
+        text = _HTML_TAG_RE.sub(" ", node) if "<" in node else node
         return text.replace(r"\*", "*")
     if isinstance(node, list):
         return "".join(map(flatten_text, node))
@@ -95,7 +176,7 @@ def split_lines(text, est_lines=1):
     return parts
 
 
-def _page_doc(name, w, h, blocks, ver):
+def _page_doc(name, w, h, blocks, ver, ocr_mode="auto"):
     line_h = _estimate_line_h(blocks, h)
     lines, regions = [], []
     for bi, b in enumerate(blocks or ()):
@@ -127,10 +208,13 @@ def _page_doc(name, w, h, blocks, ver):
             lines.append(row)
     lines.sort(key=lambda line: (round(line["y0"] / 10), line["x0"]))
     d = {"name": name, "w": w, "h": h, "lines": lines, "regions": regions}
-    return pagedoc.stamp(d, pagedoc.producer("mineru", ver), has_confidence=False)
+    extra = {"has_confidence": False}
+    if ocr_mode in ("ocr", "txt"):
+        extra["engine"] = {"name": "mineru", "ocr_mode": ocr_mode}
+    return pagedoc.stamp(d, pagedoc.producer("mineru", ver), **extra)
 
 
-def convert(doc, pages_dir=None, limit_pages=0):
+def convert(doc, pages_dir=None, limit_pages=0, only_pages=None, ocr_mode="auto"):
     """返回 {从 1 开始的页号: pagedoc}。优先对齐渲染页图的文件名和实际像素尺寸。"""
     images = page_image_index(pages_dir=pages_dir) if pages_dir else {}
     layout = doc.get("extensions", {}).get("docvortex_layout", {})
@@ -141,6 +225,8 @@ def convert(doc, pages_dir=None, limit_pages=0):
         no = page.get("page_idx", i) + 1
         if limit_pages and no > limit_pages:
             continue
+        if only_pages and no not in only_pages:
+            continue
         name = images.get(no, "p-%03d.png" % no)
         if no in images:
             with Image.open(os.path.join(pages_dir, name)) as im:
@@ -149,7 +235,7 @@ def convert(doc, pages_dir=None, limit_pages=0):
             w, h = (round(sizes[no][key] * 300 / 72) for key in ("width_pt", "height_pt"))
         else:
             raise ValueError("第 %d 页没有页图或 PDF 页面尺寸" % no)
-        result[no] = _page_doc(name, w, h, page.get("blocks") or [], ver)
+        result[no] = _page_doc(name, w, h, page.get("blocks") or [], ver, ocr_mode=ocr_mode)
     return result
 
 
@@ -201,10 +287,14 @@ def _parse(a):
             "  2. 将根目录 bookflow.env.example 复制为 bookflow.env 并填入 BOOKFLOW_MINERU_KIT=<路径\\mineru-kit.exe>\n"
             "  3. 设置系统环境变量 BOOKFLOW_MINERU_KIT"
         )
-    span = "1-%d" % a.limit_pages if a.limit_pages else "all"
+    span = (getattr(a, "pages_spec", "") or "").strip() or ("1-%d" % a.limit_pages if a.limit_pages else "all")
+    ocr_mode = getattr(a, "ocr_mode", "auto") or "auto"
     with tempfile.TemporaryDirectory() as tmp:
-        r = subprocess.run([kit, "parse", "-p", span, "-f", "middle_json", "--tier", "standard",
-                            "-o", tmp, a.pdf], check=False)
+        cmd = [kit, "parse", "-p", span, "-f", "middle_json", "--tier", "standard",
+               "-o", tmp, a.pdf]
+        if ocr_mode in ("ocr", "txt"):
+            cmd += ["--ocr-mode", ocr_mode]
+        r = subprocess.run(cmd, check=False)
         for p in sorted(Path(tmp).rglob("*.json")):
             try:
                 doc = jsonio.read(p)
@@ -227,12 +317,19 @@ def main():
     ap.add_argument("--dst", required=True)
     ap.add_argument("--mineru-kit")
     ap.add_argument("--limit-pages", type=int, default=0)
+    ap.add_argument("--ocr-mode", choices=["auto", "ocr", "txt"], default="auto",
+                    help="传给 mineru-kit 的 --ocr-mode（auto 默认 / ocr 强制视觉 OCR / txt 仅文本层）")
+    ap.add_argument("--pages-spec", default="",
+                    help="定向重跑的 PDF 页码区间（如 '10-11,14,17-19'），仅覆盖对应页 JSON")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     doc = _read_middle(a.from_middle_json) if a.from_middle_json else None
     images = page_image_index(pages_dir=a.pages) if a.pages else {}
+    only_pages = parse_pages_spec(a.pages_spec) if a.pages_spec else None
     full_n, full_src = (None, "")
-    if doc is not None:
+    if only_pages:
+        want = set(only_pages)
+    elif doc is not None:
         doc_pages = {p.get("page_idx", i) + 1 for i, p in enumerate(doc.get("pages") or [])}
         full_n, full_src = _middle_full_page_count(doc)
         if full_n:
@@ -255,19 +352,27 @@ def main():
         if not count:
             print("警告：无法校验是否全本（读不出 PDF 页数%s）"
                   % ("，仅按 pages/ 现有的 %d 页比对" % len(images) if images else ""))
-    if a.limit_pages:
+    if a.limit_pages and not only_pages:
         want = {no for no in want if no <= a.limit_pages}
-    targets = (Path(a.dst) / (images.get(no, "p-%03d.png" % no) + ".json") for no in want)
-    if not a.force and want and all(p.is_file() for p in targets):
-        print("MinerU 已覆盖 %d 页，跳过" % len(want))
+    targets = [Path(a.dst) / (images.get(no, "p-%03d.png" % no) + ".json") for no in want]
+    already_done = bool(want) and all(
+        p.is_file() and (a.ocr_mode != "ocr" or page_has_ocr_mode(p, "ocr"))
+        for p in targets
+    )
+    if not a.force and already_done:
+        print("MinerU 已覆盖 %d 页%s，跳过" % (len(want), "（ocr_mode=ocr）" if a.ocr_mode == "ocr" else ""))
         return
-    result = convert(doc if doc is not None else _parse(a), a.pages, a.limit_pages)
+    os.makedirs(a.dst, exist_ok=True)
+    result = convert(doc if doc is not None else _parse(a), a.pages,
+                     0 if only_pages else a.limit_pages,
+                     only_pages=only_pages, ocr_mode=a.ocr_mode)
     if not result or want - result.keys():
         sys.exit("MinerU 产出不完整，缺页：%s（--from-middle-json 仅适用于全本产物）"
                  % sorted(want - result.keys()))
     for d in result.values():
         pagedoc.write(os.path.join(a.dst, d["name"] + ".json"), d)
-    print("MinerU standard：%d 页 -> %s" % (len(result), a.dst))
+    print("MinerU standard%s：%d 页 -> %s"
+          % ("（ocr_mode=%s）" % a.ocr_mode if a.ocr_mode != "auto" else "", len(result), a.dst))
 
 
 if __name__ == "__main__":

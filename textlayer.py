@@ -464,9 +464,10 @@ def join_words(words, mixed_em=None):
             sp = False
         elif not lw and not rw:
             # >= 而不是 >：poppler 切英文时相邻框常常**首尾正好相接**（gap 恰为 0），
-            # 那是两个不同的词，必须补空格。只有框重叠（gap < 0，同一单词被切成
-            # 两段）才不补。实测见 LATIN_SPACE_EM 的注释。
-            sp = gap >= LATIN_SPACE_EM
+            # 那是两个不同的词，必须补空格。带变音符拉丁字母（如法语斜体 é/è）的
+            # 右侧边界常略微溢出产生小负重叠（实测 -0.094em），放宽到 -0.15em。
+            diacritic_edge = bool(left and right and 0x00C0 <= ord(left) <= 0x024F and right.isalpha())
+            sp = gap >= (-0.15 if diacritic_edge else LATIN_SPACE_EM)
         else:
             sp = gap > (MIXED_SPACE_EM if mixed_em is None else mixed_em)
         if (sp and out and not out[-1].endswith((" ", "\u3000"))

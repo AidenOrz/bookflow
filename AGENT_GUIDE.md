@@ -126,6 +126,8 @@
 | `--device` | `auto` \| `cpu` \| `dml` \| `cuda` | 推理设备（便携包默认 `directml`，无 GPU 自动回退 CPU） |
 | `--model` | `small` \| `medium` \| `server` | RapidOCR 模型档位（默认 `small`） |
 | `--ocr-engine` | `auto` \| `mineru` \| `rapidocr` | 优先级：显式参数 > `BOOKFLOW_OCR_ENGINE` > `manifest.params` > `auto` |
+| `--mineru-ocr-mode` | `terms` \| `ocr` \| `auto` | 默认 `terms`（有文字层核对时仅对含外文/学术术语页跑 MinerU 视觉 OCR；`ocr` 全本视觉 OCR） |
+| `--no-clean-typography` | 开关（默认开启清洗） | 关闭无损中文排版清洗（正文汉字间多余单空格、中文半角冒号/逗号/分号及混用括号） |
 | `--text-layer` | `verify` \| `only` \| `off` | 默认 `verify`（文字层与 OCR 对账）；`only` 仅抽文字层；`off` 跳过文字层 |
 | `--text-pages` | 如 `1-60` | 仅配合 `textlayer` 单阶段试抽 |
 | `--ocr-src` / `--ocr-alt` | 子目录名 | 指定主 OCR 源 / 双引擎第二侧目录（相对 `--work`） |

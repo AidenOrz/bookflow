@@ -247,6 +247,12 @@ def _align_lines_by_y(la, lb):
     return [(A, B) for _idx, A, B in pairs]
 
 
+TERM_RE = re.compile(
+    r"[A-Za-z\u00C0-\u024F\u0370-\u03FF\u1F00-\u1FFF]"
+    r"[A-Za-z0-9\u00C0-\u024F\u0370-\u03FF\u1F00-\u1FFF'’\-]*"
+)
+
+
 def _han_page(lines):
     chars, positions = [], []
     for idx, line in enumerate(lines):
@@ -256,8 +262,38 @@ def _han_page(lines):
     return "".join(chars), positions
 
 
+def _term_page(lines):
+    """提取整页长度 >= 2 的非中文学术词元及其 (行号, 起始偏移, 结束偏移)。"""
+    words, positions = [], []
+    for idx, line in enumerate(lines):
+        for m in TERM_RE.finditer(line.get("t") or ""):
+            w = m.group()
+            if len(w) < 2:
+                continue
+            words.append(w)
+            positions.append((idx, m.start(), m.end()))
+    return words, positions
+
+
+def _apply_span_replacements(text, spans):
+    """按非重叠 span 字典 {(start, end): repl} 重建整行（兼容单字汉字与多字符外文词）。"""
+    if not spans:
+        return text
+    ordered = sorted(spans.items(), key=lambda kv: (kv[0][0], kv[0][1]))
+    out = []
+    pos = 0
+    for (s, e), repl in ordered:
+        if s < pos:
+            continue
+        out.append(text[pos:s])
+        out.append(repl)
+        pos = e
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def _page_candidates(la, lb, dic, stats=None):
-    """按整页汉字对齐，同一 A 行多个替换聚合成单条整行覆盖，并统计漏/衍字。"""
+    """按整页汉字 + 外文学术术语对齐，同一 A 行多个替换聚合成单条整行覆盖。"""
     ha, pos_a = _han_page(la)
     hb, pos_b = _han_page(lb)
     by_row = {}
@@ -281,15 +317,72 @@ def _page_candidates(la, lb, dic, stats=None):
         s_b = lb[pos_b[j1][0]].get("s")
         for k, (idx, offset) in enumerate(pos_a[i1:i2]):
             end = j2 if i1 + k + 1 == i2 else j1 + k + 1
-            row = by_row.setdefault(idx, {"changes": {}, "verdicts": [], "whys": [], "sB": s_b})
-            row["changes"][offset] = hb[j1 + k:min(end, j2)]
+            row = by_row.setdefault(idx, {"spans": {}, "verdicts": [], "whys": [], "sB": s_b})
+            row["spans"][(offset, offset + 1)] = hb[j1 + k:min(end, j2)]
             row["verdicts"].append(verdict)
             if why and why not in row["whys"]:
                 row["whys"].append(why)
+
+    # 非中文学术术语对齐通道：检出拉丁/变音符/希腊词拼写与断词差异（不跨越中间汉字）
+    wa, wpos_a = _term_page(la)
+    wb, wpos_b = _term_page(lb)
+    if wa and wb and wa != wb:
+        for tag, i1, i2, j1, j2 in SequenceMatcher(None, wa, wb, autojunk=False).get_opcodes():
+            if tag != "replace":
+                continue
+            if i2 - i1 > 4 or j2 - j1 > 4:
+                continue
+            ai, bj = i1, j1
+            pairs_t = []
+            while ai < i2 and bj < j2:
+                # 优先检查 2 词合并（A 拆分、B 粘连）
+                if ai + 1 < i2 and wpos_a[ai][0] == wpos_a[ai + 1][0]:
+                    joined_a = wa[ai] + wa[ai + 1]
+                    sim_21 = SequenceMatcher(None, joined_a, wb[bj], autojunk=False).ratio()
+                    sim_11 = SequenceMatcher(None, wa[ai], wb[bj], autojunk=False).ratio()
+                    if sim_21 >= 0.85 and sim_21 > sim_11 + 0.1:
+                        pairs_t.append((ai, ai + 2, bj, bj + 1))
+                        ai += 2
+                        bj += 1
+                        continue
+                # 优先检查 2 词拆分（A 粘连、B 拆分）
+                if bj + 1 < j2 and wpos_b[bj][0] == wpos_b[bj + 1][0]:
+                    joined_b = wb[bj] + wb[bj + 1]
+                    sim_12 = SequenceMatcher(None, wa[ai], joined_b, autojunk=False).ratio()
+                    sim_11 = SequenceMatcher(None, wa[ai], wb[bj], autojunk=False).ratio()
+                    if sim_12 >= 0.85 and sim_12 > sim_11 + 0.1:
+                        pairs_t.append((ai, ai + 1, bj, bj + 2))
+                        ai += 1
+                        bj += 2
+                        continue
+                # 一对一词级替换
+                pairs_t.append((ai, ai + 1, bj, bj + 1))
+                ai += 1
+                bj += 1
+
+            for pa1, pa2, pb1, pb2 in pairs_t:
+                sa = " ".join(wa[pa1:pa2])
+                sb = " ".join(wb[pb1:pb2])
+                if sa == sb:
+                    continue
+                s_b = lb[wpos_b[pb1][0]].get("s")
+                first_idx, first_s, first_e = wpos_a[pa1]
+                last_idx, _last_s, last_e = wpos_a[pa2 - 1]
+                end_pos = last_e if first_idx == last_idx else first_e
+                why = "外文/学术术语分歧：A「%s」 / B「%s」" % (sa, sb)
+                row = by_row.setdefault(first_idx, {"spans": {}, "verdicts": [], "whys": [], "sB": s_b})
+                if not any(not (end_pos <= os_ or first_s >= oe_) for (os_, oe_) in row["spans"]):
+                    row["spans"][(first_s, end_pos)] = sb
+                    row["verdicts"].append("?")
+                    if why not in row["whys"]:
+                        row["whys"].append(why)
+
     for idx in sorted(by_row):
         row = by_row[idx]
         line = la[idx]
-        text = "".join(row["changes"].get(k, ch) for k, ch in enumerate(line["t"]))
+        text = _apply_span_replacements(line["t"], row["spans"])
+        if text == line["t"]:
+            continue
         uniq_v = set(row["verdicts"])
         verdict = next(iter(uniq_v)) if len(uniq_v) == 1 and uniq_v <= {"A", "B"} else "?"
         why = "；".join(row["whys"])

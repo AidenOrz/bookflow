@@ -40,8 +40,8 @@ QA_LEVELS = {
 QA_LOWER_BOUND_KINDS = ("SHORT_PARA", "DUP_PARA", "NO_END_PUNCT",
                         "断句被切开", "疑似连读")
 
-RERUN_PARAM_KEYS = ("dpi", "procs", "device", "model", "ocr_engine", "toc_depth",
-                    "text_layer", "conservative_fix", "no_layout", "limit_pages")
+RERUN_PARAM_KEYS = ("dpi", "procs", "device", "model", "ocr_engine", "mineru_ocr_mode", "toc_depth",
+                    "text_layer", "conservative_fix", "clean_typography", "no_layout", "limit_pages")
 
 
 def _load_decisions(run_root):
@@ -1176,7 +1176,8 @@ def build_argv(run_root, stages, params, pdf="", title="", author="", publisher=
     if publisher:
         base += ["--publisher", publisher]
     for k, flag in (("dpi", "--dpi"), ("procs", "--procs"), ("device", "--device"),
-                    ("model", "--model"), ("ocr_engine", "--ocr-engine"), ("toc_depth", "--toc-depth"),
+                    ("model", "--model"), ("ocr_engine", "--ocr-engine"),
+                    ("mineru_ocr_mode", "--mineru-ocr-mode"), ("toc_depth", "--toc-depth"),
                     ("text_layer", "--text-layer"), ("ocr_src", "--ocr-src"),
                     ("ocr_alt", "--ocr-alt"), ("only", "--only"), ("out", "--out"),
                     ("pages", "--text-pages"), ("dst", "--dst"), ("engine", "--engine"),
@@ -1200,6 +1201,8 @@ def build_argv(run_root, stages, params, pdf="", title="", author="", publisher=
         base += ["--with-dual"]
     if params.get("conservative_fix"):
         base += ["--conservative-fix"]
+    if params.get("clean_typography") is False:
+        base += ["--no-clean-typography"]
     if params.get("no_layout"):
         base += ["--no-layout"]
     if params.get("force"):
@@ -1222,6 +1225,12 @@ def resolve_params(preset_id, explicit):
     if eng not in (None, ""):
         if eng not in ("auto", "mineru", "rapidocr"):
             raise ValueError("不支持的 ocr_engine：%r（仅支持 auto / mineru / rapidocr）" % (eng,))
+    mmode = out.get("mineru_ocr_mode")
+    if mmode not in (None, ""):
+        if mmode not in ("auto", "terms", "ocr"):
+            raise ValueError("不支持的 mineru_ocr_mode：%r（仅支持 auto / terms / ocr）" % (mmode,))
+    if "clean_typography" in out and out["clean_typography"] is not None:
+        out["clean_typography"] = bool(out["clean_typography"])
     return out
 
 
@@ -1240,6 +1249,12 @@ def restore_params(run_root, explicit=None):
     if eng not in (None, ""):
         if eng not in ("auto", "mineru", "rapidocr"):
             raise ValueError("不支持的 ocr_engine：%r（仅支持 auto / mineru / rapidocr）" % (eng,))
+    mmode = out.get("mineru_ocr_mode")
+    if mmode not in (None, ""):
+        if mmode not in ("auto", "terms", "ocr"):
+            raise ValueError("不支持的 mineru_ocr_mode：%r（仅支持 auto / terms / ocr）" % (mmode,))
+    if "clean_typography" in out and out["clean_typography"] is not None:
+        out["clean_typography"] = bool(out["clean_typography"])
     return out
 
 

@@ -695,3 +695,103 @@ class TestMineruLayout(unittest.TestCase):
             self.assertEqual(got[blank_no]["regions"], [])
             self.assertEqual(got[blank_no]["producer"]["name"], "mineru")
             self.assertEqual(pagedoc.check(got[blank_no]), [])
+
+    def test_flatten_text_keeps_cjk_angle_brackets(self):
+        """只剥离合法 HTML/XML 标签，不误删正文中如 <国家化> 这类尖括号中文内容。"""
+        self.assertEqual(mineru.flatten_text("明显官僚化、集体化和<国家化>的医学。"), "明显官僚化、集体化和<国家化>的医学。")
+        self.assertEqual(mineru.flatten_text(r"<b>图一\*</b>"), " 图一* ")
+        self.assertEqual(mineru.flatten_text('<span class="x">注</span><国家化>'), " 注 <国家化>")
+
+    def test_term_page_helpers_and_targeted_ocr_mode(self):
+        """find_term_pages / compress_page_ranges / parse_pages_spec 及定向 --pages-spec --ocr-mode ocr。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = paths.ocr_dir(tmp, "ocr_text", create=True)
+            for no, txt in (
+                (1, "纯中文正文没有外文。"),
+                (2, "城邦（polis）和家（oikos）。"),
+                (3, "pdfFactory 试用版本"),
+                (4, "d'hygiène publique"),
+                (5, "律法（ομαλός）"),
+            ):
+                pagedoc.write(os.path.join(tdir, "p-%03d.png.json" % no), pagedoc.stamp(
+                    {"name": "p-%03d.png" % no, "w": 600, "h": 900,
+                     "lines": [{"x0": 0, "x1": 100, "y0": 10, "y1": 30, "t": txt, "s": 1.0}]},
+                    pagedoc.producer("pdftotext"),
+                ))
+            self.assertEqual(mineru.find_term_pages(tdir), [2, 4, 5])
+            self.assertEqual(mineru.find_term_pages(tdir, limit_pages=4), [2, 4])
+            spec = mineru.compress_page_ranges([2, 3, 4, 7, 9, 10])
+            self.assertEqual(spec, "2-4,7,9-10")
+            self.assertEqual(mineru.parse_pages_spec(spec), {2, 3, 4, 7, 9, 10})
+            self.assertEqual(mineru.compress_page_ranges([]), "")
+
+            # 定向重跑 p-002：写 engine.ocr_mode='ocr'，不触碰 p-001，且再次调用幂等跳过
+            dst = paths.ocr_dir(tmp, "ocr_mineru", create=True)
+            pagedoc.write(os.path.join(dst, "p-001.png.json"), pagedoc.stamp(
+                {"name": "p-001.png", "w": 600, "h": 900, "lines": [{"x0": 0, "x1": 100, "y0": 10, "y1": 30, "t": "保留", "s": 1.0}]},
+                pagedoc.producer("mineru"),
+            ))
+            doc2 = {
+                "metadata": {"producer": {"version": "4.4.4"}},
+                "extensions": {"docvortex_layout": {"pages": [{"page_idx": 1, "width_pt": 144, "height_pt": 240}]}},
+                "pages": [{"page_idx": 1, "blocks": [block("text", "polis 和 oikos", 0.1, 0.2)]}],
+            }
+            calls = []
+
+            def fake_run(cmd, check=False):
+                calls.append(list(cmd))
+                out_dir = cmd[cmd.index("-o") + 1]
+                jsonio.write(os.path.join(out_dir, "out.json"), doc2)
+
+            argv = ["run_mineru.py", "--pdf", "b.pdf", "--dst", dst, "--mineru-kit", "kit",
+                    "--pages-spec", "2", "--ocr-mode", "ocr"]
+            with patch.object(sys, "argv", argv), \
+                    patch.object(mineru.subprocess, "run", side_effect=fake_run), \
+                    patch.object(mineru, "pdf_page_count", return_value=5):
+                mineru.main()
+                mineru.main()  # 已有 engine.ocr_mode == 'ocr'，应幂等跳过
+
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--ocr-mode", calls[0])
+            self.assertEqual(calls[0][calls[0].index("--ocr-mode") + 1], "ocr")
+            self.assertEqual(calls[0][calls[0].index("-p") + 1], "2")
+            self.assertEqual(pagedoc.read(os.path.join(dst, "p-001.png.json"))["lines"][0]["t"], "保留")
+            self.assertTrue(mineru.page_has_ocr_mode(os.path.join(dst, "p-002.png.json"), "ocr"))
+
+    def test_stage_ocr_terms_mode_refreshes_only_term_pages(self):
+        """stage_ocr 在 mineru_ocr_mode='terms' 且 text_layer='verify' 时，仅对术语页补跑 --ocr-mode ocr。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = paths.ocr_dir(tmp, "ocr_text", create=True)
+            for no, txt in ((1, "纯中文"), (2, "城邦 polis")):
+                pagedoc.write(os.path.join(tdir, "p-%03d.png.json" % no), pagedoc.stamp(
+                    {"name": "p-%03d.png" % no, "w": 600, "h": 900,
+                     "lines": [{"x0": 0, "x1": 100, "y0": 10, "y1": 30, "t": txt, "s": 1.0}]},
+                    pagedoc.producer("pdftotext"),
+                ))
+            cmds = []
+            args = bf.build_args(work=tmp, pdf="book.pdf", ocr_engine="mineru",
+                                 text_layer="verify", mineru_ocr_mode="terms")
+            with patch.object(bf, "sh", side_effect=lambda c: cmds.append(list(c))):
+                bf.stage_ocr(args)
+            self.assertEqual(len(cmds), 2)
+            self.assertNotIn("--ocr-mode", cmds[0])
+            self.assertIn("--pages-spec", cmds[1])
+            self.assertEqual(cmds[1][cmds[1].index("--pages-spec") + 1], "2")
+            self.assertEqual(cmds[1][cmds[1].index("--ocr-mode") + 1], "ocr")
+
+    def test_page_candidates_detects_foreign_term_and_mixed_diffs(self):
+        """disagree._page_candidates() 同时检出外文/希腊/变音符学术术语差异与中文差异。"""
+        la = [
+            {"t": "参见 d'hygiène publique 与城邦 polis。", "y0": 10, "y1": 30, "x0": 0, "x1": 100, "s": 1.0},
+            {"t": "它是最粗鲁的介入，涉及 oikos。", "y0": 40, "y1": 60, "x0": 0, "x1": 100, "s": 1.0},
+        ]
+        lb = [
+            {"t": "参见 d'hygiènepublique 与城邦 po1is。", "y0": 10, "y1": 30, "x0": 0, "x1": 100, "s": 1.0},
+            {"t": "它是最粗鲁的介人，涉及 oikos。", "y0": 40, "y1": 60, "x0": 0, "x1": 100, "s": 1.0},
+        ]
+        got = list(disagree._page_candidates(la, lb, {"介入": 5000, "介人": 0}))
+        self.assertEqual(len(got), 2)
+        self.assertIn("外文/学术术语分歧", got[0][3])
+        self.assertEqual(got[0][2], "?")
+        self.assertIn("d'hygiènepublique", got[0][1]["t"])
+        self.assertEqual(got[1][1]["t"], "它是最粗鲁的介人，涉及 oikos。")

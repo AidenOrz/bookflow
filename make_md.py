@@ -29,6 +29,9 @@ def main():
     ap.add_argument("--conservative-fix", action="store_true",
                     help="形近字一律只出候选、正文不动。默认会改（排除表的已知漏洞已补），"
                          "遇到没见过的排版或要逐条人工过 fix_candidates 时用这个")
+    ap.add_argument("--no-clean-typography", dest="clean_typography",
+                    action="store_false", default=True,
+                    help="关闭无损中文排版清洗（默认开启：自动清理正文汉字间多余单空格、中文半角冒号/逗号/分号及混用括号）")
     a = ap.parse_args()
 
     os.makedirs(a.out, exist_ok=True)
@@ -38,7 +41,7 @@ def main():
     # （layout 自己不知道 out 在哪，而图必须和 book.md 落在同一处，
     #  epub3 才能按相对路径把 images/fig-*.png 一起打进包）。
     meta = {"title": a.title, "author": a.author, "publisher": a.publisher,
-            "out_dir": a.out}
+            "out_dir": a.out, "clean_typography": bool(a.clean_typography)}
     if a.review_dir is not None:
         meta["review_dir"] = a.review_dir
     md, rep, cleaned, pages = layout.build(a.src, meta)
@@ -74,6 +77,7 @@ def main():
     }, pagedoc.producer("make_md"),
         # 影响成书的阶段参数快照：换一个值就应该能解释「为什么这次成书不一样了」
         params={"conservative_fix": bool(a.conservative_fix),
+                "clean_typography": bool(a.clean_typography),
                 "src": os.path.basename(os.path.normpath(a.src))})
     write_atomic(os.path.join(a.out, "report.json"),
                  json.dumps(report, ensure_ascii=False, indent=1))

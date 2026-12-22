@@ -572,20 +572,60 @@ def to_markdown_with_pages(blocks, meta):
             pos[0] += 1
         out.append(s)
         pos[0] += len(s)
+    import fix as _fix
+    do_clean = True if not isinstance(meta, dict) else bool(meta.get("clean_typography", True))
+    typo_stat = {}
+
+    def _clean(s, *, is_heading=False):
+        if not do_clean or not s:
+            return s
+        c, st = _fix.clean_typography(s, is_heading=is_heading)
+        for k, v in st.items():
+            typo_stat[k] = typo_stat.get(k, 0) + v
+        return c
+
+    def _clean_with_offsets(txt, lines_pg, lead):
+        """按 lines_pg 切分段落并逐片做排版清洗，保持每个行级偏移与清洗后文本精准对应。"""
+        if not do_clean or not isinstance(lines_pg, list) or not lines_pg:
+            cleaned = _clean(txt, is_heading=False)
+            if isinstance(lines_pg, list):
+                return cleaned, [(max(0, off - lead), pi) for off, pi in lines_pg]
+            return cleaned, []
+        # 换算为相对于已 strip 的 txt 的偏移区间
+        rel_items = []
+        for off, pi in lines_pg:
+            r = max(0, min(len(txt), off - lead))
+            rel_items.append((r, pi))
+        pieces = []
+        new_pg = []
+        cur_pos = 0
+        # 保留首段之前的切片（若有）
+        if rel_items[0][0] > 0:
+            head = _clean(txt[:rel_items[0][0]], is_heading=False)
+            pieces.append(head)
+            cur_pos += len(head)
+        for idx, (start, pi) in enumerate(rel_items):
+            end = rel_items[idx + 1][0] if idx + 1 < len(rel_items) else len(txt)
+            seg = _clean(txt[start:end], is_heading=False)
+            new_pg.append((cur_pos, pi))
+            pieces.append(seg)
+            cur_pos += len(seg)
+        return "".join(pieces), new_pg
+
     # 书名走 EPUB 元数据，不在正文里再放一个 h1，否则章节切分会把整本书当成一章
     for b in blocks:
         if b[0] == "h":
             pg = b[3] if len(b) > 3 else None
             if pg:
                 page_map.append((pos[0], pg))
-            emit("#" * min(b[1], 6) + " " + b[2])
+            emit("#" * min(b[1], 6) + " " + _clean(b[2], is_heading=True))
             emit("")
         elif b[0] == "def":
             # 定义必须自成一段（前后各一个空行），否则会被并进上一段正文
             txt = (b[2] or "").strip().replace("\n", " ")
             if not txt:
                 continue
-            emit("[^%s]: %s" % (b[1], txt))
+            emit("[^%s]: %s" % (b[1], _clean(txt, is_heading=False)))
             emit("")
         elif b[0] == "img":
             # 图：md 里是 ![caption](images/xxx.png) 或 ![](images/xxx.png)。
@@ -623,7 +663,7 @@ def to_markdown_with_pages(blocks, meta):
                 if pages_of and j < len(pages_of) and pages_of[j]:
                     # pn 块的页码在 assemble() 里就已经是 1 基文件页号，这里直接用。
                     page_map.append((pos[0], pages_of[j]))
-                emit("> " + line)
+                emit("> " + _clean(line, is_heading=False))
                 emit("")
         else:
             raw = b[1]
@@ -637,16 +677,16 @@ def to_markdown_with_pages(blocks, meta):
             # 必须先换算掉这段前缀，否则整段的页码会整体偏几行（实测偏 4 页）。
             lead = len(raw) - len(raw.lstrip())
             txt = re.sub(r"^(#+)", r"\\\1", txt)   # 行首 # 会被当成标题，转义并留待人工核对
-            # 段落块带行级 [(段内偏移, 页idx)]，逐行并入 page_map
+            # 段落块带行级 [(段内偏移, 页idx)]，逐片清洗并同步更新行偏移
             lines_pg = b[2] if len(b) > 2 else None
             if isinstance(lines_pg, list):
-                for off, pi in lines_pg:
-                    rel = off - lead
-                    if rel < 0:
-                        rel = 0
+                txt, rel_pg = _clean_with_offsets(txt, lines_pg, lead)
+                for rel, pi in rel_pg:
                     pgno = map_page(pi)
                     if pgno is not None:
                         page_map.append((base + rel, pgno))
+            else:
+                txt = _clean(txt, is_heading=False)
             emit(txt)
             emit("")
     # page_map 必须升序：audit.page_of() 用二分查找。标题块与段落块的偏移

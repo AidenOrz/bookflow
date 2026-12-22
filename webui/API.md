@@ -35,11 +35,11 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
   "cwd": "E:\\workspace\\bookflow",
   "presets": [
     {"id": "scan", "name": "古籍与纯扫描本", "description": "无文字层，全程 OCR，形近字只出候选",
-     "params": {"text_layer": "off", "conservative_fix": true, "no_layout": false}},
+     "params": {"text_layer": "off", "conservative_fix": true, "clean_typography": true, "mineru_ocr_mode": "auto", "no_layout": false}},
     {"id": "modern", "name": "现代学术排版", "description": "文字层可用，抽出来与 OCR 对账",
-     "params": {"text_layer": "verify", "conservative_fix": false, "no_layout": false}},
+     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_ocr_mode": "terms", "no_layout": false}},
     {"id": "sample", "name": "前 20 页极速打样", "description": "只渲染前 20 页，几分钟出样书",
-     "params": {"text_layer": "verify", "conservative_fix": false, "no_layout": false, "limit_pages": 20}}
+     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_ocr_mode": "terms", "no_layout": false, "limit_pages": 20}}
   ],
   "runs": [
     {
@@ -114,6 +114,8 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
 
 - `book_id` 支持中文/Unicode 字母数字与 `._-`（`runs.is_valid_id()`），禁止首尾点、空格、路径分隔符、Windows 非法字符与保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）；`pdf_path` 可以是 `upload_id` 生成的路径，也可以是绝对路径。
 - `params.ocr_engine` 支持 `auto` / `mineru` / `rapidocr`（非法值返回 `400`），重跑阶段自动从 `manifest.params` 恢复。
+- `params.mineru_ocr_mode` 支持 `terms`（默认，有文字层核对时仅对术语页跑 MinerU 视觉 OCR）/ `ocr` / `auto`（非法值返回 `400`）。
+- `params.clean_typography` 为布尔值（默认 `true`，无损中文排版清洗；传 `false` 时命令行附加 `--no-clean-typography`）。
 - `stages`：默认 `["all"]`；也可以传子集如 `["render","ocr","md"]` 逐段跑。
 - 返回 `{"run_id": "lacan", "job_id": "job-1", "resolved": {"text_layer":"verify", ...}}`
   —— `resolved` 是把 preset 与显式 params 合并后的**最终生效参数**，

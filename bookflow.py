@@ -148,6 +148,10 @@ def build_parser():
     ap.add_argument("--toc-depth", type=int, default=3)
     ap.add_argument("--ocr-engine", choices=["auto", "mineru", "rapidocr"], default="auto",
                     help="auto 沿用原书引擎；新书全本在 MinerU standard 可用且显存足够时优先使用它")
+    ap.add_argument("--mineru-ocr-mode", dest="mineru_ocr_mode",
+                    choices=["auto", "terms", "ocr"], default="terms",
+                    help="MinerU 识别模式：terms=有文字层核对时仅对含外文/学术术语页强制视觉 OCR（默认）；"
+                         "ocr=全本强制视觉 OCR；auto=MinerU 默认模式")
     ap.add_argument("--align", choices=["line", "page"], help="disagree 对齐方式，MinerU 默认按页，其余按行")
     ap.add_argument("--ocr-src", default="",
                     help="指定 OCR 结果子目录（相对 --work）。MinerU 优先 ocr_merged > ocr_mineru，其他按 "
@@ -190,6 +194,9 @@ def build_parser():
                     help="table/judge 阶段处理哪些条目：eyes=差异含汉字（默认）/ noise=纯标点空白 / all=全部")
     ap.add_argument("--conservative-fix", action="store_true",
                     help="形近字一律只出候选、正文不动（make_md 的 --conservative-fix）")
+    ap.add_argument("--no-clean-typography", dest="clean_typography",
+                    action="store_false", default=True,
+                    help="关闭无损中文排版清洗（默认开启：自动清理正文汉字间多余单空格、中文半角冒号/逗号/分号及混用括号）")
     ap.add_argument("--limit-pages", dest="limit_pages", type=int, default=0,
                     help="只渲染前 N 页做打样（给 WebUI 的 sample 预设用）。"
                          "产出的是一本**残书**，只适合看排版，不要拿去交付")
@@ -304,6 +311,8 @@ def main():
                               model=a.model, text_layer=a.text_layer,
                               no_layout=bool(a.no_layout),
                               conservative_fix=bool(a.conservative_fix),
+                              clean_typography=bool(a.clean_typography),
+                              mineru_ocr_mode=a.mineru_ocr_mode,
                               toc_depth=a.toc_depth,
                               limit_pages=a.limit_pages or None)
     if a.pdf:

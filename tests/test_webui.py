@@ -162,13 +162,25 @@ class TestState(ServerCase):
         by = {p["id"]: p["params"] for p in d["presets"]}
         self.assertEqual(by["scan"]["text_layer"], "off")
         self.assertTrue(by["scan"]["conservative_fix"])
+        self.assertTrue(by["scan"]["clean_typography"])
         self.assertEqual(by["modern"]["text_layer"], "verify")
+        self.assertTrue(by["modern"]["clean_typography"])
+        self.assertEqual(by["modern"]["mineru_ocr_mode"], "terms")
         self.assertEqual(by["sample"]["limit_pages"], 20)
 
     def test_resolve_params_merges_override(self):
-        p = ws.resolve_params("modern", {"dpi": 200, "text_layer": "off"})
+        p = ws.resolve_params("modern", {"dpi": 200, "text_layer": "off", "clean_typography": False, "mineru_ocr_mode": "ocr"})
         self.assertEqual(p["dpi"], 200)
         self.assertEqual(p["text_layer"], "off")
+        self.assertFalse(p["clean_typography"])
+        self.assertEqual(p["mineru_ocr_mode"], "ocr")
+        argv_on = ws.build_argv("runs/x", ["all"], {"clean_typography": True, "mineru_ocr_mode": "terms"})
+        self.assertNotIn("--no-clean-typography", argv_on)
+        self.assertIn("--mineru-ocr-mode", argv_on)
+        argv_off = ws.build_argv("runs/x", ["all"], {"clean_typography": False})
+        self.assertIn("--no-clean-typography", argv_off)
+        with self.assertRaises(ValueError):
+            ws.resolve_params("modern", {"mineru_ocr_mode": "bogus"})
         with self.assertRaises(ValueError):
             ws.resolve_params("nope", {})
 

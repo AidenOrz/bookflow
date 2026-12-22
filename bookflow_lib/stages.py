@@ -385,6 +385,20 @@ def stage_verify(a):
           % (dst, n, ", ".join("%s=%d" % kv for kv in sorted(dec.counts(doc).items()))))
     print("  口径：A 侧 = %s；B 侧 = %s。verdict=A 保留原文、verdict=B 采用对照、? 要人看图"
           % (os.path.basename(primary), os.path.basename(other)))
+    if mineru:
+        import run_mineru as _rm
+        term_pages = _rm.find_term_pages(text_dir, limit_pages=getattr(a, "limit_pages", 0))
+        if term_pages:
+            from bookflow_lib.textlayer_ops import page_image_index
+            imgs = page_image_index(pages_dir=paths.pages_dir(a.work))
+            missing_ocr = [no for no in term_pages
+                           if not _rm.page_has_ocr_mode(
+                               os.path.join(ocr_side, imgs.get(no, "p-%03d.png" % no) + ".json"), "ocr")]
+            if missing_ocr:
+                print("  提示：检测到 %d 页含外文/学术术语尚未跑 MinerU 视觉 OCR（--ocr-mode ocr），"
+                      "当前部分页可能仍是文字层自比。\n"
+                      "  可补跑：python bookflow.py ocr --work %s --pdf <pdf> --ocr-engine mineru --mineru-ocr-mode terms"
+                      % (len(missing_ocr), a.work))
     print("  分歧明细 -> report/verify.json；裁决后回填："
           "python apply_decisions.py --work %s --apply" % a.work)
 
@@ -417,10 +431,38 @@ def stage_ocr(a):
         if not getattr(a, "pdf", ""):
             sys.exit("MinerU OCR 阶段需要 --pdf")
         ocr = paths.ocr_dir(a.work, "ocr_mineru", create=True)
+        mode = getattr(a, "mineru_ocr_mode", "") or manifest.read_params(a.work).get("mineru_ocr_mode") or "terms"
         cmd = [PY, os.path.join(HERE, "run_mineru.py"),
                "--pdf", a.pdf, "--pages", pages, "--dst", ocr]
         if getattr(a, "limit_pages", 0):
             cmd += ["--limit-pages", str(a.limit_pages)]
+        if mode == "ocr":
+            cmd += ["--ocr-mode", "ocr"]
+        if a.force:
+            cmd.append("--force")
+        facade("sh", sh)(cmd)
+        if mode == "terms" and getattr(a, "text_layer", "verify") == "verify":
+            text_dir = paths.ocr_dir(a.work, TEXTLAYER_DIR)
+            if os.path.isdir(text_dir) and _page_jsons(text_dir):
+                import run_mineru as _rm
+                from bookflow_lib.textlayer_ops import page_image_index
+                term_pages = _rm.find_term_pages(text_dir, limit_pages=getattr(a, "limit_pages", 0))
+                imgs = page_image_index(pages_dir=pages)
+                todo = term_pages if a.force else [
+                    no for no in term_pages
+                    if not _rm.page_has_ocr_mode(
+                        os.path.join(ocr, imgs.get(no, "p-%03d.png" % no) + ".json"), "ocr")
+                ]
+                if todo:
+                    spec = _rm.compress_page_ranges(todo)
+                    print("  MinerU 术语页定向视觉 OCR：%d 页（%s）" % (len(todo), spec))
+                    facade("sh", sh)([
+                        PY, os.path.join(HERE, "run_mineru.py"),
+                        "--pdf", a.pdf, "--pages", pages, "--dst", ocr,
+                        "--pages-spec", spec, "--ocr-mode", "ocr", "--force",
+                    ])
+        stage_manifest.params(a.work, ocr_engine=engine, mineru_ocr_mode=mode, md_src_explicit=False)
+        return ocr
     else:
         ocr = paths.ocr_dir(a.work, "ocr", create=True)
         cmd = [PY, os.path.join(HERE, "run_ocr.py"), "--src", pages, "--dst", ocr,
@@ -505,8 +547,11 @@ def stage_md(a):
            "--src", src, "--out", paths.report_dir(a.work, create=True),
            "--review-dir", paths.review_dir(a.work),
            "--title", a.title, "--author", a.author, "--publisher", a.publisher]
+    clean_typo = getattr(a, "clean_typography", True)
     if getattr(a, "conservative_fix", False):
         cmd.append("--conservative-fix")
+    if clean_typo is False:
+        cmd.append("--no-clean-typography")
     facade("sh", sh)(cmd)
     picked = os.path.basename(os.path.normpath(src))
     explicit = bool(getattr(a, "ocr_src", ""))
@@ -517,7 +562,8 @@ def stage_md(a):
     if not explicit and bool(prev.get("md_src_explicit")) \
             and (prev.get("md_src") or "").strip() == picked:
         explicit = True
-    stage_manifest.params(a.work, md_src=picked, md_src_explicit=explicit)
+    stage_manifest.params(a.work, md_src=picked, md_src_explicit=explicit,
+                          clean_typography=bool(clean_typo))
 
 
 def stage_audit(a):

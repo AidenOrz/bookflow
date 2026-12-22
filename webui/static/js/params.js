@@ -14,6 +14,7 @@
 
 export const PARAM_LABELS = {
   ocr_engine: "OCR 引擎",
+  mineru_ocr_mode: "MinerU 识别模式",
   md_src: "正文来源",
   dpi: "渲染 DPI",
   device: "OCR 设备",
@@ -21,6 +22,7 @@ export const PARAM_LABELS = {
   limit_pages: "只渲染前 N 页",
   text_layer: "文字层策略",
   conservative_fix: "保守修改",
+  clean_typography: "无损排版清洗",
   no_layout: "跳过版面还原",
   procs: "并行进程数",
   toc_depth: "目录层级",
@@ -33,6 +35,11 @@ const VALUE_LABELS = {
     auto: "自动选择",
     mineru: "MinerU（高精识别+版面）",
     rapidocr: "RapidOCR（内置引擎）"
+  },
+  mineru_ocr_mode: {
+    terms: "术语页视觉 OCR（推荐）",
+    ocr: "全本视觉 OCR",
+    auto: "自动"
   },
   text_layer: {
     off: "完全不用文字层",
@@ -61,8 +68,9 @@ const VALUE_LABELS = {
 };
 
 // 参数在确认表格里的固定顺序：先界面可改的，再方案自带的。
-export const PARAM_ORDER = ["ocr_engine", "dpi", "device", "model", "limit_pages", "text_layer",
-                            "conservative_fix", "no_layout", "procs", "toc_depth", "force"];
+export const PARAM_ORDER = ["ocr_engine", "mineru_ocr_mode", "dpi", "device", "model", "limit_pages",
+                            "text_layer", "clean_typography", "conservative_fix", "no_layout",
+                            "procs", "toc_depth", "force"];
 
 export function paramLabel(key) {
   return PARAM_LABELS[key] || key;

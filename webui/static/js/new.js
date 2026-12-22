@@ -72,7 +72,10 @@ export function mount(ctx) {
     author: "",
     publisher: "",
     presetId: presets.length ? presets[0].id : "",
-    adv: { ocrEngine: "auto", dpi: "300", device: "auto", model: "small", limitPages: "" },
+    adv: {
+      ocrEngine: "auto", mineruOcrMode: "terms", cleanTypography: true,
+      dpi: "300", device: "auto", model: "small", limitPages: ""
+    },
     // 书名与上传编号都没有可用字符时的兜底标识。
     // 必须在本视图内保持不变，否则每敲一个字标识就变一次，确认页没法核对。
     fallbackBookId: randomBookId()
@@ -108,6 +111,8 @@ export function mount(ctx) {
     const dpiOk = /^[0-9]+$/.test(dpiRaw) && Number(dpiRaw) >= 72 && Number(dpiRaw) <= 600;
     dpiAdjusted = dpiRaw !== "" && !dpiOk;
     out.ocr_engine = draft.adv.ocrEngine || "auto";
+    out.mineru_ocr_mode = draft.adv.mineruOcrMode || (base.mineru_ocr_mode || "terms");
+    out.clean_typography = draft.adv.cleanTypography !== false;
     out.dpi = dpiOk ? Number(dpiRaw) : 300;
     out.device = draft.adv.device || "auto";
     out.model = draft.adv.model || "small";
@@ -550,6 +555,11 @@ export function mount(ctx) {
 
   function choosePreset(id) {
     draft.presetId = id;
+    const p = currentPreset();
+    if (p && p.params && p.params.mineru_ocr_mode) {
+      draft.adv.mineruOcrMode = p.params.mineru_ocr_mode;
+      mineruModeSelect.value = draft.adv.mineruOcrMode;
+    }
     syncLimitFromPreset();
     limitInput.value = draft.adv.limitPages;
     renderPresets();
@@ -594,6 +604,19 @@ export function mount(ctx) {
   const modelSelect = el("select", { class: "select", onchange: (ev) => { draft.adv.model = ev.target.value; } },
     ["small", "medium", "server"].map((v) => el("option", { value: v, selected: draft.adv.model === v }, v))
   );
+  const mineruModeSelect = el("select", {
+    class: "select",
+    onchange: (ev) => { draft.adv.mineruOcrMode = ev.target.value; }
+  }, [
+    ["terms", "术语页视觉 OCR（推荐）"],
+    ["ocr", "全本视觉 OCR"],
+    ["auto", "自动（MinerU 默认）"]
+  ].map(([v, lbl]) => el("option", { value: v, selected: (draft.adv.mineruOcrMode || "terms") === v }, lbl)));
+  const cleanTypoInput = el("input", {
+    type: "checkbox",
+    checked: draft.adv.cleanTypography !== false,
+    onchange: (ev) => { draft.adv.cleanTypography = !!ev.target.checked; }
+  });
   const limitInput = el("input", {
     class: "input", type: "number", min: "1", step: "1", placeholder: "留空 = 整本",
     value: draft.adv.limitPages,
@@ -605,6 +628,14 @@ export function mount(ctx) {
       field("DPI", dpiInput, "渲染分辨率，默认 300"),
       field("OCR 设备", deviceSelect, "选 auto 时由系统自动选择"),
       field("OCR 模型", modelSelect, "中文印刷书建议保持 small（更快且准确率更佳）"),
+      field("MinerU 识别模式", mineruModeSelect, "有文字层交叉核对时，默认仅对含外文/学术术语页跑真视觉 OCR"),
+      el("label", { class: "field" },
+        el("span", { class: "field-label", text: "无损排版清洗" }),
+        el("label", { style: { display: "inline-flex", alignItems: "center", gap: "8px", minHeight: "34px", cursor: "pointer" } },
+          cleanTypoInput,
+          el("span", { text: "默认开启（清正文汉字间多余空格、中文半角冒号/逗号/分号及混用括号）" })
+        )
+      ),
       field("只渲染前 N 页", limitInput, "留空表示全书，打样时可填 20~50 页")
     )
   );
