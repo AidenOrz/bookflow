@@ -24,6 +24,24 @@ import {
 } from "./proofread/modals.js";
 
 // 导出纯函数，供 tests/test_webui_js.py 与 main.js / progress.js / output.js 直接复用
+export function pruneSubmittedLocal(localMap, sentList) {
+  if (!localMap || typeof localMap.get !== "function" || !Array.isArray(sentList)) return 0;
+  let removed = 0;
+  for (let i = 0; i < sentList.length; i++) {
+    const sent = sentList[i];
+    if (!sent || !sent.key) continue;
+    const cur = localMap.get(sent.key);
+    if (!cur) continue;
+    const sentRepl = sent.replacement === undefined ? null : sent.replacement;
+    const curRepl = cur.replacement === undefined ? null : cur.replacement;
+    if (cur.verdict === sent.verdict && curRepl === sentRepl) {
+      localMap.delete(sent.key);
+      removed++;
+    }
+  }
+  return removed;
+}
+
 export {
   stripRolePrefixes,
   cleanActorName,
@@ -68,12 +86,22 @@ export function mount(ctx) {
   const alive = () => ctx.alive();
   let es = null;
   let loadSeq = 0;            // 递增请求序号：防止慢返回覆盖较新的分类切换
+  let advanceTimer = null;    // judge() 200ms 自动跳条定时器，需在手动导航/连按/切换时取消
 
   const local = new Map();    // key -> {verdict, replacement}
+  const byKey = new Map();    // 当前 allFlat 的 key -> item 索引（避免 O(N*M) 查找）
+  const knownWasPending = new Map(); // 跨分类记住已见条目的后端待判态，防切分类时进度倒退
   const groupDone = new Set(); // 整组已采纳的组名
   // 拉取这份清单时磁盘上的 revision。提交时原样带回，后端据此判断
   // 「我看到的清单是不是已经过期」。换 only/刷新都会重设它。
   let baseRevision = 0;
+
+  function cancelAdvance() {
+    if (advanceTimer !== null) {
+      clearTimeout(advanceTimer);
+      advanceTimer = null;
+    }
+  }
 
   // ---------- 骨架 ----------
   const root = el("div", { class: "view view-proofread" });
@@ -120,6 +148,7 @@ export function mount(ctx) {
         type: "button", class: only === v ? "active" : "",
         onclick: () => {
           if (only === v) return;
+          cancelAdvance();
           only = v;
           index = 0;
           currentGroup = "全部";
@@ -283,6 +312,7 @@ export function mount(ctx) {
         class: "pr-pill" + (viewFilter === v ? " active" : ""),
         onclick: () => {
           if (viewFilter === v) return;
+          cancelAdvance();
           viewFilter = v;
           currentGroup = "全部";
           rebuildFilteredFlat();
@@ -307,24 +337,33 @@ export function mount(ctx) {
     return !iHoldLease();
   }
 
+  function totalDoneWithLocal() {
+    const total = Number((data && data.total) || allFlat.length || 0);
+    const pendingAll = Number((data && data.pending) || 0);
+    let done = Math.max(0, total - pendingAll);
+    // 本地未提交的判定要即时反映到进度上，否则每判一条都要等提交才动；
+    // 跨分类切换（如 eyes -> noise）时从 knownWasPending 读取原后端状态，防顶部已校对数倒退。
+    local.forEach((v, key) => {
+      const it = byKey.get(key);
+      let wasPending;
+      if (it) wasPending = !itemWasJudged(it);
+      else if (knownWasPending.has(key)) wasPending = knownWasPending.get(key);
+      else return;
+      const nowJudged = !!(v && v.verdict);
+      if (wasPending && nowJudged) done++;
+      else if (!wasPending && !nowJudged) done--;
+    });
+    return { total: total, done: Math.max(0, Math.min(total, done)) };
+  }
+
   // ---- 顶栏进度 ----
   // 进度必须按**全书**算（后端给 total / pending），不能按当前加载的子集算：
   // 默认只拉 eyes 分类的 999 条，可全书有 2380 条待校对，
   // 按子集算就会显示「已校对 999 / 999 条」——看着全做完了，其实一件没做。
   function refreshProgress() {
-    const total = Number((data && data.total) || allFlat.length || 0);
-    const pendingAll = Number((data && data.pending) || 0);
-    let done = Math.max(0, total - pendingAll);
-    // 本地未提交的判定要即时反映到进度上，否则每判一条都要等提交才动
-    local.forEach((v, key) => {
-      const it = allFlat.find((x) => x.key === key);
-      if (!it) return;
-      const wasPending = !itemWasJudged(it);
-      const nowJudged = !!(v && v.verdict);
-      if (wasPending && nowJudged) done++;
-      else if (!wasPending && !nowJudged) done--;
-    });
-    done = Math.max(0, Math.min(total, done));
+    const prog = totalDoneWithLocal();
+    const total = prog.total;
+    const done = prog.done;
     progDone.textContent = fmt.num(done);
     progTotal.textContent = fmt.num(total);
     const pct = total ? (100 * done / total) : 0;
@@ -423,9 +462,7 @@ export function mount(ctx) {
 
   function groupDoneCount() {
     if (currentGroup === "全部") {
-      const total = Number((data && data.total) || 0);
-      const pend = Number((data && data.pending) || 0);
-      return Math.max(0, total - pend);
+      return totalDoneWithLocal().done;
     }
     return groupItems().filter((it) => verdictOf(it)).length;
   }
@@ -472,6 +509,7 @@ export function mount(ctx) {
     groupItems: groupItems,
     groupDoneCount: groupDoneCount,
     refreshProgress: refreshProgress,
+    refreshDecide: () => renderDecideView(subCtx),
     renderAll: renderAll,
     move: move,
     judge: judge,
@@ -495,6 +533,7 @@ export function mount(ctx) {
   }
 
   function selectGroup(name) {
+    cancelAdvance();
     if (name === "未定位" && !flat.some(it => it.unlocated)) {
       viewFilter = "all";
       rebuildFilteredFlat();
@@ -519,6 +558,7 @@ export function mount(ctx) {
   // ================= 交互 =================
 
   function move(delta) {
+    cancelAdvance();
     if (!flat.length) return;
     // buildFlat 将未定位项连续放在清单开头。
     const length = currentGroup === "未定位" ? groupItems().length : flat.length;
@@ -533,6 +573,11 @@ export function mount(ctx) {
   }
 
   function judge(verdict, replacement) {
+    // 若上一条仍处于 200ms 闪绿待跳转窗口，先兑现跳转再判当前新条，避免连按覆盖前一条并丢掉本条。
+    if (advanceTimer !== null) {
+      cancelAdvance();
+      move(1);
+    }
     // 定位不可靠的条目只允许「自行输入」：键盘快捷键和按钮走同一个闸门，
     // 否则先禁按钮、再用快捷键 A 仍然能把它标成「采用 A」。
     const it = current();
@@ -552,14 +597,10 @@ export function mount(ctx) {
       toast("这一条没有 B 候选，请采用 A 保留原文或用「自行输入」修改", "warn");
       return;
     }
-    const prev = local.get(item.key);
     local.set(item.key, {
       verdict: verdict,
       replacement: verdict === "C" ? String(replacement || "") : null
     });
-    if (prev && prev.verdict) {
-      // 不改动，只是改判，不需要再算一次
-    }
     refreshProgress();
     // 200ms 反馈后跳下一条
     const target = decideHost.querySelector(
@@ -567,7 +608,8 @@ export function mount(ctx) {
       : verdict === "?" ? ".pr-btn-s" : ".pr-btn-c");
     if (target) {
       target.classList.add("flash");
-      setTimeout(() => {
+      advanceTimer = setTimeout(() => {
+        advanceTimer = null;
         if (!alive()) return;
         target.classList.remove("flash");
         move(1);
@@ -596,7 +638,8 @@ export function mount(ctx) {
       if (!ok || !alive()) return;
       let n = 0;
       items.forEach((it) => {
-        if (!local.has(it.key) || !local.get(it.key).verdict) {
+        const cur = local.get(it.key);
+        if (!cur || cur.verdict !== v || cur.replacement !== null) {
           local.set(it.key, { verdict: v, replacement: null });
           n++;
         }
@@ -665,6 +708,7 @@ export function mount(ctx) {
   }
 
   function doSubmit() {
+    cancelAdvance();
     if (isLockedByOther()) {
       toast("校对清单当前正由他人或 AI 锁定，请等待对方结束或点击「接管编辑」", "warn", 7000);
       return;
@@ -702,7 +746,13 @@ export function mount(ctx) {
       if (res && Array.isArray(res.stop_hints) && res.stop_hints.length) {
         toast(res.stop_hints[0], "warn", 9000);
       }
-      local.clear();
+      pruneSubmittedLocal(local, updates);
+      if (localCount() > 0) {
+        refreshProgress();
+        return loadDecisions().then(() => {
+          if (alive()) toast("提交期间新增了 " + localCount() + " 条判定，已保留在待提交队列中", "info", 6000);
+        });
+      }
       return refreshThenPreview();
     }).catch((err) => {
       // 409 = 租约冲突或 revision 冲突。
@@ -836,6 +886,7 @@ export function mount(ctx) {
   }
 
   function loadDecisions() {
+    cancelAdvance();
     const reqOnly = only;
     const seq = ++loadSeq;
     return getDecisions(taskId, reqOnly).then((doc) => {
@@ -843,6 +894,13 @@ export function mount(ctx) {
       data = doc || {};
       baseRevision = Number((data && data.revision) || 0);
       allFlat = buildFlat(data);
+      byKey.clear();
+      for (let i = 0; i < allFlat.length; i++) {
+        const it = allFlat[i];
+        if (!it || !it.key) continue;
+        byKey.set(it.key, it);
+        knownWasPending.set(it.key, !itemWasJudged(it));
+      }
       rebuildFilteredFlat();
       const requestedGroup = initialGroup;
       initialGroup = null;
@@ -940,6 +998,9 @@ export function mount(ctx) {
     const action = matchKey(ev);
     if (!action) return;
 
+    if (action === "useA" || action === "useB" || action === "useC" || action === "skip") {
+      if (viewMode === "grid") return;
+    }
     if (action === "useA") { ev.preventDefault(); judge("A"); }
     else if (action === "useB") { ev.preventDefault(); judge("B"); }
     else if (action === "skip") { ev.preventDefault(); judge("?"); }
@@ -964,7 +1025,26 @@ export function mount(ctx) {
     else if (action === "filter") { ev.preventDefault(); filterInput.focus(); }
   }
 
+  function onKeysChanged() {
+    if (!alive()) return;
+    renderDecideView(subCtx);
+  }
+  function onBeforeUnload(ev) {
+    if (localCount() > 0) {
+      ev.preventDefault();
+      ev.returnValue = "";
+    }
+  }
+  if (typeof ctx.setDirtyCheck === "function") {
+    ctx.setDirtyCheck(() => {
+      const n = localCount();
+      return n > 0 ? ("当前有 " + fmt.num(n) + " 条未提交的校对判定，刷新将丢失这些修改。") : "";
+    });
+  }
+
   document.addEventListener("keydown", onKey);
+  window.addEventListener("bookflow:keys-changed", onKeysChanged);
+  window.addEventListener("beforeunload", onBeforeUnload);
 
   // 首屏
   clear(stage);
@@ -982,7 +1062,11 @@ export function mount(ctx) {
 
   // cleanup：切走页面时必须解绑键盘，否则旧页面的快捷键会继续吃掉按键
   root.__cleanup = function () {
+    cancelAdvance();
     document.removeEventListener("keydown", onKey);
+    window.removeEventListener("bookflow:keys-changed", onKeysChanged);
+    window.removeEventListener("beforeunload", onBeforeUnload);
+    if (typeof ctx.setDirtyCheck === "function") ctx.setDirtyCheck(null);
     if (es) { try { es.close(); } catch (e) { /* 忽略 */ } es = null; }
   };
   return root;

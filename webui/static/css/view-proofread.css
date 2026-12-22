@@ -125,6 +125,13 @@
      人被逼着左右拖着看一行字，那是判不了字的。 */
   max-width: 100%;
 }
+.pr-shot.is-zoomed {
+  max-width: none;
+}
+.pr-stage.mode-crop:has(.pr-shot.is-zoomed) {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
 .pr-stage.mode-crop .pr-shot {
   /* 单行切片：宽度吃满，高度自适应，垂直居中 */
   width: 100%;
@@ -136,7 +143,10 @@
 }
 .pr-stage.mode-page { align-items: flex-start; }
 .pr-stage.mode-crop { align-items: center; }
-.pr-shot-wrap { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); }
+.pr-shot-wrap { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); max-width: 100%; }
+.pr-shot-holder { max-width: 100%; }
+.pr-shot-wrap:has(.pr-shot.is-zoomed),
+.pr-shot-holder:has(.pr-shot.is-zoomed) { max-width: none; align-items: flex-start; }
 .pr-shot-hint { font-size: var(--fs-xs); color: var(--fg-faint); }
 
 .pr-shot-fail {

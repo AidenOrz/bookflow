@@ -102,15 +102,39 @@ class TestWebuiE2E(unittest.TestCase):
                 mf.set_stage(run_root, st_name, "ok", count=len(pages))
 
             # 写入可切图的 eyes 条目（不混入未定位项，使「标点空白」分类能触发真实空态再恢复三栏）
+            # 从真实 p-003.png.json 取 3 条存在坐标的行，避免 /crop 返回 404
+            p3_doc = jsonio.read(os.path.join(ocr_dir, "p-003.png.json"))
+            p3_y0s = [float(ln["y0"]) for ln in (p3_doc.get("lines") or []) if ln.get("y0") is not None][:3]
+            if len(p3_y0s) < 3:
+                p3_y0s = [380.0, 380.0, 380.0]
+            cls._e2e_y0s = p3_y0s
             dec_items = [
                 dec.make_decision(
-                    "p-003.png", 380.0,
+                    "p-003.png", p3_y0s[0],
                     A="上述两条线索共同构成了本章讨论在自已经验中的理论起点。",
                     B="上述两条线索共同构成了本章讨论在自己经验中的理论起点。",
                     verdict="?",
                     note="「自已」→「自己」",
                 ),
+                dec.make_decision(
+                    "p-003.png", p3_y0s[1],
+                    A="这一表述在第二处也写作自已经验，供连续按键回归使用。",
+                    B="这一表述在第二处也写作自己经验，供连续按键回归使用。",
+                    verdict="?",
+                    note="「自已」→「自己」",
+                ),
+                dec.make_decision(
+                    "p-003.png", p3_y0s[2],
+                    A="第三处自已经验用于检验连按后是否正确跳转到本条。",
+                    B="第三处自己经验用于检验连按后是否正确跳转到本条。",
+                    verdict="?",
+                    note="「自已」→「自己」",
+                ),
             ]
+            # 确保 3 条 key 唯一（当样本行不足 3 行退回同 y0 时）
+            for idx_it, it in enumerate(dec_items):
+                if idx_it > 0 and it["key"] in {d["key"] for d in dec_items[:idx_it]}:
+                    it["key"] = f"{it['key']}#{idx_it + 1}"
             dec.write(paths.decisions_path(run_root), dec._doc(dec_items, queue_from="audit"))
 
             ws.ROOT = repo_root
@@ -233,6 +257,65 @@ class TestWebuiE2E(unittest.TestCase):
             self.assertIn("新建任务", page.locator(".view-new").inner_text())
             self.assertGreaterEqual(page.locator(".nw-step").count(), 3)
         self._visit("#/new", check)
+
+    def test_proofread_fast_ab_and_settings_preserve_state(self):
+        """回归：快速连按 a->b 不丢判定；设置捕获直接关窗不泄漏；改键不关窗不清 local。"""
+        def check(page):
+            page.wait_for_selector(".pr-loc", timeout=10000)
+            page.keyboard.press("a")
+            page.wait_for_timeout(80)
+            page.keyboard.press("b")
+            page.wait_for_timeout(350)
+            self.assertEqual(page.locator(".pr-bar-actions .badge").inner_text().strip(), "2 条待提交")
+            loc_txt = page.locator(".pr-loc").inner_text()
+            self.assertIn(str(int(self._e2e_y0s[2])) if float(self._e2e_y0s[2]).is_integer() else str(self._e2e_y0s[2]), loc_txt)
+
+            # 捕获按键后直接点 × 关闭，不应吞掉筛选框按键
+            page.locator("header").get_by_role("button", name="设置").click()
+            page.wait_for_selector(".modal .keycap", timeout=5000)
+            page.locator(".modal .keycap").first.click()
+            page.locator(".modal .modal-x").click()
+            filt = page.locator(".pr-filter input")
+            filt.click()
+            filt.fill("")
+            page.keyboard.type("ok")
+            self.assertEqual(filt.input_value(), "ok")
+
+            # 改键不自动关闭弹窗且不清空未提交判定
+            page.locator("header").get_by_role("button", name="设置").click()
+            page.wait_for_selector(".modal .keycap", timeout=5000)
+            page.locator(".modal .keys-row", has_text="跳过这一条").locator(".keycap").click()
+            page.keyboard.press("x")
+            page.wait_for_timeout(200)
+            self.assertEqual(page.locator(".modal").count(), 1, "改键不应自动关闭设置弹窗")
+            page.locator(".modal").get_by_role("button", name="恢复默认").click()
+            page.locator(".modal").get_by_role("button", name="关闭").click()
+            self.assertEqual(page.locator(".pr-bar-actions .badge").inner_text().strip(), "2 条待提交")
+        self._visit("#/task/runs/sample_book/proofread", check)
+
+    def test_progress_cta_contrast_and_toc_indent(self):
+        """回归：进度页「去校对」主按钮前景/背景对比可见；成品页多级目录有缩进。"""
+        def check_progress(page):
+            page.wait_for_selector(".view-progress .pg-timeline", timeout=10000)
+            btn = page.locator("a.btn-primary.pg-rerun.pg-run")
+            btn.wait_for(state="visible", timeout=10000)
+            st = btn.evaluate("el => { const cs = getComputedStyle(el); return [cs.color, cs.backgroundColor]; }")
+            self.assertNotEqual(st[0], st[1], "去校对按钮不应蓝底蓝字：%r" % (st,))
+        self._visit("#/task/runs/sample_book", check_progress)
+
+        def check_toc(page):
+            page.wait_for_selector(".op-toc-row", timeout=10000)
+            indents = page.evaluate("""() => {
+                const l1 = document.querySelector('.op-toc-row[data-level="1"]');
+                const l2 = document.querySelector('.op-toc-row[data-level="2"]');
+                return {
+                    l1: l1 ? parseFloat(getComputedStyle(l1).paddingLeft) : null,
+                    l2: l2 ? parseFloat(getComputedStyle(l2).paddingLeft) : null,
+                };
+            }""")
+            if indents["l1"] is not None and indents["l2"] is not None:
+                self.assertGreater(indents["l2"], indents["l1"], indents)
+        self._visit("#/task/runs/sample_book/output", check_toc)
 
 
 if __name__ == "__main__":

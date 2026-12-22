@@ -1,6 +1,21 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-22
+更新时间：2026-12-23
+
+## 2026-12-23：修复校对页「选 A / 选 B」丢改动状态与 WebUI 并发/样式缺陷
+
+- **校对页状态丢失全链路修复（`webui/static/js/proofread.js`、`proofread/evidence.js`、`settings.js`、`main.js`）**：
+  - **R1/R2 200ms 延迟跳转竞态**：`judge()` 改为单句柄 `advanceTimer` + `cancelAdvance()`；连按或点击下一条/切换分类/提交/销毁前先取消或立即兑现待跳转，彻底消除快速选 A→B 覆盖第 1 条丢第 2 条及手动翻页被旧定时器踢走。
+  - **R3 提交期间新选被清空**：导出纯函数 `pruneSubmittedLocal(localMap, sentList)` 替代无条件 `local.clear()`，仅移除与本次提交值完全一致的条目；若提交期间新增判定则保留待提交队列并提示。
+  - **R4 进度/统计口径与性能**：新增 `byKey` 索引与跨分类 `knownWasPending` 缓存，抽取 `totalDoneWithLocal()` 同时驱动顶部进度条与「全部」分组右下角「已处理」计数，消除切到「标点空白」时顶部已校对数倒退。
+  - **R5 改键/刷新保护**：`main.js` 改键改为派发 `bookflow:keys-changed` 事件原地刷新键帽（不再调用 `route()` 自动关闭设置弹窗并清空 `local`）；注册 `beforeunload` 与 `ctx.setDirtyCheck` 保护顶栏「刷新」；`settings.js` 将按键捕获清理函数挂入弹窗 `onClose` 彻底修复监听泄漏；`parseRoute()` 增加 `safeDecode()` 防畸形 Hash 抛 `URIError`。
+  - **R6 整组采纳**：`adoptWholeGroup()` 支持覆盖组内已有不同本地判定，不再静默跳过。
+  - **R7 网格快扫同步**：网格卡片 `quickSet()` 命中当前右栏条目时同步刷新右栏；网格模式下拦截 `useA`/`useB`/`useC`/`skip` 快捷键防误改。
+- **UI 基础层与 WebUI 后端修复（`ui.js`、`base.css`、`view-progress.css`、`view-proofread.css`、`webui/jobs.py`、`webui/server.py`）**：
+  - `ui.js` 导出 `cssPropName()` 将 `style` 对象 camelCase 转为 kebab-case，恢复成品页多级目录缩进及全站内联样式。
+  - `view-progress.css` 修复时间线「去校对」主按钮蓝底蓝字；`view-proofread.css` 新增 `.pr-shot.is-zoomed` 解除 `max-width: 100%` 使 150%–300% 缩放生效；`base.css` 补齐 `.badge-err` / `.btn-warn` / `.banner-warn` / `.row-gap`。
+  - `webui/jobs.py` 新增原子方法 `Hub.start_if_idle()`（并兼容单测 patch `HUB.start`）并在锁内写入 `j.proc` 防 `abort` 漏杀，消除 6 并发 `POST /stages/{stage}` TOCTOU；`webui/server.py` 为 `HEAD` 跳过响应体、显式拒绝负 `Content-Length`、补全捕获 `ConnectionResetError` / `ConnectionAbortedError`。
+- **回归测试**：在 `tests/test_webui_js.py`、`tests/test_webui_shell.py`、`tests/test_webui_e2e.py` 新增纯函数、并发原子性、HTTP 协议与 Playwright 端到端回归用例。
 
 ## 2026-12-22（九续）：修复页尾新起句子前几字被误判为「可疑短行」
 

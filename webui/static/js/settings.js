@@ -12,7 +12,7 @@ import { ACTIONS, keys, setKey, resetKeys, isDefault, keyLabel, normalizeKey } f
 // 一个键帽按钮：默认显示当前键，点击后进入「等待按键」状态。
 // 捕获阶段用捕获（capture=true）并 stopPropagation，否则校对页的
 // document 级 keydown 会先把它当成判定指令吃掉——改键改到一半跳出确认框。
-function keyCapButton(action, onChanged) {
+function keyCapButton(action, onChanged, registerCapture) {
   const cur = keys()[action.id] || "";
   const btn = el("button", {
     class: "keycap", type: "button",
@@ -21,6 +21,7 @@ function keyCapButton(action, onChanged) {
   }, keyLabel(cur));
 
   function capture() {
+    if (typeof registerCapture === "function") registerCapture(null);
     btn.classList.add("is-capturing");
     btn.textContent = "请按键…";
     let done = false;
@@ -29,6 +30,7 @@ function keyCapButton(action, onChanged) {
       if (done) return;
       done = true;
       document.removeEventListener("keydown", onKey, true);
+      if (typeof registerCapture === "function") registerCapture(null, finish);
       const now = keys()[action.id] || "";
       btn.classList.remove("is-capturing");
       btn.textContent = keyLabel(now);
@@ -56,12 +58,13 @@ function keyCapButton(action, onChanged) {
     }
 
     document.addEventListener("keydown", onKey, true);
+    if (typeof registerCapture === "function") registerCapture(finish);
   }
 
   return btn;
 }
 
-function buildBody(onChanged) {
+function buildBody(onChanged, registerCapture) {
   const wrap = el("div", { class: "keys-panel" });
 
   wrap.appendChild(el("p", { class: "modal-text" },
@@ -77,7 +80,7 @@ function buildBody(onChanged) {
   ACTIONS.forEach((action) => {
     table.appendChild(el("div", { class: "keys-row" },
       el("span", { class: "keys-label", text: action.label }),
-      keyCapButton(action, onChanged)
+      keyCapButton(action, onChanged, registerCapture)
     ));
   });
   wrap.appendChild(table);
@@ -94,10 +97,25 @@ function buildBody(onChanged) {
 export function openSettings(opts) {
   const o = opts || {};
   let body;
+  let cancelCapture = null;
+
+  function registerCapture(fn, onlyIfMatches) {
+    if (fn === null && onlyIfMatches) {
+      if (cancelCapture === onlyIfMatches) cancelCapture = null;
+      return;
+    }
+    if (cancelCapture && cancelCapture !== fn) {
+      const prev = cancelCapture;
+      cancelCapture = null;
+      prev();
+    }
+    cancelCapture = fn || null;
+  }
 
   const resetBtn = el("button", {
     class: "btn btn-ghost", type: "button",
     onclick: () => {
+      registerCapture(null);
       const saved = resetKeys();
       toast(saved ? "快捷键已恢复默认" : "已恢复默认（本次有效，没能存到本地）",
             saved ? "success" : "warn", 5000);
@@ -109,19 +127,20 @@ export function openSettings(opts) {
 
   const doneBtn = el("button", { class: "btn btn-primary", type: "button" }, "关闭");
 
+  const onBodyChanged = () => {
+    resetBtn.disabled = isDefault();
+    if (typeof o.onChange === "function") o.onChange();
+  };
+
   function rebuild() {
-    const fresh = buildBody(() => {
-      if (typeof o.onChange === "function") o.onChange();
-    });
+    registerCapture(null);
+    const fresh = buildBody(onBodyChanged, registerCapture);
     if (body.parentNode) body.parentNode.replaceChild(fresh, body);
     body = fresh;
     resetBtn.disabled = isDefault();
   }
 
-  body = buildBody(() => {
-    resetBtn.disabled = isDefault();
-    if (typeof o.onChange === "function") o.onChange();
-  });
+  body = buildBody(onBodyChanged, registerCapture);
   resetBtn.disabled = isDefault();
 
   // 按钮自己建，不走 openModal 的 actions 数组：那样拿不到 handle 就没法从内部关闭
@@ -129,7 +148,8 @@ export function openSettings(opts) {
     title: "设置",
     body: body,
     width: 560,
-    hideFoot: true
+    hideFoot: true,
+    onClose: () => { registerCapture(null); }
   });
 
   const foot = el("div", { class: "modal-foot" }, resetBtn, el("span", { class: "spacer" }));

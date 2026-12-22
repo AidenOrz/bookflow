@@ -181,8 +181,9 @@
 .pg-stage:hover .pg-rerun, .pg-rerun:focus-visible { opacity: 1; }
 /* 可点的「运行」/「重跑」：这是这一行唯一的操作入口，必须一直看得见。
    默认 .55 的透明度是给「整页随手扫一眼」的静态行留的，而这一行是要动手的行。 */
-.pg-rerun.pg-run { opacity: .9; color: var(--accent); }
-.pg-rerun.pg-run:hover { background: var(--accent-soft); }
+.pg-rerun.pg-run:not(.btn-primary) { opacity: .9; color: var(--accent); }
+.pg-rerun.pg-run:not(.btn-primary):hover { background: var(--accent-soft); }
+.pg-rerun.pg-run.btn-primary { opacity: 1; }
 
 /* ---------- 右栏：日志 ---------- */
 .pg-log-card {

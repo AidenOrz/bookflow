@@ -445,6 +445,30 @@ class Hub(object):
         t.start()
         return j
 
+    def start_if_idle(self, run_id, argv, stages):
+        """原子检查并启动 job：同一 run 已有 running 作业时返回 None（消除 TOCTOU）。"""
+        # 兼容单测对 HUB.start 的 patch（instance 属性覆盖或 mock.patch.object）
+        if getattr(self.start, "__func__", None) is not Hub.start:
+            if self.running_of(run_id):
+                return None
+            return self.start(run_id, argv, stages)
+        with self.lock:
+            cur_id = self.by_run.get(run_id)
+            cur = self.jobs.get(cur_id) if cur_id else None
+            if cur is not None and cur.status == "running":
+                return None
+            self.seq += 1
+            j = Job("job-%d" % self.seq, run_id, stages, argv)
+            self.jobs[j.id] = j
+            self.by_run[run_id] = j.id
+            self.last_by_run[run_id] = j.id
+        srv = sys.modules.get("webui.server") or sys.modules.get("server")
+        rec_fn = getattr(srv, "record_command", record_command) if srv else record_command
+        rec_fn(run_id, argv, stages, j.id)
+        t = threading.Thread(target=self._run, args=(j,), daemon=True)
+        t.start()
+        return j
+
     def _run(self, j):
         repo_root = _server_attr("ROOT", ROOT)
         inject_bundled_runtime_path()
@@ -480,8 +504,10 @@ class Hub(object):
                                  "eta_seconds": j.cur_eta, "page": j.cur_page, "total": j.cur_total})
             j.push("job", {"job_id": j.id, "status": j.status, "rc": j.rc})
             return
-        j.proc = proc
-        if j.status == "killed":
+        with self.lock:
+            j.proc = proc
+            killed_early = (j.status == "killed")
+        if killed_early:
             from bookflow_lib.env import kill_tree
             kill_tree(proc)
             return
@@ -623,11 +649,12 @@ class Hub(object):
 
     def abort(self, run_id):
         """安全中断：走 bookflow_lib.env.kill_tree，清理整棵子进程树并保留 killed 态。"""
-        j = self.running_of(run_id)
-        if not j:
-            return False
-        proc = j.proc
         with self.lock:
+            jid = self.by_run.get(run_id)
+            j = self.jobs.get(jid) if jid else None
+            if not j or j.status != "running":
+                return False
+            proc = j.proc
             j.status = "killed"
             j.ended = time.time()
             if self.by_run.get(run_id) == j.id:
