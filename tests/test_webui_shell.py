@@ -172,6 +172,20 @@ class TestBuildArgvAndHub(unittest.TestCase):
         self.assertEqual(j.stage_hint("  $ python make_md.py --src ocr_layout"), "md")
         self.assertEqual(j.stage_hint("  $ python make_epub.py --md book.md"), "epub")
 
+        # 第三方库日志词（如 MinerU 的 kind=layout）绝不得触发多阶段跳变
+        j_all = ws.Job("job-all", "run-a", ["all"], ["python"])
+        j_all.cur_stage = "ocr"
+        self.assertEqual(
+            j_all.stage_transition_hint("ONNX session ready: kind=layout, providers=['DmlExecutionProvider']"),
+            "",
+        )
+        self.assertEqual(
+            j_all.stage_hint("ONNX session ready: kind=layout, providers=['DmlExecutionProvider']"),
+            "ocr",
+        )
+        self.assertEqual(j_all.stage_transition_hint("  $ python make_md.py --src ocr_mineru"), "md")
+        self.assertEqual(j_all.stage_transition_hint("  -> 后继阶段：epub"), "epub")
+
         events = []
         fake_proc = mock.MagicMock()
         fake_proc.stdout = iter([
