@@ -46,7 +46,7 @@ import { stripRolePrefixes, cleanActorName, parseLegacyActor,
 import { engineCaption, hasCandidateB, shouldHighlightDiff, diffSegments } from %(diffMod)s;
 import { padPageName } from %(galleryMod)s;
 import { taskHash } from %(outputMod)s;
-import { stageMetaParts, computeHeadProgress } from %(progressMod)s;
+import { stageMetaParts, computeHeadProgress, proofreadTimelineInfo } from %(progressMod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
 function roundTrip(name, kind) {
@@ -74,7 +74,8 @@ const out = {
   padPages: %(padPagesJs)s.map((p) => padPageName(p)),
   taskHashes: %(taskHashesJs)s.map((t) => taskHash(t[0], t[1])),
   stageMeta: %(stageMetaJs)s.map((c) => stageMetaParts(c.rec, c.live, c.status)),
-  headProg: %(headProgJs)s.map((c) => computeHeadProgress(c.task, c.live, c.active))
+  headProg: %(headProgJs)s.map((c) => computeHeadProgress(c.task, c.live, c.active)),
+  prTimeline: %(prTimelineJs)s.map((c) => proofreadTimelineInfo(c.task, c.statusData, c.live))
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -223,6 +224,31 @@ def _probe():
                  "live": {"textlayer": {"status": "ok"},
                           "ocr": {"status": "running", "percent": 50.0}},
                  "active": True},
+            ], ensure_ascii=False),
+            "prTimelineJs": json.dumps([
+                # 0: 未生成
+                {"task": {"total_decisions": 0, "pending_decisions": 0},
+                 "statusData": {"decisions": {"present": False}}, "live": {}},
+                # 1: 待校对
+                {"task": {"total_decisions": 120, "pending_decisions": 30},
+                 "statusData": {"decisions": {"present": True, "total": 120, "pending": 30, "invalid": 10, "status": {}}},
+                 "live": {}},
+                # 2: 已校对未写回
+                {"task": {},
+                 "statusData": {"decisions": {"present": True, "total": 50, "pending": 0, "invalid": 2, "status": {"decided": 48}}},
+                 "live": {}},
+                # 3: 已写回
+                {"task": {},
+                 "statusData": {"decisions": {"present": True, "total": 40, "pending": 0, "invalid": 0, "status": {"applied": 40}}},
+                 "live": {}},
+                # 4: 无需校对（0 条差异）
+                {"task": {},
+                 "statusData": {"decisions": {"present": True, "total": 0, "pending": 0, "invalid": 0, "status": {}}},
+                 "live": {}},
+                # 5: 写回中
+                {"task": {},
+                 "statusData": {"decisions": {"present": True, "total": 40, "pending": 0, "invalid": 0, "status": {}}},
+                 "live": {"apply": {"status": "running", "page": 10, "total": 40, "percent": 25.0}}},
             ], ensure_ascii=False),
         })
     return _PROBE_CACHE["r"]
@@ -533,6 +559,58 @@ class TestGridSizePrefs(unittest.TestCase):
         self.assertEqual(hp[0]["percent"], 11.1)
         self.assertEqual(hp[1]["done"], 2)
         self.assertEqual(hp[1]["percent"], 27.8)
+
+    def test_proofread_timeline_info_all_states_always_enterable(self):
+        """校对步骤纳入时间线：覆盖 6 种状态，且校对完毕/写回后仍可「再次查看」。"""
+        rows = _probe()["prTimeline"]
+        self.assertEqual(rows[0]["status"], "missing")
+        self.assertEqual(rows[0]["statusLabel"], "未生成")
+        self.assertEqual(rows[0]["actionLabel"], "进入")
+        self.assertTrue(rows[0]["canEnter"])
+
+        self.assertEqual(rows[1]["status"], "degraded")
+        self.assertEqual(rows[1]["statusLabel"], "待校对")
+        self.assertEqual(rows[1]["metaParts"], ["待校对 30 条", "已处理 80/110"])
+        self.assertEqual(rows[1]["actionLabel"], "去校对")
+        self.assertTrue(rows[1]["primary"])
+        self.assertTrue(rows[1]["canEnter"])
+
+        self.assertEqual(rows[2]["status"], "ok")
+        self.assertEqual(rows[2]["statusLabel"], "已校对")
+        self.assertEqual(rows[2]["metaParts"], ["已校对 48 条", "共 48 条"])
+        self.assertEqual(rows[2]["actionLabel"], "再次查看")
+        self.assertTrue(rows[2]["canEnter"])
+
+        self.assertEqual(rows[3]["status"], "ok")
+        self.assertEqual(rows[3]["statusLabel"], "已写回")
+        self.assertEqual(rows[3]["metaParts"], ["已写回 40 条", "共 40 条"])
+        self.assertEqual(rows[3]["actionLabel"], "再次查看")
+        self.assertTrue(rows[3]["canEnter"])
+
+        self.assertEqual(rows[4]["status"], "ok")
+        self.assertEqual(rows[4]["statusLabel"], "无需校对")
+        self.assertEqual(rows[4]["actionLabel"], "再次查看")
+        self.assertTrue(rows[4]["canEnter"])
+
+        self.assertEqual(rows[5]["status"], "running")
+        self.assertEqual(rows[5]["statusLabel"], "写回中")
+        self.assertEqual(rows[5]["metaParts"], ["25.0%", "页 10/40"])
+        self.assertEqual(rows[5]["actionLabel"], "再次查看")
+        self.assertTrue(rows[5]["canEnter"])
+
+    def test_apply_modal_closes_and_route_clears_modals(self):
+        """确认写回弹窗不再 return false 阻止关闭，且路由切换统一清理残留弹窗。"""
+        with open(os.path.join(ROOT, "webui", "static", "js", "proofread", "modals.js"), encoding="utf-8") as f:
+            modals_src = f.read()
+        with open(os.path.join(ROOT, "webui", "static", "js", "ui.js"), encoding="utf-8") as f:
+            ui_src = f.read()
+        with open(os.path.join(ROOT, "webui", "static", "js", "main.js"), encoding="utf-8") as f:
+            main_src = f.read()
+        idx = modals_src.index("export function showPreviewModal")
+        preview_block = modals_src[idx:]
+        self.assertNotIn("return false", preview_block)
+        self.assertIn("export function closeAllModals()", ui_src)
+        self.assertIn("closeAllModals();", main_src)
 
 
 if __name__ == "__main__":

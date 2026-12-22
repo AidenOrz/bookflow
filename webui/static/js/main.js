@@ -2,7 +2,7 @@
 // 路由与术语见 docs/UI-DESIGN.md §1：
 //   #/tasks  任务列表 | #/new  新建任务 | #/task/:id  处理进度
 //   #/task/:id/proofread  校对 | #/task/:id/output  成品
-import { el, clear, toast, errorBar, skeleton, openModal } from "./ui.js";
+import { el, clear, toast, errorBar, skeleton, openModal, closeAllModals } from "./ui.js";
 import { getState, getDoctor, describeError } from "./api.js";
 import * as tasksView from "./tasks.js";
 import * as newView from "./new.js";
@@ -339,6 +339,7 @@ const VIEWS = {
 function route() {
   const main = document.getElementById("main");
   if (!main) return;
+  closeAllModals();
   if (typeof currentCleanup === "function") {
     try { currentCleanup(); } catch (e) { /* 清理失败不阻塞导航 */ }
   }
