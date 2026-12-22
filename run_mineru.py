@@ -50,7 +50,7 @@ def block_segments(b):
     """目录按顶层 text 分条，独立页码并回尚无页码的条目。"""
     content = b.get("content") or []
     parts = [content]
-    if b["type"] == "index" and isinstance(content, list):
+    if b.get("type") == "index" and isinstance(content, list):
         entries = [c for c in content if isinstance(c, dict) and c.get("type") == "text"]
         if len(entries) > 1:
             parts = entries
@@ -67,10 +67,12 @@ def block_segments(b):
 def _estimate_line_h(blocks, H):
     default = max(24.0, H / 38.0)
     singles = []
-    for b in blocks:
-        if b["type"] not in ("text", "list", "ref_text", "paragraph_title", "page_footnote"):
+    for b in (blocks or ()):
+        if b.get("type") not in ("text", "list", "ref_text", "paragraph_title", "page_footnote"):
             continue
-        box = b["bbox"]
+        box = b.get("bbox")
+        if not box or len(box) < 4:
+            continue
         h = (box[3] - box[1]) * H
         if 0.4 * default <= h <= 1.8 * default and 4 <= len(flatten_text(b).strip()) <= 36:
             singles.append(h)
@@ -96,9 +98,12 @@ def split_lines(text, est_lines=1):
 def _page_doc(name, w, h, blocks, ver):
     line_h = _estimate_line_h(blocks, h)
     lines, regions = [], []
-    for bi, b in enumerate(blocks):
-        cls = REGION_MAP.get(b["type"], "text")
-        x0, y0, x1, y1 = (round(v * scale, 1) for v, scale in zip(b["bbox"], (w, h, w, h)))
+    for bi, b in enumerate(blocks or ()):
+        cls = REGION_MAP.get(b.get("type"), "text")
+        box = b.get("bbox")
+        if not box or len(box) < 4:
+            continue
+        x0, y0, x1, y1 = (round(v * scale, 1) for v, scale in zip(box, (w, h, w, h)))
         regions.append({"x0": x0, "y0": y0, "x1": x1, "y1": y1, "cls": cls, "s": 1.0})
         parts = block_segments(b)
         if not parts:
@@ -132,7 +137,7 @@ def convert(doc, pages_dir=None, limit_pages=0):
     sizes = {p.get("page_idx", i) + 1: p for i, p in enumerate(layout.get("pages", []))}
     ver = doc.get("metadata", {}).get("producer", {}).get("version", "4.4.4")
     result = {}
-    for i, page in enumerate(doc["pages"]):
+    for i, page in enumerate(doc.get("pages") or []):
         no = page.get("page_idx", i) + 1
         if limit_pages and no > limit_pages:
             continue
@@ -144,7 +149,7 @@ def convert(doc, pages_dir=None, limit_pages=0):
             w, h = (round(sizes[no][key] * 300 / 72) for key in ("width_pt", "height_pt"))
         else:
             raise ValueError("第 %d 页没有页图或 PDF 页面尺寸" % no)
-        result[no] = _page_doc(name, w, h, page["blocks"], ver)
+        result[no] = _page_doc(name, w, h, page.get("blocks") or [], ver)
     return result
 
 

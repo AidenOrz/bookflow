@@ -2,6 +2,15 @@
 
 更新时间：2026-12-22
 
+## 2026-12-22（再再续）：修复 MinerU 空白页 `KeyError: 'blocks'` 与阶段误跳变
+
+1. **修复 `run_mineru.py` 解析空白页崩溃**：
+   - MinerU 4.4.4（`docvortex.schema.PageInfo`）序列化默认 `exclude_defaults=True`，空白页（`blocks == []`）会省略 `"blocks"` 键；此前 `runs/book-1hrklo`（341 页）推理完成后在 `run_mineru.py:147` 触发 `KeyError: 'blocks'`。
+   - `convert()` / `_page_doc()` / `_estimate_line_h()` / `block_segments()` 统一改用 `.get()` 并跳过缺 `bbox` 残缺块，空白页正常输出空 `lines=[]`、`regions=[]` 的合法 `pagedoc` 保证页数守恒。
+2. **修复 `webui/jobs.py` 日志阶段误跳变**：
+   - 新增 `Job.stage_transition_hint()` 仅匹配明确的脚本调用名（`_SCRIPT_STAGE_HINTS`）或 `-> 后继阶段：<stage>` 标记，避免 MinerU 日志 `ONNX session ready: kind=layout` 提前将 `ocr` 标为完成并跳到 `layout`。
+3. **补充回归测试**：`tests/test_mineru_pipeline.py` 与 `tests/test_webui_shell.py`。
+
 ## 2026-12-22（再续）：安装 `jieba`/`rapidocr`、修复 WebUI 日志刷新/卡渲染/中断与一键续跑
 
 1. **本机默认 Python（`E:\anaconda3\python.exe`）补齐依赖**：安装 `jieba`、`rapidocr`、`rapid_layout`、`pypdf`，`bookflow.py doctor` 必需项全绿。

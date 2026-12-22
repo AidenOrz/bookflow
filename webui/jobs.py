@@ -58,6 +58,7 @@ _SCRIPT_STAGE_HINTS = (
 RE_STAGE_HINT = re.compile(
     r"\b(apply|render|textlayer|ocr2|ocr|repair|layout|md|verify|audit|epub|table|decisions|disagree)\b"
 )
+RE_EXPLICIT_THEN = re.compile(r"->\s*后继阶段[：:]\s*(\w+)")
 # 只匹配行首的页进度行（如 "  12/310  3.4s"、"  12/310"、"  页 1/2"），
 # 避免把 "[1/3]"、日期 "2026/12/10" 或正文里的 "覆盖 10/300 页" 误报为进度条页码。
 RE_PAGE_PROGRESS = re.compile(r"^\s*(?:页\s*)?(\d+)\s*/\s*(\d+)(?:\s|$)")
@@ -139,16 +140,25 @@ class Job(object):
                 del self.lines[: len(self.lines) - LOG_KEEP]
         self.push("log", {"t": _now(), "stage": self.stage_hint(line), "line": line})
 
-    def stage_hint(self, line):
-        """从日志行里猜当前阶段（给 SSE 的 log 事件与多阶段进度推进用）。"""
+    def stage_transition_hint(self, line):
+        """仅从明确的脚本调用或后继阶段标记识别阶段切换，避免第三方库日志词误跳变。"""
         s = line or ""
         for needle, st in _SCRIPT_STAGE_HINTS:
             if needle in s:
                 if st == "disagree" and ("verify" in self.stages or "all" in self.stages or "verify.json" in s):
                     return "verify"
                 return st
-        m = RE_STAGE_HINT.search(s)
-        return m.group(1) if m else (self.stages[0] if len(self.stages) == 1 else "")
+        m = RE_EXPLICIT_THEN.search(s)
+        return m.group(1) if m else ""
+
+    def stage_hint(self, line):
+        """从日志行里猜当前阶段（优先脚本名/显式后继标记，其次 cur_stage）。"""
+        hit = self.stage_transition_hint(line)
+        if hit:
+            return hit
+        if self.cur_stage:
+            return self.cur_stage
+        return self.stages[0] if len(self.stages) == 1 else ""
 
     def snapshot(self):
         return {
@@ -243,7 +253,7 @@ class Hub(object):
                              "eta_seconds": None, "page": 0, "total": 0})
         for line in proc.stdout:
             line = line.rstrip("\r\n")
-            hint = j.stage_hint(line)
+            hint = j.stage_transition_hint(line)
             j.log(line)
             if j.status == "killed":
                 continue

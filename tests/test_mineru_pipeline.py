@@ -667,3 +667,31 @@ class TestMineruLayout(unittest.TestCase):
         entries = layout.parse_toc([_ml_page(lines)], {0: lines}, 40, 40, [0])
         self.assertEqual([(e["title"], e["page"]) for e in entries],
                          [("序言", 1), ("第一章", 5)])
+
+    def test_convert_handles_blank_pages_without_blocks_key_and_missing_bbox(self):
+        """模拟 docvortex exclude_defaults=True：空白页省略 blocks 键及残缺块缺 bbox。"""
+        doc = {
+            "metadata": {"producer": {"version": "4.4.4"}},
+            "extensions": {
+                "docvortex_layout": {
+                    "pages": [
+                        {"page_idx": 0, "width_pt": 240, "height_pt": 360},
+                        {"page_idx": 1, "width_pt": 240, "height_pt": 360},
+                        {"page_idx": 2, "width_pt": 240, "height_pt": 360},
+                    ]
+                }
+            },
+            "pages": [
+                {"page_idx": 0, "blocks": [block("text", "正文。", 0.1, 0.2), {"type": "text", "content": "无框"}]},
+                {"page_idx": 1},  # 空白页：无 blocks 键
+                {"page_idx": 2, "blocks": []},
+            ],
+        }
+        got = mineru.convert(doc)
+        self.assertEqual(sorted(got.keys()), [1, 2, 3])
+        self.assertEqual([ln["t"] for ln in got[1]["lines"]], ["正文。"])
+        for blank_no in (2, 3):
+            self.assertEqual(got[blank_no]["lines"], [])
+            self.assertEqual(got[blank_no]["regions"], [])
+            self.assertEqual(got[blank_no]["producer"]["name"], "mineru")
+            self.assertEqual(pagedoc.check(got[blank_no]), [])
