@@ -42,7 +42,7 @@ import { stripRolePrefixes, cleanActorName, parseLegacyActor,
          resolveEvidenceView,
          normalizeGridPrefs, gridStyleOf, activeGridPresetId,
          remapGridPage } from %(mod)s;
-import { engineCaption, hasCandidateB, shouldHighlightDiff } from %(diffMod)s;
+import { engineCaption, hasCandidateB, shouldHighlightDiff, diffSegments } from %(diffMod)s;
 import { padPageName } from %(galleryMod)s;
 import { taskHash } from %(outputMod)s;
 
@@ -68,6 +68,7 @@ const out = {
   evFallback: %(evFallbackJs)s.map((t) => resolveEvidenceView(t[0], t[1])),
   engineCaps: %(engineCapJs)s.map((d) => engineCaption(d)),
   singleCand: %(singleCandJs)s.map((it) => ({ hasB: hasCandidateB(it), showDiff: shouldHighlightDiff(it) })),
+  diffSegs: %(diffSegsJs)s.map((c) => ({ a: diffSegments(c.diff, "a", c.A), b: diffSegments(c.diff, "b", c.B) })),
   padPages: %(padPagesJs)s.map((p) => padPageName(p)),
   taskHashes: %(taskHashesJs)s.map((t) => taskHash(t[0], t[1]))
 };
@@ -170,6 +171,16 @@ def _probe():
                 {"A": "它是很对的", "B": "它是对的", "diff": [{"op": "delete", "i1": 2, "i2": 3}]},
                 {"A": "", "B": "新行", "diff": [{"op": "insert", "j1": 0, "j2": 2}]},
                 {"A": "原文", "B": "建议", "diff": []},
+            ], ensure_ascii=False),
+            "diffSegsJs": json.dumps([
+                {"A": "Criminal", "B": "Crimal",
+                 "diff": [{"op": "delete", "a": "in", "b": "", "i1": 4, "i2": 6, "j1": 4, "j2": 4}]},
+                {"A": "Crimal", "B": "Criminal",
+                 "diff": [{"op": "insert", "a": "", "b": "in", "i1": 4, "i2": 4, "j1": 4, "j2": 6}]},
+                {"A": "引入", "B": "引人",
+                 "diff": [{"op": "replace", "a": "入", "b": "人", "i1": 1, "i2": 2, "j1": 1, "j2": 2}]},
+                {"A": "甲 乙", "B": "甲乙",
+                 "diff": [{"op": "delete", "a": " ", "b": "", "i1": 1, "i2": 2, "j1": 1, "j2": 1}]},
             ], ensure_ascii=False),
             "padPagesJs": json.dumps([1, 15, 120, 0, None, "abc"]),
             "taskHashesJs": json.dumps([
@@ -412,6 +423,52 @@ class TestGridSizePrefs(unittest.TestCase):
             {"hasB": True, "showDiff": False},
             {"hasB": True, "showDiff": False},
         ])
+
+    def test_diff_segments_extra_and_missing_semantics(self):
+        """多出字符侧标为 extra（加粗下划线，无删除线），缺字侧内联显示淡色删除线 missing。"""
+        got = _probe()["diffSegs"]
+        # Criminal vs Crimal (delete 'in')
+        self.assertEqual(got[0]["a"], [
+            {"kind": "plain", "text": "Crim"},
+            {"kind": "mark", "op": "extra", "text": "in"},
+            {"kind": "plain", "text": "al"},
+        ])
+        self.assertEqual(got[0]["b"], [
+            {"kind": "plain", "text": "Crim"},
+            {"kind": "missing", "op": "delete", "text": "in"},
+            {"kind": "plain", "text": "al"},
+        ])
+        # Crimal vs Criminal (insert 'in')
+        self.assertEqual(got[1]["a"], [
+            {"kind": "plain", "text": "Crim"},
+            {"kind": "missing", "op": "insert", "text": "in"},
+            {"kind": "plain", "text": "al"},
+        ])
+        self.assertEqual(got[1]["b"], [
+            {"kind": "plain", "text": "Crim"},
+            {"kind": "mark", "op": "extra", "text": "in"},
+            {"kind": "plain", "text": "al"},
+        ])
+        # 引入 vs 引人 (replace)
+        self.assertEqual(got[2]["a"], [
+            {"kind": "plain", "text": "引"},
+            {"kind": "mark", "op": "replace", "text": "入"},
+        ])
+        self.assertEqual(got[2]["b"], [
+            {"kind": "plain", "text": "引"},
+            {"kind": "mark", "op": "replace", "text": "人"},
+        ])
+        # 甲 乙 vs 甲乙 (纯空格 delete 不生成空白 missing 占位)
+        self.assertEqual(got[3]["b"], [
+            {"kind": "plain", "text": "甲"},
+            {"kind": "plain", "text": "乙"},
+        ])
+        css_path = os.path.join(ROOT, "webui", "static", "css", "view-proofread.css")
+        with open(css_path, encoding="utf-8") as f:
+            css = f.read()
+        self.assertNotIn("mark.d-delete", css)
+        self.assertIn(".d-missing", css)
+        self.assertIn("user-select: none", css)
 
     def test_output_submodule_pure_helpers(self):
         """校验 output/ 子模块导出的纯函数（padPageName 与 taskHash）。"""

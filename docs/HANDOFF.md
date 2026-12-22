@@ -2,6 +2,12 @@
 
 更新时间：2026-12-22
 
+## 2026-12-22（六续）：优化双候选增删差异高亮语义（多出加粗下划线 / 缺字淡色删除线）
+
+- `webui/static/js/proofread/diff.js`：新增导出纯函数 `diffSegments()` 并由 `renderDiffSide()` 复用。多出字符一侧（A 侧 `delete` / B 侧 `insert`）不再打删除线，改为 `mark.d-extra`（加粗 + 下划线）；缺少字符一侧在缺口处内联渲染 `.d-missing`（淡色删除线、`aria-hidden="true"`、`user-select: none`，复制文本仍保持纯净），纯空格缺口不插占位。
+- `webui/static/css/view-proofread.css`：移除 `mark.d-delete` 删除线规则，新增 `.pr-cand-body .d-missing, .pr-grid-text .d-missing`。
+- `tests/test_webui_js.py`：新增 `test_diff_segments_extra_and_missing_semantics` 覆盖 `Criminal`/`Crimal` 双向增删、`replace`、纯空格缺口及 CSS 规则断言。
+
 ## 2026-12-22（五续）：无损排版清洗、MinerU 术语页视觉 OCR 与外文学术术语交叉对比
 
 1. **MinerU 吃字修复与术语页定向视觉 OCR（`run_mineru.py`、`bookflow.py`、`bookflow_lib/stages.py`）**：

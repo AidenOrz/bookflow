@@ -188,10 +188,15 @@
   text-underline-offset: 3px;
 }
 .pr-cand-body mark.d-insert { text-decoration-style: solid; }
-/* 删除用删除线：它在这一侧本来就不该存在，划掉比加下划线更符合语义 */
-.pr-cand-body mark.d-delete {
+/* 缺字内联提示：仅在缺少该字符的那一侧以淡色删除线显示，且不可选中复制 */
+.pr-cand-body .d-missing,
+.pr-grid-text .d-missing {
+  color: var(--fg-faint);
+  font-weight: 400;
   text-decoration: line-through;
-  text-decoration-thickness: 2px;
+  text-decoration-thickness: 1.5px;
+  opacity: .75;
+  user-select: none;
 }
 .pr-cand-note { margin-top: 4px; font-size: var(--fs-xs); color: var(--fg-faint); }
 
@@ -477,5 +482,4 @@
   background: none; color: inherit; font-weight: 700;
   text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 2px;
 }
-.pr-grid-text mark.d-delete { text-decoration: line-through; }
 .pr-grid-actions { display: flex; align-items: center; gap: 4px; margin-top: auto; padding-top: 2px; }
