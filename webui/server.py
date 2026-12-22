@@ -858,7 +858,7 @@ class Handler(BaseHTTPRequestHandler):
                 "stage": job.cur_stage,
                 "status": "running",
                 "percent": job.cur_percent,
-                "eta_seconds": None,
+                "eta_seconds": job.cur_eta,
                 "page": job.cur_page,
                 "total": job.cur_total,
             } if (job.status == "running" and job.cur_stage) else None

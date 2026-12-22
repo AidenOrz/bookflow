@@ -64,6 +64,228 @@ RE_EXPLICIT_THEN = re.compile(r"->\s*后继阶段[：:]\s*(\w+)")
 # 只匹配行首的页进度行（如 "  12/310  3.4s"、"  12/310"、"  页 1/2"），
 # 避免把 "[1/3]"、日期 "2026/12/10" 或正文里的 "覆盖 10/300 页" 误报为进度条页码。
 RE_PAGE_PROGRESS = re.compile(r"^\s*(?:页\s*)?(\d+)\s*/\s*(\d+)(?:\s|$)")
+RE_ETA = re.compile(r"预计剩余\s+([\d.]+)\s*(s|秒|m|分|分钟)")
+RE_MINERU_RUN = re.compile(r"page_count\s*=\s*(\d+)")
+RE_MINERU_WINDOW = re.compile(
+    r"Hybrid\s+processing\s+window\s+(\d+)\s*/\s*(\d+)\s*:\s*pages\s+(\d+)\s*-\s*(\d+)\s*/\s*(\d+)"
+)
+RE_TQDM_PHASE = re.compile(
+    r"(Layout Predict|MFD Predict|MFR Predict|Table Predict|VLM Predict|OCR-det|OCR-rec|\w+\s+Predict)"
+    r":\s*(\d+)%\|[^|\r\n]*\|\s*(\d+)\s*/\s*(\d+)"
+)
+_MINERU_PHASE_RANGES = {
+    "Layout Predict": (0.00, 0.20),
+    "MFD Predict": (0.20, 0.30),
+    "MFR Predict": (0.20, 0.30),
+    "Table Predict": (0.20, 0.30),
+    "VLM Predict": (0.20, 0.70),
+    "OCR-det": (0.70, 0.85),
+    "OCR-rec": (0.85, 0.98),
+}
+_DISK_POLL_DIRS = {
+    "render": (("pages", ".png"),),
+    "textlayer": (("ocr_text", ".png.json"),),
+    "ocr": (("ocr_mineru", ".png.json"), ("ocr", ".png.json")),
+    "repair": (("ocr_fix", ".png.json"),),
+    "layout": (("ocr_layout", ".png.json"),),
+}
+
+
+def _parse_eta_seconds(line):
+    m = RE_ETA.search(line or "")
+    if not m:
+        return None
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return None
+    unit = m.group(2)
+    if unit in ("m", "分", "分钟"):
+        val *= 60.0
+    if val < 0:
+        return None
+    return round(val, 1)
+
+
+class StageProgressParser(object):
+    """纯进度解析器：支持常规页进度/ETA 以及 MinerU 多窗口 + tqdm 子阶段。"""
+
+    def __init__(self, stage=""):
+        self.reset(stage)
+
+    def reset(self, stage=""):
+        self.stage = stage or ""
+        self.percent = 0.0
+        self.page = 0
+        self.total = 0
+        self.eta_seconds = None
+        self.total_pages = 0
+        self.win_start = 0
+        self.win_end = 0
+        self.win_idx = 0
+        self.win_total = 0
+        self.last_kind = ""
+
+    def feed(self, line):
+        """解析一行日志。有进度更新时返回 (percent, page, total, eta_seconds)，否则 None。"""
+        s = line or ""
+        if not self.stage:
+            return None
+
+        m = RE_PAGE_PROGRESS.search(s)
+        if m:
+            try:
+                page, total = int(m.group(1)), int(m.group(2))
+            except ValueError:
+                return None
+            if total <= 0:
+                return None
+            eta = _parse_eta_seconds(s)
+            pct = round(min(100.0, 100.0 * page / total), 1)
+            self.page = page
+            self.total = total
+            self.percent = pct
+            self.eta_seconds = eta
+            self.last_kind = "page"
+            return (self.percent, self.page, self.total, self.eta_seconds)
+
+        if self.stage != "ocr":
+            return None
+
+        mw = RE_MINERU_WINDOW.search(s)
+        if mw:
+            try:
+                w_idx, w_tot, w_start, w_end, tot = (int(mw.group(i)) for i in range(1, 6))
+            except ValueError:
+                return None
+            if tot <= 0 or w_start <= 0 or w_end < w_start:
+                return None
+            self.win_idx = w_idx
+            self.win_total = w_tot
+            self.win_start = w_start
+            self.win_end = w_end
+            self.total_pages = tot
+            self.total = tot
+            done_before = max(0, w_start - 1)
+            pct = min(99.5, round(100.0 * done_before / tot, 1))
+            if pct >= self.percent:
+                self.percent = pct
+            if done_before > self.page:
+                self.page = done_before
+            self.last_kind = "mineru_window"
+            return (self.percent, self.page, self.total, self.eta_seconds)
+
+        mr = RE_MINERU_RUN.search(s)
+        if mr:
+            try:
+                tot = int(mr.group(1))
+            except ValueError:
+                return None
+            if tot > 0:
+                self.total_pages = tot
+                if not self.total:
+                    self.total = tot
+            return None
+
+        mt = RE_TQDM_PHASE.search(s)
+        if mt and self.total_pages > 0:
+            phase = mt.group(1)
+            try:
+                cur_n, tot_n = int(mt.group(3)), int(mt.group(4))
+            except ValueError:
+                return None
+            if tot_n <= 0:
+                return None
+            ratio = max(0.0, min(1.0, cur_n / float(tot_n)))
+            lo, hi = _MINERU_PHASE_RANGES.get(phase, (0.00, 0.95))
+            w_frac = lo + (hi - lo) * ratio
+            if self.win_start > 0 and self.win_end >= self.win_start:
+                w_start, w_end = self.win_start, self.win_end
+            else:
+                w_start, w_end = 1, self.total_pages
+            est_pages = (w_start - 1) + (w_end - w_start + 1) * w_frac
+            pct = min(99.5, round(100.0 * est_pages / self.total_pages, 1))
+            est_int = min(self.total_pages, int(est_pages))
+            self.total = self.total_pages
+            if pct > self.percent:
+                self.percent = pct
+            if est_int > self.page:
+                self.page = est_int
+            self.last_kind = "tqdm"
+            return (self.percent, self.page, self.total, self.eta_seconds)
+
+        return None
+
+
+def _argv_int_opt(argv, flag):
+    items = [str(x) for x in (argv or ())]
+    for i, tok in enumerate(items):
+        if tok == flag and i + 1 < len(items):
+            try:
+                return int(items[i + 1])
+            except ValueError:
+                return 0
+        if tok.startswith(flag + "="):
+            try:
+                return int(tok.split("=", 1)[1])
+            except ValueError:
+                return 0
+    return 0
+
+
+def _count_files(directory, suffix, min_mtime=None):
+    if not os.path.isdir(directory):
+        return 0
+    suf = suffix.lower()
+    n = 0
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                if not entry.name.lower().endswith(suf):
+                    continue
+                if min_mtime is not None:
+                    try:
+                        if entry.stat().st_mtime < min_mtime:
+                            continue
+                    except OSError:
+                        continue
+                n += 1
+    except OSError:
+        return 0
+    return n
+
+
+def _poll_stage_disk_progress(run_root, stage, argv, stage_started):
+    """读取当前阶段磁盘产物计数与目标总页数，返回 (count, expected_total)。"""
+    specs = _DISK_POLL_DIRS.get(stage)
+    if not specs or not run_root or not os.path.isdir(run_root):
+        return (0, 0)
+    import manifest as mf
+
+    work = paths.work_dir(run_root)
+    doc = mf.read(run_root) or {}
+    inp_pages = int((doc.get("input") or {}).get("pages") or 0)
+    limit = _argv_int_opt(argv, "--limit-pages")
+    if limit <= 0:
+        limit = int((doc.get("params") or {}).get("limit_pages") or 0)
+
+    expected = inp_pages
+    if limit > 0:
+        expected = min(expected, limit) if expected > 0 else limit
+    if stage != "render":
+        rendered = _count_files(os.path.join(work, "pages"), ".png")
+        if rendered > 0:
+            expected = rendered
+
+    is_force = "--force" in [str(x) for x in (argv or ())]
+    min_mtime = (float(stage_started) - 1.0) if (is_force and stage_started) else None
+
+    count = 0
+    for subdir, suffix in specs:
+        c = _count_files(os.path.join(work, subdir), suffix, min_mtime=min_mtime)
+        if c > count:
+            count = c
+    return (count, expected)
 
 
 def _server_attr(name, default):
@@ -122,6 +344,8 @@ class Job(object):
         self.cur_percent = 0.0
         self.cur_page = 0
         self.cur_total = 0
+        self.cur_eta = None
+        self.stage_started = self.started
         self.last_line = ""
 
     def push(self, ev, data):
@@ -173,6 +397,7 @@ class Job(object):
             "percent": self.cur_percent,
             "page": self.cur_page,
             "total": self.cur_total,
+            "eta_seconds": self.cur_eta,
             "lines": len(self.lines),
             "last_line": self.last_line,
             "elapsed": round((self.ended or time.time()) - self.started, 1),
@@ -225,7 +450,17 @@ class Hub(object):
         inject_bundled_runtime_path()
         expected = _ALL_STAGE_ORDER if j.stages == ["all"] else tuple(j.stages)
         cur = expected[0] if expected else ""
-        j.cur_stage = cur
+        parser = StageProgressParser(cur)
+        last_push_at = 0.0
+        last_push_pct = -1.0
+        last_push_page = -1
+        with j.lock:
+            j.cur_stage = cur
+            j.cur_percent = 0.0
+            j.cur_page = 0
+            j.cur_total = 0
+            j.cur_eta = None
+            j.stage_started = time.time()
         j.log("$ " + " ".join(str(x) for x in j.argv[1:]))
         try:
             proc = subprocess.Popen(
@@ -242,7 +477,7 @@ class Hub(object):
                     self.by_run.pop(j.run_id, None)
             if cur:
                 j.push("stage", {"stage": cur, "status": "failed", "percent": j.cur_percent,
-                                 "eta_seconds": None, "page": j.cur_page, "total": j.cur_total})
+                                 "eta_seconds": j.cur_eta, "page": j.cur_page, "total": j.cur_total})
             j.push("job", {"job_id": j.id, "status": j.status, "rc": j.rc})
             return
         j.proc = proc
@@ -253,40 +488,120 @@ class Hub(object):
         if cur:
             j.push("stage", {"stage": cur, "status": "running", "percent": 0.0,
                              "eta_seconds": None, "page": 0, "total": 0})
-        for line in proc.stdout:
-            line = line.rstrip("\r\n")
-            hint = j.stage_transition_hint(line)
-            j.log(line)
-            if j.status == "killed":
-                continue
-            if len(expected) > 1 and hint in expected:
-                idx_cur = expected.index(cur) if cur in expected else -1
-                idx_hint = expected.index(hint)
-                if idx_hint > idx_cur:
-                    if cur:
-                        j.push("stage", {"stage": cur, "status": "ok", "percent": 100.0,
+        run_root = runs.resolve(j.run_id, repo_root)
+        stop_poll = threading.Event()
+        poller = None
+
+        def _disk_poller():
+            while not stop_poll.wait(1.0):
+                if j.status != "running":
+                    return
+                with j.lock:
+                    st_name = j.cur_stage
+                    st_started = j.stage_started
+                if st_name not in _DISK_POLL_DIRS:
+                    continue
+                cnt, exp_tot = _poll_stage_disk_progress(run_root, st_name, j.argv, st_started)
+                if cnt <= 0:
+                    continue
+                emit = None
+                with j.lock:
+                    if j.status != "running" or j.cur_stage != st_name:
+                        continue
+                    if exp_tot > 0:
+                        pct = min(99.9, round(100.0 * cnt / exp_tot, 1))
+                        if cnt > j.cur_page or pct > j.cur_percent or (j.cur_total == 0 and exp_tot > 0):
+                            j.cur_page = max(j.cur_page, min(cnt, exp_tot))
+                            j.cur_total = exp_tot
+                            j.cur_percent = max(j.cur_percent, pct)
+                            emit = {"stage": st_name, "status": "running",
+                                    "percent": j.cur_percent, "eta_seconds": j.cur_eta,
+                                    "page": j.cur_page, "total": j.cur_total}
+                    elif cnt > j.cur_page and j.cur_total == 0:
+                        j.cur_page = cnt
+                        emit = {"stage": st_name, "status": "running",
+                                "percent": j.cur_percent, "eta_seconds": j.cur_eta,
+                                "page": j.cur_page, "total": 0}
+                if emit is not None:
+                    j.push("stage", emit)
+
+        if run_root and os.path.isdir(run_root):
+            poller = threading.Thread(target=_disk_poller, daemon=True)
+            poller.start()
+
+        try:
+            for line in proc.stdout:
+                line = line.rstrip("\r\n")
+                hint = j.stage_transition_hint(line)
+                j.log(line)
+                if j.status == "killed":
+                    continue
+                if len(expected) > 1 and hint in expected:
+                    idx_cur = expected.index(cur) if cur in expected else -1
+                    idx_hint = expected.index(hint)
+                    if idx_hint > idx_cur:
+                        if cur:
+                            with j.lock:
+                                done_page = j.cur_total or j.cur_page
+                                done_total = j.cur_total
+                            j.push("stage", {"stage": cur, "status": "ok", "percent": 100.0,
+                                             "eta_seconds": None, "page": done_page, "total": done_total})
+                        cur = hint
+                        parser.reset(cur)
+                        last_push_at = 0.0
+                        last_push_pct = -1.0
+                        last_push_page = -1
+                        with j.lock:
+                            j.cur_stage = cur
+                            j.cur_percent = 0.0
+                            j.cur_page = 0
+                            j.cur_total = 0
+                            j.cur_eta = None
+                            j.stage_started = time.time()
+                        j.push("stage", {"stage": cur, "status": "running", "percent": 0.0,
                                          "eta_seconds": None, "page": 0, "total": 0})
-                    cur = hint
-                    j.cur_stage = cur
-                    j.cur_percent = 0.0
-                    j.cur_page = 0
-                    j.cur_total = 0
-                    j.push("stage", {"stage": cur, "status": "running", "percent": 0.0,
-                                     "eta_seconds": None, "page": 0, "total": 0})
-            m = RE_PAGE_PROGRESS.search(line)
-            if m and cur:
-                try:
-                    page, total = int(m.group(1)), int(m.group(2))
-                except ValueError:
-                    page = total = 0
-                if total:
-                    j.cur_page = page
-                    j.cur_total = total
-                    j.cur_percent = round(100.0 * page / total, 1)
-                    j.push("stage", {"stage": cur, "status": "running",
-                                     "percent": j.cur_percent,
-                                     "eta_seconds": None, "page": page, "total": total})
-        rc = proc.wait()
+                parsed = parser.feed(line)
+                if parsed and cur:
+                    pct, page, total, eta = parsed
+                    now_ts = time.time()
+                    should_push = (
+                        parser.last_kind != "tqdm"
+                        or page != last_push_page
+                        or (pct - last_push_pct) >= 0.5
+                        or (now_ts - last_push_at) >= 1.0
+                    )
+                    with j.lock:
+                        if parser.last_kind == "tqdm":
+                            if total > 0 and j.cur_total == 0:
+                                j.cur_total = total
+                            if page > j.cur_page:
+                                j.cur_page = page
+                            if pct > j.cur_percent:
+                                j.cur_percent = pct
+                            eff_pct, eff_page, eff_tot, eff_eta = (
+                                j.cur_percent, j.cur_page, j.cur_total or total, j.cur_eta
+                            )
+                        else:
+                            j.cur_page = page
+                            j.cur_total = total
+                            j.cur_percent = max(j.cur_percent, pct) if parser.last_kind == "mineru_window" else pct
+                            j.cur_eta = eta
+                            eff_pct, eff_page, eff_tot, eff_eta = (
+                                j.cur_percent, j.cur_page, j.cur_total, j.cur_eta
+                            )
+                    if should_push:
+                        last_push_at = now_ts
+                        last_push_pct = eff_pct
+                        last_push_page = eff_page
+                        j.push("stage", {"stage": cur, "status": "running",
+                                         "percent": eff_pct,
+                                         "eta_seconds": eff_eta,
+                                         "page": eff_page, "total": eff_tot})
+            rc = proc.wait()
+        finally:
+            stop_poll.set()
+            if poller is not None:
+                poller.join(timeout=2.0)
         with self.lock:
             was_killed = (j.status == "killed")
             j.rc = rc if not was_killed else None

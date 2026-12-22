@@ -25,6 +25,93 @@ export function taskHash(id, view) {
   return "#/task/" + parts + (view ? "/" + view : "");
 }
 
+function _hasVal(v) {
+  return v !== null && v !== undefined && v !== "";
+}
+
+// 纯函数：计算单个阶段行右侧/下方的元信息碎片（不含 DOM 依赖，便于 Node 单测）。
+export function stageMetaParts(rec, live, status) {
+  const r = rec || {};
+  const lv = live || {};
+  const st = status || r.status || "missing";
+  const parts = [];
+
+  if (st === "running") {
+    const lvTotal = Number(lv.total) || 0;
+    const lvPage = Number(lv.page) || 0;
+    const lvPct = _hasVal(lv.percent) && !isNaN(Number(lv.percent)) ? Number(lv.percent) : null;
+    if (lvTotal > 0) {
+      if (lvPct !== null) parts.push(fmt.percent(lvPct));
+      parts.push("页 " + lvPage + "/" + lvTotal);
+    } else if (lvPage > 0) {
+      parts.push("已产出 " + fmt.num(lvPage) + " 页");
+    } else if (lvPct !== null && lvPct > 0) {
+      parts.push(fmt.percent(lvPct));
+    }
+    if (Number(lv.eta_seconds) > 0) {
+      parts.push("剩余约 " + fmt.dur(lv.eta_seconds));
+    }
+    return parts;
+  }
+
+  if (_hasVal(r.elapsed) && !isNaN(Number(r.elapsed))) {
+    parts.push("耗时 " + fmt.dur(r.elapsed));
+  }
+  const hasRecCount = _hasVal(r.count) && !isNaN(Number(r.count));
+  if (st !== "missing" && st !== "skipped" && hasRecCount
+      && (Number(r.count) > 0 || st === "degraded")) {
+    parts.push("数量 " + fmt.num(r.count));
+  } else if (st === "ok" && ((Number(lv.page) || 0) > 0 || (Number(lv.total) || 0) > 0)) {
+    parts.push("数量 " + fmt.num(Number(lv.page) || Number(lv.total)));
+  }
+  if (r.at) parts.push(fmt.datetime(r.at));
+  return parts;
+}
+
+// 纯函数：计算顶部进度条（执行中合并 liveStages 与当前阶段百分比，空闲态沿用 task.progress）。
+export function computeHeadProgress(task, liveStages, execActive) {
+  const t = task || {};
+  const p = t.progress || {};
+  const list = t.stages || [];
+  const total = typeof p.total === "number" && p.total ? p.total : STAGES.length;
+  const doneSet = { ok: true, degraded: true, skipped: true };
+
+  let done = typeof p.done === "number" ? p.done
+    : list.filter((s) => s && doneSet[s.status]).length;
+  let percent = typeof p.percent === "number" ? p.percent : (total ? (100 * done) / total : 0);
+
+  if (execActive && liveStages && typeof liveStages === "object") {
+    let liveDone = 0;
+    let runningFrac = 0;
+    for (let i = 0; i < STAGES.length; i++) {
+      const name = STAGES[i];
+      const rec = stageOf(t, name);
+      const lv = liveStages[name] || {};
+      const st = lv.status || rec.status || "missing";
+      if (doneSet[st]) {
+        liveDone++;
+      } else if (st === "running") {
+        const pct = _hasVal(lv.percent) && !isNaN(Number(lv.percent)) ? Number(lv.percent) : 0;
+        runningFrac += Math.max(0, Math.min(1, pct / 100));
+      }
+    }
+    done = liveDone;
+    percent = total ? Math.min(100, Math.round(1000 * (liveDone + runningFrac) / total) / 10) : 0;
+  }
+
+  // 「当前阶段」只对能跑的阶段有意义（与 status.py 的 cur_ok 口径一致）。
+  const cur = p.current || "";
+  const curRec = cur ? stageOf(t, cur) : null;
+  const curOk = !!curRec && curRec.can_run !== false;
+  return {
+    done: done,
+    total: total,
+    percent: percent,
+    current: curOk ? cur : "",
+    currentBlocked: cur && !curOk ? cur : ""
+  };
+}
+
 function setBar(bar, percent, cls) {
   const fill = bar.querySelector(".progress-fill");
   if (!fill) return;
@@ -78,9 +165,21 @@ export function mount(ctx) {
   let sawTerminal = false;
   let execActive = !!(initAct || (ctx.query.job && (!initLast || initLast.job_id !== ctx.query.job || initLast.status === "running")));
   let tickTimer = null;
+  let statePollTimer = null;
+  let refreshDebounceTimer = null;
+  let refreshInFlight = false;
   let liveFrom = 0;                // 当前阶段在本页开始计时的时刻
   let lastLogText = (lastJobInfo && lastJobInfo.last_line) ? String(lastJobInfo.last_line) : "";
-  const liveStages = {};           // stage -> {status, percent, page, total}
+  const liveStages = {};           // stage -> {status, percent, page, total, eta_seconds}
+  if (initAct && initAct.cur_stage) {
+    liveStages[initAct.cur_stage] = {
+      status: "running",
+      percent: initAct.percent,
+      page: initAct.page,
+      total: initAct.total,
+      eta_seconds: initAct.eta_seconds
+    };
+  }
   let statusData = null;           // 来自 GET /api/runs/{id}/status 的汇总建议
 
   function settleRunningStages(finalStatus) {
@@ -151,7 +250,14 @@ export function mount(ctx) {
       activityBar.className = "card pg-activity is-running";
       const liveCur = curStage ? (liveStages[curStage] || {}) : {};
       const detailBits = [];
-      if (liveCur.total) detailBits.push("页 " + (liveCur.page || 0) + "/" + liveCur.total);
+      const lvPct = _hasVal(liveCur.percent) && !isNaN(Number(liveCur.percent)) ? Number(liveCur.percent) : 0;
+      if (lvPct > 0) detailBits.push(fmt.percent(lvPct));
+      if (Number(liveCur.total) > 0) {
+        detailBits.push("页 " + (Number(liveCur.page) || 0) + "/" + Number(liveCur.total));
+      } else if (Number(liveCur.page) > 0) {
+        detailBits.push("已产出 " + fmt.num(liveCur.page) + " 页");
+      }
+      if (Number(liveCur.eta_seconds) > 0) detailBits.push("剩余约 " + fmt.dur(liveCur.eta_seconds));
       if (e.total > 0) detailBits.push("已用 " + fmt.dur(e.total));
       activityBar.appendChild(el("div", { class: "pg-activity-row" },
         el("span", { class: "pg-activity-dot", "aria-hidden": "true" }),
@@ -478,7 +584,9 @@ export function mount(ctx) {
   function stageHint(name, rec) {
     const bits = [STAGE_LABELS[name] + " · " + (STATUS_LABELS[rec.status] || rec.status || "")];
     if (STAGE_HINTS[name]) bits.push(STAGE_HINTS[name]);
-    if (rec.count !== null && rec.count !== undefined && rec.count !== "") {
+    const st = rec.status || "missing";
+    if (st !== "missing" && st !== "skipped" && _hasVal(rec.count)
+        && (Number(rec.count) > 0 || st === "degraded")) {
       bits.push("数量 " + rec.count);
     }
     if (rec.elapsed) bits.push("耗时 " + fmt.dur(rec.elapsed));
@@ -497,23 +605,7 @@ export function mount(ctx) {
     const running = status === "running";
     const hint = stageHint(name, rec);
 
-    const metaParts = [];
-    if (rec.elapsed !== null && rec.elapsed !== undefined && rec.elapsed !== "") {
-      metaParts.push("耗时 " + fmt.dur(rec.elapsed));
-    }
-    if (rec.count !== null && rec.count !== undefined && rec.count !== "") {
-      metaParts.push("数量 " + fmt.num(rec.count));
-    }
-    if (live.percent !== undefined && live.percent !== null && !isNaN(Number(live.percent))) {
-      metaParts.push(fmt.percent(live.percent));
-    }
-    if (live.page !== undefined && live.total) {
-      metaParts.push("页 " + live.page + "/" + live.total);
-    }
-    if (live.eta_seconds !== undefined && live.eta_seconds !== null) {
-      metaParts.push("剩余约 " + fmt.dur(live.eta_seconds));
-    }
-    if (rec.at) metaParts.push(fmt.datetime(rec.at));
+    const metaParts = stageMetaParts(rec, live, status);
 
     const metaNodeRow = el("div", { class: "pg-stage-meta" });
     metaParts.forEach((text, i) => {
@@ -595,21 +687,7 @@ export function mount(ctx) {
 
   // ---------- 顶部信息 ----------
   function progressOf() {
-    const p = task.progress || {};
-    const list = task.stages || [];
-    const done = typeof p.done === "number" ? p.done
-      : list.filter((s) => s && (s.status === "ok" || s.status === "degraded" || s.status === "skipped")).length;
-    const total = typeof p.total === "number" && p.total ? p.total : STAGES.length;
-    const percent = typeof p.percent === "number" ? p.percent : (total ? (100 * done) / total : 0);
-    // 「当前阶段」只对**能跑**的阶段有意义：进度接口的 current 是「第一个没做完的阶段」，
-    // 而它可能是这本永远跑不了的阶段（纯扫描书的核对、没源 PDF 的文字层）。
-    // 实测《中国僧官制度史》因此显示「当前阶段 核对」，可它这一步结构上就跑不了。
-    // 与 status.py 的同一处口径保持一致（那边叫 cur_ok）。
-    const cur = p.current || "";
-    const curRec = cur ? stageOf(task, cur) : null;
-    const curOk = !!curRec && curRec.can_run !== false;
-    return { done: done, total: total, percent: percent,
-             current: curOk ? cur : "", currentBlocked: cur && !curOk ? cur : "" };
+    return computeHeadProgress(task, liveStages, hasActiveJob());
   }
 
   function elapsedOf() {
@@ -789,15 +867,45 @@ export function mount(ctx) {
     }
   }
 
-  function refreshState() {
+  function clearLiveTimers() {
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    if (statePollTimer) { clearInterval(statePollTimer); statePollTimer = null; }
+    if (refreshDebounceTimer) { clearTimeout(refreshDebounceTimer); refreshDebounceTimer = null; }
+  }
+
+  function scheduleRefreshState(delayMs) {
+    if (refreshDebounceTimer) clearTimeout(refreshDebounceTimer);
+    refreshDebounceTimer = setTimeout(() => {
+      refreshDebounceTimer = null;
+      if (ctx.alive()) refreshState({ silent: true });
+    }, delayMs || 400);
+  }
+
+  function refreshState(opts) {
+    const silent = !!(opts && opts.silent);
+    if (silent && refreshInFlight) return Promise.resolve();
+    refreshInFlight = true;
     return ctx.loadState(true).then(() => {
       if (!ctx.alive()) return;
       const found = ctx.findRun(taskId);
-      if (found) task = found;
+      if (found) {
+        task = found;
+        // 已经落盘进入终态的阶段交回持久化数据（count / elapsed / at / skipped）接管
+        const terminal = { ok: true, degraded: true, skipped: true, failed: true };
+        Object.keys(liveStages).forEach((name) => {
+          const lv = liveStages[name];
+          const rec = stageOf(task, name);
+          if (lv && lv.status !== "running" && terminal[rec.status]) {
+            delete liveStages[name];
+          }
+        });
+      }
       renderAll();
       loadStatusCard();
     }).catch((err) => {
-      if (ctx.alive()) toast("刷新状态失败：" + describeError(err), "error", 8000);
+      if (!silent && ctx.alive()) toast("刷新状态失败：" + describeError(err), "error", 8000);
+    }).finally(() => {
+      refreshInFlight = false;
     });
   }
 
@@ -922,7 +1030,7 @@ export function mount(ctx) {
     if (es) { try { es.close(); } catch (e) { /* 忽略 */ } }
     es = null;
     if (!keepState) setStreamState("", "");
-    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    clearLiveTimers();
   }
 
   function connect(id) {
@@ -935,6 +1043,11 @@ export function mount(ctx) {
     liveFrom = Date.now();
     if (execActive && !tickTimer) {
       tickTimer = setInterval(() => { if (ctx.alive()) { renderHead(); renderActivityBar(); } }, 1000);
+    }
+    if (execActive && !statePollTimer) {
+      statePollTimer = setInterval(() => {
+        if (ctx.alive() && execActive) refreshState({ silent: true });
+      }, 5000);
     }
     appendSys(knownFinished ? ("加载上次执行日志 " + id) : ("连接执行流 " + id), "");
 
@@ -959,6 +1072,9 @@ export function mount(ctx) {
         if (prev.status !== "running" && data.status === "running") {
           liveFrom = Date.now();
           appendSys("开始「" + stageLabel(data.stage) + "」", "");
+        }
+        if (prev.status !== data.status) {
+          scheduleRefreshState(400);
         }
         renderActivityBar();
         renderHead();
@@ -1031,7 +1147,7 @@ export function mount(ctx) {
   function closeStreamSafely() {
     if (es) { try { es.close(); } catch (e) { /* 忽略 */ } }
     es = null;
-    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    clearLiveTimers();
   }
 
   // ---------- 组装 ----------
@@ -1064,7 +1180,7 @@ export function mount(ctx) {
     closedByUs = true;
     if (es) { try { es.close(); } catch (e) { /* 忽略 */ } }
     es = null;
-    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    clearLiveTimers();
   };
   return root;
 }

@@ -30,6 +30,7 @@ PROOFREAD_JS = os.path.join(ROOT, "webui", "static", "js", "proofread.js")
 DIFF_JS = os.path.join(ROOT, "webui", "static", "js", "proofread", "diff.js")
 GALLERY_JS = os.path.join(ROOT, "webui", "static", "js", "output", "gallery.js")
 OUTPUT_JS = os.path.join(ROOT, "webui", "static", "js", "output.js")
+PROGRESS_JS = os.path.join(ROOT, "webui", "static", "js", "progress.js")
 
 NODE = shutil.which("node")
 
@@ -45,6 +46,7 @@ import { stripRolePrefixes, cleanActorName, parseLegacyActor,
 import { engineCaption, hasCandidateB, shouldHighlightDiff, diffSegments } from %(diffMod)s;
 import { padPageName } from %(galleryMod)s;
 import { taskHash } from %(outputMod)s;
+import { stageMetaParts, computeHeadProgress } from %(progressMod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
 function roundTrip(name, kind) {
@@ -70,7 +72,9 @@ const out = {
   singleCand: %(singleCandJs)s.map((it) => ({ hasB: hasCandidateB(it), showDiff: shouldHighlightDiff(it) })),
   diffSegs: %(diffSegsJs)s.map((c) => ({ a: diffSegments(c.diff, "a", c.A), b: diffSegments(c.diff, "b", c.B) })),
   padPages: %(padPagesJs)s.map((p) => padPageName(p)),
-  taskHashes: %(taskHashesJs)s.map((t) => taskHash(t[0], t[1]))
+  taskHashes: %(taskHashesJs)s.map((t) => taskHash(t[0], t[1])),
+  stageMeta: %(stageMetaJs)s.map((c) => stageMetaParts(c.rec, c.live, c.status)),
+  headProg: %(headProgJs)s.map((c) => computeHeadProgress(c.task, c.live, c.active))
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -111,6 +115,7 @@ def _probe():
             "diffMod": _js_url(DIFF_JS),
             "galleryMod": _js_url(GALLERY_JS),
             "outputMod": _js_url(OUTPUT_JS),
+            "progressMod": _js_url(PROGRESS_JS),
             "stripJs": json.dumps([
                 "小王", "agent:claude", "人:小王", "human:x", "人:agent:claude",
                 "agent：claude", "AGENT/y", "  agent:  小王  ", "", "人:", "agent:",
@@ -187,6 +192,38 @@ def _probe():
                 ["runs/lacan", "output"],
                 ["runs/book 1", ""],
             ]),
+            "stageMetaJs": json.dumps([
+                # 0: missing + 旧 count=0 -> 不显示 数量 0 或 0.0%
+                {"rec": {"status": "missing", "count": 0}, "live": {}, "status": "missing"},
+                # 1: running 无确定总数 (percent=0, total=0) + 旧 count=0 -> 不显示 数量 0 或 0.0%
+                {"rec": {"status": "missing", "count": 0, "elapsed": 10},
+                 "live": {"status": "running", "percent": 0, "page": 0, "total": 0}, "status": "running"},
+                # 2: running 仅磁盘已产出页数无总数 -> 已产出 12 页，无 0.0%
+                {"rec": {"status": "missing", "count": None},
+                 "live": {"status": "running", "percent": 0, "page": 12, "total": 0}, "status": "running"},
+                # 3: running 有确定进度 + ETA -> 隐藏旧 count/elapsed
+                {"rec": {"status": "ok", "count": 99, "elapsed": 50},
+                 "live": {"status": "running", "percent": 25.0, "page": 64, "total": 256, "eta_seconds": 90},
+                 "status": "running"},
+                # 4: ok 已落盘，残留 live.percent=100 -> 只展示持久化耗时与数量
+                {"rec": {"status": "ok", "count": 266, "elapsed": 120.5},
+                 "live": {"status": "ok", "percent": 100.0, "page": 266, "total": 266}, "status": "ok"},
+                # 5: ok 过渡态（manifest 未刷新，rec.count=null）-> 用 live.page 衔接
+                {"rec": {"status": "missing", "count": None},
+                 "live": {"status": "ok", "percent": 100.0, "page": 266, "total": 266}, "status": "ok"},
+            ], ensure_ascii=False),
+            "headProgJs": json.dumps([
+                # 0: 空闲态保持 task.progress
+                {"task": {"stages": [{"stage": "render", "status": "ok", "can_run": True}],
+                          "progress": {"done": 1, "total": 9, "percent": 11.1, "current": "textlayer"}},
+                 "live": {}, "active": False},
+                # 1: 执行中：render=ok, textlayer=ok, ocr=running 50% -> (2 + 0.5) / 9 = 27.8%
+                {"task": {"stages": [{"stage": "render", "status": "ok", "can_run": True}],
+                          "progress": {"done": 1, "total": 9, "percent": 11.1, "current": "textlayer"}},
+                 "live": {"textlayer": {"status": "ok"},
+                          "ocr": {"status": "running", "percent": 50.0}},
+                 "active": True},
+            ], ensure_ascii=False),
         })
     return _PROBE_CACHE["r"]
 
@@ -479,6 +516,23 @@ class TestGridSizePrefs(unittest.TestCase):
             "#/task/runs/lacan/output",
             "#/task/runs/book%201",
         ])
+
+    def test_progress_stage_meta_and_head_progress(self):
+        """阶段时间线不显示误导性的「数量 0 / 0.0%」，且顶部总进度随实时阶段平滑推进。"""
+        probe = _probe()
+        meta = probe["stageMeta"]
+        self.assertEqual(meta[0], [])
+        self.assertEqual(meta[1], [])
+        self.assertEqual(meta[2], ["已产出 12 页"])
+        self.assertEqual(meta[3], ["25.0%", "页 64/256", "剩余约 1 分 30 秒"])
+        self.assertEqual(meta[4], ["耗时 2 分 01 秒", "数量 266"])
+        self.assertEqual(meta[5], ["数量 266"])
+
+        hp = probe["headProg"]
+        self.assertEqual(hp[0]["done"], 1)
+        self.assertEqual(hp[0]["percent"], 11.1)
+        self.assertEqual(hp[1]["done"], 2)
+        self.assertEqual(hp[1]["percent"], 27.8)
 
 
 if __name__ == "__main__":

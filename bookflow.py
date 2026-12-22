@@ -330,8 +330,10 @@ def main():
                              count_of=lambda _r: len(_rendered_pages(paths.pages_dir(a.work))))
         tl_ok = False
         if a.text_layer != "off":
-            tl_ok, _st, _why = stage_manifest.stage(a.work, "textlayer",
-                                                    lambda: stage_textlayer(a))
+            tl_ok, _st, _why = stage_manifest.stage(
+                a.work, "textlayer",
+                lambda: stage_textlayer(a),
+                count_of=lambda _r: len(_page_jsons(paths.ocr_dir(a.work, "ocr_text"))) or None)
         mineru = a.ocr_engine == "mineru" and a.text_layer != "only"
         if a.text_layer == "only":
             print("  --text-layer only：跳过 ocr / repair（不跑识别）")
@@ -381,7 +383,22 @@ def main():
           "disagree": stage_disagree, "decisions": stage_decisions,
           "table": stage_table, "verify": stage_verify}[a.stage]
     if a.stage in manifest.STAGES:
-        stage_manifest.stage(a.work, a.stage, lambda: fn(a))
+        _cnt_fn = None
+        if a.stage == "render":
+            _cnt_fn = lambda _r: len(_rendered_pages(paths.pages_dir(a.work))) or None
+        elif a.stage == "textlayer":
+            _cnt_fn = lambda _r: len(_page_jsons(paths.ocr_dir(a.work, "ocr_text"))) or None
+        elif a.stage == "ocr":
+            _cnt_fn = lambda dst: (
+                len(_page_jsons(dst)) if (dst and os.path.isdir(dst))
+                else len(_page_jsons(paths.ocr_dir(a.work, "ocr_mineru")))
+                or len(_page_jsons(paths.ocr_dir(a.work, "ocr")))
+            ) or None
+        elif a.stage == "repair":
+            _cnt_fn = lambda _r: len(_page_jsons(paths.ocr_dir(a.work, "ocr_fix"))) or None
+        elif a.stage == "layout":
+            _cnt_fn = lambda _r: len(_page_jsons(paths.ocr_dir(a.work, "ocr_layout"))) or None
+        stage_manifest.stage(a.work, a.stage, lambda: fn(a), count_of=_cnt_fn)
     else:
         fn(a)
 

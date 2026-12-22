@@ -230,6 +230,134 @@ class TestBuildArgvAndHub(unittest.TestCase):
         ):
             self.assertIsNone(ws.RE_PAGE_PROGRESS.search(noise), noise)
 
+    def test_stage_progress_parser_mineru_and_eta(self):
+        """StageProgressParser 应解析常规 ETA、MinerU 多窗口+tqdm 单调推进，并忽略噪声。"""
+        from webui.jobs import StageProgressParser
+
+        p_ocr = StageProgressParser("ocr")
+        self.assertEqual(p_ocr.feed("  12/310  3.4s  预计剩余 80.2s"), (3.9, 12, 310, 80.2))
+        self.assertEqual(p_ocr.feed("  60/120  预计剩余 1.5 分"), (50.0, 60, 120, 90.0))
+        self.assertIsNone(p_ocr.feed("  [1/3] 提示信息"))
+        self.assertIsNone(p_ocr.feed("  2026/12/22 启动任务"))
+
+        p_mu = StageProgressParser("ocr")
+        self.assertIsNone(p_mu.feed("Hybrid processing-window run. page_count=266, window_size=64, total_windows=5"))
+        w1 = p_mu.feed("Hybrid processing window 1/5: pages 1-64/266 (64 pages)")
+        self.assertEqual(w1, (0.0, 0, 266, None))
+        seq = [
+            p_mu.feed("Layout Predict:  50%|█████     | 32/64 [00:10<00:10, 3.20it/s]"),
+            p_mu.feed("Layout Predict: 100%|██████████| 64/64 [00:20<00:00, 3.20it/s]"),
+            p_mu.feed("VLM Predict:  55%|█████▌    | 131/238 [01:00<00:49, 2.18it/s]"),
+            p_mu.feed("OCR-det:  49%|████▉     | 24/49 [00:05<00:05, 4.80it/s]"),
+            p_mu.feed("OCR-rec: 100%|██████████| 100/100 [00:08<00:00, 12.5it/s]"),
+        ]
+        self.assertTrue(all(x is not None for x in seq))
+        pcts = [x[0] for x in seq]
+        pages = [x[1] for x in seq]
+        self.assertEqual(pcts, sorted(pcts), pcts)
+        self.assertGreater(pcts[-1], 20.0)
+        self.assertLessEqual(pages[-1], 64)
+        # 切换第二窗口并断言不会回退
+        w2 = p_mu.feed("Hybrid processing window 2/5: pages 65-128/266 (64 pages)")
+        self.assertEqual(w2[1], 64)
+        self.assertEqual(w2[2], 266)
+        self.assertGreaterEqual(w2[0], pcts[-1])
+        # 低百分比早期阶段不回退已推进百分比
+        back = p_mu.feed("Layout Predict:  10%|█         | 6/64 [00:01<00:09, 6.0it/s]")
+        self.assertGreaterEqual(back[0], w2[0])
+
+    def test_hub_run_preserves_page_total_on_stage_transition(self):
+        """多阶段切换发送 ok 时保留上一阶段 page/total，不重置为 0。"""
+        j = ws.Job("job-keep", "nonexistent-run-keep", ["all"], ["python", "bookflow.py", "all"])
+        events = []
+        fake_proc = mock.MagicMock()
+        fake_proc.stdout = iter([
+            "  $ python run_ocr.py --src pages --dst ocr\n",
+            "  120/240  1.2s  预计剩余 12.0s\n",
+            "  $ python make_md.py --src ocr\n",
+        ])
+        fake_proc.wait.return_value = 0
+
+        with mock.patch.object(j, "push", side_effect=lambda ev, data: events.append((ev, data))):
+            with mock.patch("subprocess.Popen", return_value=fake_proc):
+                ws.HUB._run(j)
+
+        ocr_ok = [d for ev, d in events if ev == "stage" and d.get("stage") == "ocr" and d.get("status") == "ok"]
+        self.assertEqual(len(ocr_ok), 1)
+        self.assertEqual(ocr_ok[0]["page"], 240)
+        self.assertEqual(ocr_ok[0]["total"], 240)
+        self.assertEqual(ocr_ok[0]["percent"], 100.0)
+
+    def test_disk_poll_progress_limit_and_force_isolation(self):
+        """_poll_stage_disk_progress 按 limit_pages 封顶，并在 --force 下忽略旧 mtime 文件。"""
+        import time as _time
+        from webui.jobs import _poll_stage_disk_progress
+
+        tmp = tempfile.mkdtemp(prefix=".tmp-disk-poll-")
+        try:
+            pages = os.path.join(tmp, "work", "pages")
+            os.makedirs(pages, exist_ok=True)
+            with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as f:
+                json.dump({"input": {"pages": 300}, "params": {"limit_pages": 20}}, f)
+            now = _time.time()
+            for i in range(1, 6):
+                p = os.path.join(pages, "p-%03d.png" % i)
+                with open(p, "wb") as f:
+                    f.write(b"\x89PNG")
+                os.utime(p, (now - 120, now - 120))
+            # 非 --force：计入已有 5 页，目标取 min(300, 20) = 20
+            self.assertEqual(
+                _poll_stage_disk_progress(tmp, "render", ["bookflow.py", "render"], now),
+                (5, 20),
+            )
+            # --force：负向反例——旧文件不得计入
+            self.assertEqual(
+                _poll_stage_disk_progress(tmp, "render", ["bookflow.py", "render", "--force"], now),
+                (0, 20),
+            )
+            # --force 下写入 2 个新文件，只统计新文件
+            for i in range(6, 8):
+                p = os.path.join(pages, "p-%03d.png" % i)
+                with open(p, "wb") as f:
+                    f.write(b"\x89PNG")
+                os.utime(p, (now + 1, now + 1))
+            self.assertEqual(
+                _poll_stage_disk_progress(tmp, "render", ["bookflow.py", "render", "--force"], now),
+                (2, 20),
+            )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_runs_stage_list_count_none_and_fallback(self):
+        """未运行阶段 count 为 None；manifest 标 ok 但缺 count 时回退磁盘实际页数。"""
+        import runs
+
+        tmp = tempfile.mkdtemp(prefix=".tmp-stage-cnt-")
+        try:
+            pages = os.path.join(tmp, "work", "pages")
+            os.makedirs(pages, exist_ok=True)
+            for i in range(1, 4):
+                with open(os.path.join(pages, "p-%03d.png" % i), "wb") as f:
+                    f.write(b"\x89PNG")
+            # 无 manifest（纯推断）：render=3，未跑阶段 count=None 而非 0
+            st_inf = {s["stage"]: s for s in runs.stage_list(tmp)}
+            self.assertEqual(st_inf["render"]["count"], 3)
+            self.assertEqual(st_inf["ocr"]["status"], "missing")
+            self.assertIsNone(st_inf["ocr"]["count"])
+            self.assertIsNone(st_inf["repair"]["count"])
+            self.assertIsNone(st_inf["layout"]["count"])
+            # 有 manifest 且 render ok 但 count=None：回退到磁盘 3
+            with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as f:
+                json.dump({"stages": {
+                    "render": {"status": "ok", "count": None},
+                    "ocr": {"status": "missing", "count": None},
+                }}, f)
+            st_mf = {s["stage"]: s for s in runs.stage_list(tmp)}
+            self.assertEqual(st_mf["render"]["count"], 3)
+            self.assertIsNone(st_mf["ocr"]["count"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_webui_server_import_aliases_share_single_module(self):
         """`from webui import server` 与 `import server` 必须共享同一个模块对象。"""
         from webui import jobs as wj

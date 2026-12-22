@@ -235,7 +235,7 @@ def _infer_stages(run_root):
                        "count": count, "detail": detail, "inferred": True})
 
     n_pages = _count_suffix(os.path.join(work, "pages"), ".png")
-    add("render", "ok" if n_pages else "missing", n_pages)
+    add("render", "ok" if n_pages else "missing", n_pages or None)
 
     tl_status, tl_reason = _textlayer_status(run_root)
     if tl_status is None:
@@ -248,7 +248,7 @@ def _infer_stages(run_root):
         n = _count_suffix(os.path.join(work, d), ".png.json")
         if s == "ocr" and not n:
             n = _count_suffix(os.path.join(work, "ocr_mineru"), ".png.json")
-        add(s, "ok" if n else "missing", n)
+        add(s, "ok" if n else "missing", n or None)
 
     add("md", "ok" if os.path.exists(os.path.join(rep, "book.md")) else "missing")
     # verify 的产物是 verify.json，**不是** disagree.json：两者以前同名，于是
@@ -449,8 +449,14 @@ def stage_list(run_root):
     for s in mf.STAGES:
         r = rec.get(s) or {}
         if r.get("status"):
+            cnt = r.get("count")
+            if (cnt is None and r.get("status") == "ok"
+                    and s in ("render", "textlayer", "ocr", "repair", "layout")):
+                inf_cnt = (inferred.get(s) or {}).get("count")
+                if inf_cnt:
+                    cnt = inf_cnt
             out.append({"stage": s, "status": r.get("status"), "at": r.get("at") or "",
-                        "count": r.get("count"), "detail": r.get("reason") or "",
+                        "count": cnt, "detail": r.get("reason") or "",
                         "elapsed": r.get("elapsed"), "inferred": False})
         else:
             g = dict(inferred.get(s) or {"stage": s, "status": "missing"})
