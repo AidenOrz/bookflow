@@ -64,6 +64,7 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
 - `layout`：`"tiered"`（`work/ report/ review/` 三层）或 `"flat"`（旧的单层 `pages/ out/`）。
 - `stages`：**固定顺序** `render,textlayer,ocr,repair,layout,md,verify,audit,epub`；
   状态取 `ok | degraded | failed | skipped | missing`；`missing` 表示还没跑。
+  未运行阶段的 `count` 为 `null`（不伪造 `0`）；已标 `ok` 的计数型阶段若 manifest 缺 `count`，由 `runs.stage_list()` 自动回退磁盘实际页数。
 - `can_run` / `why_not`：**现在**点「运行/重跑」会不会当场失败，以及跑不了的人话理由。
   它与 `status` 正交——`status=ok` 也可能 `can_run=false`（产物齐全，但源 PDF 已不在本机，
   重跑必然失败；实测四本书的 `render` 都是这种）。判据在 `runs.stage_runnable()`：
@@ -165,7 +166,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 ```
 
 `done` 之后连接关闭。前端 `EventSource` 断开即视为终态（除非主动 abort）。
-多阶段作业（`all` 与 `apply --then ...`）会通过 `Job.stage_hint()` 随日志行单调推进 `cur` 与 `stage` SSE 事件。
+多阶段作业（`all` 与 `apply --then ...`）会通过 `Job.stage_transition_hint()` 随日志行单调推进 `cur` 与 `stage` SSE 事件；结束上一阶段时保留 `page`/`total`。`StageProgressParser` 同时解析常规页进度与 `预计剩余` ETA 以及 MinerU 多窗口/tqdm 子阶段进度，`Hub._run()` 另以轻量磁盘轮询补齐 `pdftoppm` 等无 stdout 进度阶段的实时 `page`/`total`/`percent`（`--force` 重跑下仅计入本阶段开始后的新文件）。
 
 ### GET /api/jobs/{job_id}
 非流式状态：`{"job_id":"job-1","status":"running|done|failed|killed","rc":0,"lines":120}`。

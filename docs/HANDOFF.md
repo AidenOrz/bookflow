@@ -2,6 +2,13 @@
 
 更新时间：2026-12-22
 
+## 2026-12-22（七续）：修复 WebUI 阶段时间线「数量 0 / 0.0%」不更新
+
+- `runs.py`、`bookflow.py`：`_infer_stages()` 未运行阶段 `count` 改为 `None`（不再发 `0`）；`stage_list()` 对 `ok` 但 manifest 缺 `count` 的计数型阶段回退磁盘实际页数；`bookflow.py` 单阶段与 `all.textlayer` 补齐 `count_of`。
+- `webui/jobs.py`、`webui/server.py`：新增 `StageProgressParser` 解析常规页进度/`预计剩余` ETA 以及 MinerU 多窗口与 tqdm 子阶段单调进度（节流推送）；新增 `_poll_stage_disk_progress()` 在 `Hub._run()` 中每秒轻量轮询磁盘产物页数（支持 `--limit-pages` 封顶与 `--force` 下按 `mtime` 隔离旧文件）；阶段切换 `ok` 事件保留上一阶段 `page`/`total`；`Job.snapshot()` 与 SSE 重连回放透出 `eta_seconds`。
+- `webui/static/js/progress.js`：导出纯函数 `stageMetaParts()`、`computeHeadProgress()`。不再把未运行/无确定进度的阶段显示为 `数量 0` 或 `0.0%`；运行中显示实时百分比、页进度、已产出页数及预计剩余；执行期每 5s 静默轮询并在阶段状态切换时防抖 400ms 刷新 `/api/state`，顶部总进度条随已完成阶段与当前阶段百分比平滑推进，已落盘终态阶段交回持久化数据接管。
+- `tests/test_webui_shell.py`、`tests/test_webui_js.py`、`webui/API.md`：补齐进度解析、磁盘轮询、阶段切换保留、数量回退与前端纯函数回归用例并同步 API 契约。
+
 ## 2026-12-22（六续）：优化双候选增删差异高亮语义（多出加粗下划线 / 缺字淡色删除线）
 
 - `webui/static/js/proofread/diff.js`：新增导出纯函数 `diffSegments()` 并由 `renderDiffSide()` 复用。多出字符一侧（A 侧 `delete` / B 侧 `insert`）不再打删除线，改为 `mark.d-extra`（加粗 + 下划线）；缺少字符一侧在缺口处内联渲染 `.d-missing`（淡色删除线、`aria-hidden="true"`、`user-select: none`，复制文本仍保持纯净），纯空格缺口不插占位。
