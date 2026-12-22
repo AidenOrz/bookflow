@@ -2,6 +2,19 @@
 
 更新时间：2026-12-22
 
+## 2026-12-22（九续）：修复页尾新起句子前几字被误判为「可疑短行」
+
+- `run_mineru.py`：`split_lines()` 在切句时若句末后剩余尾巴非空、长度 `<= 4` 且未以句末标点（`。！？；…`）完结，则不再将其单独切为短伪行，消除页尾句首如 `就像`、`因`、`然而`、`这是` 被拉成异常高框的问题；拼接仍精确守恒原文。
+- `qa.py`：`check_pages()` 对多行正文页的最后一条未完结短行（`i > 0 and i == len(ls) - 1 and t[-1] not in END`）且下一页存在正文承接时跳过 `SHORT_LINE` 误报，覆盖已有旧书与非 MinerU 引擎；页中短字、单行页、带句末标点短行、末页或下一页为空时仍照常告警。
+- `tests/test_mineru_pipeline.py`、`tests/test_toc_and_note_binding.py`：新增 `split_lines()` 与 `qa.check_pages()` 2×2 边界矩阵及 `from_qa()` 下游穿透回归测试。
+
+## 2026-12-22（八续）：写回确认弹窗自动关闭 & 将「校对」纳入时间线
+
+- `webui/static/js/ui.js`、`webui/static/js/main.js`：导出 `closeAllModals()` 并在 `route()` 切换路由前统一清理残留弹窗。
+- `webui/static/js/proofread/modals.js`、`webui/static/js/proofread.js`：移除 `showPreviewModal()` 确认按钮的 `return false` 使点击后弹窗立即关闭；`doApply()` 增加 `applying` 防重入锁。
+- `webui/static/js/progress.js`：保持后端 `manifest.STAGES` 与 `ui.js:STAGES`（9 阶段）不变，在进度页时间线固定插入「校对（`proofread`）」步骤（位于审核与成品之间，共 10 步），新增导出纯函数 `proofreadTimelineInfo()` 与 `proofreadRow()`；支持未生成 / 待校对 / 已校对 / 已写回 / 无需校对 / 写回中全部状态，且任何状态下均可点击进入或「再次查看」。
+- `tests/test_webui_js.py`：补齐 `proofreadTimelineInfo()` 全状态回归与弹窗关闭/路由清理断言。
+
 ## 2026-12-22（七续）：修复 WebUI 阶段时间线「数量 0 / 0.0%」不更新
 
 - `runs.py`、`bookflow.py`：`_infer_stages()` 未运行阶段 `count` 改为 `None`（不再发 `0`）；`stage_list()` 对 `ok` 但 manifest 缺 `count` 的计数型阶段回退磁盘实际页数；`bookflow.py` 单阶段与 `all.textlayer` 补齐 `count_of`。

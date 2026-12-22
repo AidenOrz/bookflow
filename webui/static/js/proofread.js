@@ -741,13 +741,18 @@ export function mount(ctx) {
     });
   }
 
+  let applying = false;
   function doApply() {
+    if (applying) return;
+    applying = true;
     applyRun(taskId, undefined, { leaseToken: leaseToken }).then((res) => {
       const jobId = (res && res.job_id) || "";
       toast("已开始写回并重建成品，正在跳转到处理进度查看日志", "success");
       ctx.navigate(taskHash(taskId) + (jobId ? "?job=" + encodeURIComponent(jobId) : ""));
     }).catch((err) => {
       toast(describeError(err), "error", 9000);
+    }).finally(() => {
+      applying = false;
     });
   }
 

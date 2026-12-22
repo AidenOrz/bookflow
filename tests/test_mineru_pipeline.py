@@ -86,6 +86,25 @@ class TestMinerU(unittest.TestCase):
             self.assertEqual("".join(parts), text)
             self.assertFalse(any(p.startswith(mark) for p in parts))
 
+    def test_split_lines_keeps_short_unfinished_tail(self):
+        """页尾新起句子的前 1~4 个未完结字不得被切成独立短伪行；完结末句照常切分。"""
+        for tail in ("就像", "因", "然而", "这是", "达尔"):
+            text = "结果在左翼和右翼中，旧秩序的反资本主义要素已经消失。因此他们的话语没有提供什么可以选择的东西。" + tail
+            parts = mineru.split_lines(text, 3)
+            self.assertEqual("".join(parts), text)
+            self.assertNotIn(tail, parts)
+            self.assertTrue(parts[-1].endswith(tail))
+        # 以句末标点完结的短句照常切出
+        text_done = "这是前面比较长的一句完整正文。这是第二句同样完整的正文。好了。"
+        parts_done = mineru.split_lines(text_done, 3)
+        self.assertEqual("".join(parts_done), text_done)
+        self.assertEqual(parts_done[-1], "好了。")
+        # 超过 4 字的未完结尾巴照常切出
+        text_long = "这是前面比较长的一句完整正文。这是第二句同样完整的正文。然而今天我们"
+        parts_long = mineru.split_lines(text_long, 3)
+        self.assertEqual("".join(parts_long), text_long)
+        self.assertEqual(parts_long[-1], "然而今天我们")
+
     def test_cli_and_offline(self):
         doc = middle([block("text", "正文", .1, .2)])
         dst = paths.ocr_dir(self.work, "ocr_mineru")

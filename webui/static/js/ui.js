@@ -92,6 +92,13 @@ export function toast(message, kind, ms) {
 // ---- 弹窗 ----
 let openModals = [];
 
+export function closeAllModals() {
+  const list = openModals.slice();
+  for (let i = 0; i < list.length; i++) {
+    try { list[i].close(); } catch (e) { /* 忽略清理异常 */ }
+  }
+}
+
 export function openModal(opts) {
   const o = opts || {};
   const root = document.getElementById("modal-root") || document.body;

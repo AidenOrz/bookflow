@@ -510,3 +510,67 @@ class TestBindingsApi(ServerCase):
         rep = self.jreq("GET", self.url + "report")[1]
         self.assertEqual(len(rep["toc"]["overrides"]), 6)
         self.assertEqual(len(rep["notes"]["bindings"]), 6)
+
+
+class TestQaShortLineCrossPage(unittest.TestCase):
+    """页尾未完结跨页句首短字不误报 SHORT_LINE；其余 2×2 边界照常报告并穿透到 from_qa。"""
+
+    def _ln(self, text, y=100, h=40):
+        return {"t": text, "x0": 100, "x1": 900, "y0": y, "y1": y + h, "h": h, "w": 800, "s": 0.99}
+
+    def test_short_line_cross_page_head_matrix_and_from_qa(self):
+        import shutil
+        import qa
+        from decisions_core import sources as dec_sources
+
+        pages = [
+            {"idx": 0, "name": "p-001.png", "w": 1000, "h": 1400, "lines": []},
+            {"idx": 1, "name": "p-002.png", "w": 1000, "h": 1400, "lines": []},
+            {"idx": 2, "name": "p-003.png", "w": 1000, "h": 1400, "lines": []},
+            {"idx": 3, "name": "p-004.png", "w": 1000, "h": 1400, "lines": []},
+        ]
+        cleaned = {
+            # p-001: 多行正文页尾未完结「就像」+ 下一页有正文 -> 忽略；页中「因」-> 仍报
+            0: [
+                self._ln("这是一行正常的中文正文。", 100),
+                self._ln("因", 160),
+                self._ln("就像", 220),
+            ],
+            # p-002: 单行页短字「他」（即使下一页有正文）-> 仍报
+            1: [self._ln("他", 100)],
+            # p-003: 页尾带句末标点「找。」+ 下一页有正文 -> 仍报
+            2: [
+                self._ln("前面还有一行正常的正文。", 100),
+                self._ln("找。", 160),
+            ],
+            # p-004: 全书最后一页页尾未完结「但」-> 仍报
+            3: [
+                self._ln("末页第一行正常正文。", 100),
+                self._ln("但", 160),
+            ],
+        }
+        got = [(pg, txt) for kind, pg, txt in qa.check_pages(pages, cleaned, 25.0, 40.0) if kind == "SHORT_LINE"]
+        self.assertEqual(got, [(0, "因"), (1, "他"), (2, "找。"), (3, "但")])
+
+        # 下一页为空页时，页尾未完结短字仍报
+        cleaned_empty_next = {**cleaned, 1: []}
+        got_empty = [(pg, txt) for kind, pg, txt in qa.check_pages(pages, cleaned_empty_next, 25.0, 40.0) if kind == "SHORT_LINE"]
+        self.assertIn((0, "就像"), got_empty)
+
+        # 下游穿透：from_qa 只收录页中真实短行，不包含被豁免的页尾句首「就像」
+        tmp = tempfile.mkdtemp(prefix=".tmp-qa-short-")
+        try:
+            src = os.path.join(tmp, "ocr")
+            os.makedirs(src, exist_ok=True)
+            for p in pages:
+                jsonio.write(os.path.join(src, p["name"] + ".json"),
+                             dict(name=p["name"], w=1000, h=1400, lines=cleaned[p["idx"]]))
+            q_rep = qa.run("测试正文", pages, cleaned, 25.0, 40.0)
+            rep_path = os.path.join(tmp, "report.json")
+            jsonio.write(rep_path, {"qa": q_rep})
+            dec_doc = dec_sources.from_qa(rep_path, src)
+            texts = [e.get("A") for e in dec_doc.get("decisions") or []]
+            self.assertIn("因", texts)
+            self.assertNotIn("就像", texts)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

@@ -538,7 +538,6 @@ export function showPreviewModal(ctx, plan) {
       { label: counts.missing ? "请先处理未定位项" : "确认写回并重建成品",
         disabled: counts.missing > 0, kind: "primary", onClick: () => {
           ctx.doApply();
-          return false;   // 保持弹窗，进度在页面顶部看
         } }
     ]
   });

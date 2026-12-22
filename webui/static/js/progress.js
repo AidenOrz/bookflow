@@ -10,8 +10,94 @@ const EXTRA_STAGE_LABELS = {
   apply: "写回裁决",
   ocr2: "第二引擎 OCR",
   disagree: "双引擎交叉比对",
-  decisions: "校对清单"
+  decisions: "校对清单",
+  proofread: "校对"
 };
+
+const TIMELINE_STEPS = [
+  "render", "textlayer", "ocr", "repair", "layout", "md", "verify", "audit", "proofread", "epub"
+];
+
+// 纯函数：计算「校对」时间线步骤的状态、元数据与入口按钮（不含 DOM 依赖，便于 Node 单测）。
+export function proofreadTimelineInfo(task, statusData, liveStages) {
+  const t = task || {};
+  const dec = (statusData && statusData.decisions) || null;
+  const lv = liveStages || {};
+  const liveApply = lv.apply || {};
+  const liveDec = lv.decisions || {};
+
+  const hasTaskTotal = t.total_decisions !== undefined && t.total_decisions !== null;
+  const hasTaskPending = t.pending_decisions !== undefined && t.pending_decisions !== null;
+  const present = dec
+    ? !!dec.present
+    : ((Number(t.total_decisions) || 0) > 0 || (Number(t.pending_decisions) || 0) > 0);
+  const total = dec ? (Number(dec.total) || 0) : (hasTaskTotal ? (Number(t.total_decisions) || 0) : 0);
+  const invalid = dec ? (Number(dec.invalid) || 0) : 0;
+  const pending = dec ? (Number(dec.pending) || 0) : (hasTaskPending ? (Number(t.pending_decisions) || 0) : 0);
+  const applied = dec && dec.status ? (Number(dec.status.applied) || 0) : 0;
+  const effectiveTotal = Math.max(0, total - invalid);
+  const decided = Math.max(0, effectiveTotal - pending);
+
+  if (liveApply.status === "running" || liveDec.status === "running") {
+    const isApply = liveApply.status === "running";
+    return {
+      status: "running",
+      statusLabel: isApply ? "写回中" : "生成中",
+      metaParts: stageMetaParts({}, isApply ? liveApply : liveDec, "running"),
+      actionLabel: present ? "再次查看" : "进入",
+      primary: false,
+      canEnter: true
+    };
+  }
+  if (present && pending > 0) {
+    return {
+      status: "degraded",
+      statusLabel: "待校对",
+      metaParts: [
+        "待校对 " + fmt.num(pending) + " 条",
+        decided > 0
+          ? ("已处理 " + fmt.num(decided) + "/" + fmt.num(effectiveTotal))
+          : ("共 " + fmt.num(effectiveTotal) + " 条")
+      ],
+      actionLabel: "去校对",
+      primary: true,
+      canEnter: true
+    };
+  }
+  if (present && pending === 0 && effectiveTotal > 0) {
+    return {
+      status: "ok",
+      statusLabel: applied > 0 ? "已写回" : "已校对",
+      metaParts: [
+        applied > 0
+          ? ("已写回 " + fmt.num(applied) + " 条")
+          : ("已校对 " + fmt.num(decided) + " 条"),
+        "共 " + fmt.num(effectiveTotal) + " 条"
+      ],
+      actionLabel: "再次查看",
+      primary: false,
+      canEnter: true
+    };
+  }
+  if (present && effectiveTotal === 0) {
+    return {
+      status: "ok",
+      statusLabel: "无需校对",
+      metaParts: ["共 0 条差异"],
+      actionLabel: "再次查看",
+      primary: false,
+      canEnter: true
+    };
+  }
+  return {
+    status: "missing",
+    statusLabel: "未生成",
+    metaParts: [],
+    actionLabel: "进入",
+    primary: false,
+    canEnter: true
+  };
+}
 
 function stageLabel(s) {
   return STAGE_LABELS[s] || EXTRA_STAGE_LABELS[s] || s;
@@ -407,6 +493,7 @@ export function mount(ctx) {
       }
       renderActivityBar();
       renderHead();
+      renderTimeline();
       renderNextCard();
       renderToolsCard();
     }).catch(() => {
@@ -439,7 +526,7 @@ export function mount(ctx) {
   const timelineCard = el("section", { class: "card pg-timeline-card" },
     el("div", { class: "card-head" },
       el("h2", { class: "card-title", text: "阶段时间线" }),
-      el("span", { class: "card-sub", text: "共 9 个阶段" })
+      el("span", { class: "card-sub", text: "共 10 个步骤" })
     ),
     timeline
   );
@@ -680,9 +767,48 @@ export function mount(ctx) {
     );
   }
 
+  function proofreadRow(idx) {
+    const info = proofreadTimelineInfo(task, statusData, liveStages);
+    const running = info.status === "running";
+    const tip = "校对与复查（即便校对完毕，也可随时进入查看与修改）";
+    const metaNodeRow = el("div", { class: "pg-stage-meta" });
+    info.metaParts.forEach((text, i) => {
+      if (i > 0) metaNodeRow.appendChild(el("span", { class: "dot-sep", text: "·" }));
+      metaNodeRow.appendChild(el("span", { text: text }));
+    });
+    const entryLink = el("a", {
+      class: "btn btn-sm " + (info.primary ? "btn-primary" : "btn-ghost") + " pg-rerun pg-run",
+      href: taskHash(taskId, "proofread"),
+      title: tip
+    }, info.actionLabel);
+
+    return el("div", { class: "pg-stage" + (running ? " is-running" : "") },
+      el("div", { class: "pg-rail" },
+        el("span", {
+          class: "stage-dot " + statusClass(info.status),
+          title: tip,
+          text: String(idx + 1)
+        })
+      ),
+      el("div", { class: "pg-stage-body" },
+        el("div", { class: "pg-stage-top" },
+          el("span", { class: "pg-stage-name", title: tip, text: "校对" }),
+          running ? el("span", { class: "pg-spin", title: "正在执行" }) : null,
+          el("span", { class: "spacer" }),
+          el("span", { class: "pg-stage-status is-" + info.status, text: info.statusLabel }),
+          entryLink
+        ),
+        metaNodeRow
+      )
+    );
+  }
+
   function renderTimeline() {
     clear(timeline);
-    STAGES.forEach((name, idx) => timeline.appendChild(stageRow(name, idx)));
+    TIMELINE_STEPS.forEach((name, idx) => {
+      if (name === "proofread") timeline.appendChild(proofreadRow(idx));
+      else timeline.appendChild(stageRow(name, idx));
+    });
   }
 
   // ---------- 顶部信息 ----------
