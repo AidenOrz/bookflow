@@ -82,6 +82,9 @@ def _apply_updates_in_memory(doc, updates, lease_state, actor="", default_actor=
         if v in ("B", "C") and e.get("y0") is None:
             errors.append("%s：这一条没有行坐标 y0，回填会被跳过；请在表格里补上行 y0" % k)
             continue
+        if v == "B" and not (e.get("B") or ""):
+            errors.append("%s：该条目没有 B 候选，不能采用 B（请采用 A 保留原文或用 C 自行输入）" % k)
+            continue
         if not v:
             skipped += 1
             continue
@@ -462,7 +465,7 @@ def collab_stats(doc, freq_threshold=5):
         if e.get("need_line_confirm"):
             need_line_confirm += 1
 
-        if mt.classify(e) == "eyes":
+        if mt.classify(e) == "eyes" and (e.get("A") or "") and (e.get("B") or ""):
             g = mt.group_of(e)
             bucket = by_groups.setdefault(g, {"total": 0, "pending": 0, "samples": []})
             bucket["total"] += 1

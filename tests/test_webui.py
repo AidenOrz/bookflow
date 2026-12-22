@@ -287,6 +287,91 @@ class TestDecisionsApi(ServerCase):
         self.assertEqual(d["changed"], 0)
         self.assertEqual(d["skipped"], 1)
 
+    def test_single_candidate_diff_grouping_and_empty_b_guard(self):
+        """单候选（如 QA 低置信/可疑短行，A 非空 B 空）不生成全行 delete diff，
+        不产出碎片 X→∅ 分组，不混入 high_freq_groups，且禁止提交 verdict=B；
+        双候选局部删字（A/B 均非空）仍保留局部 delete diff。"""
+        import apply_decisions as ap
+        root = _mk_run(self.tmp, "run-a", lines=1)
+        dp = paths.decisions_path(root)
+        # 造 1 条双候选替换 + 1 条双候选局部删字 + 1 条 QA 低置信行 + 6 条 QA 可疑短行 + 1 条空 A
+        entries = [
+            dec.make_decision("p-001.png", 100.0, A="非常引人注目的", B="非常引入注目的",
+                              verdict="?", note="audit 词表建议 引人→引入；需看图确认"),
+            dec.make_decision("p-001.png", 200.0, A="它是很对的", B="它是对的",
+                              verdict="?", note="双候选局部删字"),
+            dec.make_decision("p-001.png", 300.0, A="輩", B="",
+                              verdict="?", note="QA 低置信行(0.53 輩)：请看图核对，保留选 A 或人工改写选 C"),
+            dec.make_decision("p-001.png", 400.0, A="", B="新行",
+                              verdict="?", note="空原文单侧条目"),
+        ]
+        for idx, txt in enumerate(("目录", "这是", "达尔", "罪", "找。", "他们")):
+            entries.append(dec.make_decision(
+                "p-001.png", 500.0 + idx * 10, A=txt, B="",
+                verdict="?", note="QA 可疑短行(%s)：请看图核对，保留选 A 或人工改写选 C" % txt))
+        doc = dec.merge(entries)
+        dec.write(dp, doc)
+        # 同步造一页真实 OCR，供 apply_decisions.plan 穿透验证
+        ocr_dir = paths.ocr_dir(root, "ocr_fix", create=True)
+        ocr_p = os.path.join(ocr_dir, "p-001.png.json")
+        jsonio.write(ocr_p, {
+            "name": "p-001.png", "w": 1000, "h": 1200,
+            "lines": [
+                {"x0": 0, "y0": 500.0, "x1": 100, "y1": 520.0, "t": "目录", "s": 0.9},
+                {"x0": 0, "y0": 510.0, "x1": 100, "y1": 530.0, "t": "这是", "s": 0.9},
+            ],
+        })
+
+        st, d = self.jreq("GET", "/api/runs/run-a/decisions?only=all")
+        self.assertEqual(st, 200)
+        by_group = {g["group"]: g["items"] for g in d["groups"]}
+        self.assertIn("人→入", by_group)
+        self.assertIn("很→∅", by_group)
+        self.assertIn("QA 可疑短行", by_group)
+        self.assertIn("QA 低置信行", by_group)
+        self.assertIn("待人工核对（无原文）", by_group)
+        self.assertNotIn("目录→∅", by_group)
+
+        # 双候选替换 & 双候选局部删除仍保留正确 diff
+        self.assertEqual(by_group["人→入"][0]["diff"][0]["op"], "replace")
+        del_diff = by_group["很→∅"][0]["diff"]
+        self.assertEqual(len(del_diff), 1)
+        self.assertEqual(del_diff[0]["op"], "delete")
+        self.assertEqual(del_diff[0]["a"], "很")
+
+        # 所有单侧为空的条目 diff 必须为空
+        for it in by_group["QA 可疑短行"] + by_group["QA 低置信行"] + by_group["待人工核对（无原文）"]:
+            self.assertEqual(it["diff"], [], "单侧条目不应生成全行 delete/insert diff: %r" % it)
+
+        # 高频错字对推荐不混入空 B 的 QA 核对组
+        hf_names = [g["group"] for g in d["collab"]["high_freq_groups"]]
+        self.assertNotIn("QA 可疑短行", hf_names)
+
+        # 负向防越界：对空 B 条目提交 verdict=B 必须 400 且整份不写
+        with open(dp, "rb") as f:
+            before = f.read()
+        st, err = self.jreq("POST", "/api/runs/run-a/decisions",
+                            {"updates": [{"key": "p-001.png@500", "verdict": "B"}],
+                             "base_revision": d["revision"]})
+        self.assertEqual(st, 400)
+        self.assertIn("B 候选", (err.get("detail") or "") + (err.get("error") or ""))
+        with open(dp, "rb") as f:
+            self.assertEqual(f.read(), before, "非法判 B 不得写盘")
+
+        # 下游穿透：空 B 条目判 A 保留、判 C 改写均成功并被 apply_decisions.plan 正确处理
+        st, ok = self.jreq("POST", "/api/runs/run-a/decisions",
+                           {"updates": [
+                               {"key": "p-001.png@500", "verdict": "A"},
+                               {"key": "p-001.png@510", "verdict": "C", "replacement": "这是修正后"},
+                           ], "base_revision": d["revision"]})
+        self.assertEqual(st, 200)
+        self.assertEqual(ok["changed"], 2)
+        plan_items, _ = ap.plan(dec.read(dp), ocr_dir)
+        by_key = {it["entry"]["key"]: it for it in plan_items}
+        self.assertEqual(by_key["p-001.png@500"]["kind"], "skip")
+        self.assertEqual(by_key["p-001.png@510"]["kind"], "apply")
+        self.assertEqual(by_key["p-001.png@510"]["new"], "这是修正后")
+
 
 class TestDecisionConcurrency(ServerCase):
     """人工与 AI 同时改裁决不许互相覆盖。

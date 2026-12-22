@@ -210,7 +210,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 ```
 
 - `groups` 按条数降序，`unlocated` 永远单独给、永远排在最前（`groups` 里不含它们）。`status == "invalid"` 的失效条目已从 `groups`、`unlocated`、`pending` 与 `kind_counts` 中剔除，仅保留在裁决表及 `stats` 中供审计。
-- `diff[].op` ∈ `equal|replace|insert|delete`。
+- `diff[].op` ∈ `equal|replace|insert|delete`。任一侧为空（如 QA 低置信/可疑短行无 `B` 候选）时，`diff` 固定返回 `[]`，前端不渲染伪全行删除线并隐藏空白 `B` 框、禁用「采用 B」（仅保留「采用 A」与「自行输入」）；`make_table.group_of()` 将其归为 `QA 低置信行` / `QA 可疑短行` / `待人工核对（无建议）` / `待人工核对（无原文）`，不混入 `high_freq_groups`。
 - **`revision` 是并发基线**：前端提交时必须原样带回（见 POST）。
 - **`lease` 是「现在谁在改」**（见下面「租约」小节）：`active: true` 时校对页必须把持有者、
   `expires` 与 `keys` 显示出来并**禁用提交**（否则用户敲完几十条才在提交时吃 409）。
@@ -267,7 +267,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
   这是用来挡「人打开页面后 AI 提交了一批结果、人再提交旧页面里的结果」的：
   整批拒绝而不是逐条合并——两边都改过同一条时该由人决定谁对，不该由代码替人挑一边。
 - 前端收到 409 **不许清空本地未提交的判定**（人刚敲的几十条不能因为一次冲突就消失），只提示刷新后重提。
-- 校验失败（key 不存在、C 缺 replacement、B/C 缺 y0）→ 400，`errors` 里逐条说明，**一个字节都不写**。
+- 校验失败（key 不存在、C 缺 replacement、B/C 缺 y0、空 B 候选判 B）→ 400，`errors` 里逐条说明，**一个字节都不写**。
 
 ### 租约：谁在改这本书的裁决表
 

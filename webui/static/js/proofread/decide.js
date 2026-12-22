@@ -2,7 +2,7 @@
 import { el, clear, fmt, toast, kbd } from "../ui.js";
 import { fetchPageLines, relocateDecision, describeError } from "../api.js";
 import { keyLabel, keys } from "../keys.js";
-import { VERDICT_LABEL, renderDiffSide, plainSide } from "./diff.js";
+import { VERDICT_LABEL, renderDiffSide, plainSide, hasCandidateB, shouldHighlightDiff } from "./diff.js";
 
 function renderRelocate(ctx, item) {
   const { decideHost, totalPages } = ctx;
@@ -199,30 +199,38 @@ export function renderDecide(ctx) {
     ));
   }
 
-  // A 候选
+  const hasB = hasCandidateB(item);
+  const showDiff = shouldHighlightDiff(item);
+
+  // A 候选 / 原文
   const aBody = el("div", { class: "pr-cand-body" });
-  if (Array.isArray(item.diff) && item.diff.length) aBody.appendChild(renderDiffSide(item.diff, "a", item.A));
+  if (showDiff) aBody.appendChild(renderDiffSide(item.diff, "a", item.A));
   else aBody.appendChild(plainSide(item.A));
   const aBox = el("div", { class: "pr-cand" + (v === "A" ? " is-chosen" : "") },
-    el("div", { class: "pr-cand-head" }, "A 候选",
+    el("div", { class: "pr-cand-head" }, hasB ? "A 候选" : "A 原文",
+      !hasB ? el("span", { class: "badge badge-neutral", text: "无自动替换建议" }) : null,
       el("span", { class: "spacer" }),
       v === "A" ? el("span", { class: "badge badge-accent", text: "已选" }) : null),
-    aBody
+    aBody,
+    !hasB && item.note ? el("div", { class: "pr-cand-note", text: item.note }) : null,
+    !hasB ? el("div", { class: "pr-cand-note", text: "本条仅待对照原图核对原文：识别正确点「采用 A」，有误点「自行输入」修改。" }) : null
   );
   decideHost.appendChild(aBox);
 
-  // B 候选
-  const bBody = el("div", { class: "pr-cand-body" });
-  if (Array.isArray(item.diff) && item.diff.length) bBody.appendChild(renderDiffSide(item.diff, "b", item.B));
-  else bBody.appendChild(plainSide(item.B));
-  const bBox = el("div", { class: "pr-cand" + (v === "B" ? " is-chosen" : "") },
-    el("div", { class: "pr-cand-head" }, "B 候选",
-      el("span", { class: "spacer" }),
-      v === "B" ? el("span", { class: "badge badge-accent", text: "已选" }) : null),
-    bBody,
-    item.note ? el("div", { class: "pr-cand-note", text: item.note }) : null
-  );
-  decideHost.appendChild(bBox);
+  // B 候选（单候选无 B 时隐藏空框，避免诱导误判）
+  if (hasB) {
+    const bBody = el("div", { class: "pr-cand-body" });
+    if (showDiff) bBody.appendChild(renderDiffSide(item.diff, "b", item.B));
+    else bBody.appendChild(plainSide(item.B));
+    const bBox = el("div", { class: "pr-cand" + (v === "B" ? " is-chosen" : "") },
+      el("div", { class: "pr-cand-head" }, "B 候选",
+        el("span", { class: "spacer" }),
+        v === "B" ? el("span", { class: "badge badge-accent", text: "已选" }) : null),
+      bBody,
+      item.note ? el("div", { class: "pr-cand-note", text: item.note }) : null
+    );
+    decideHost.appendChild(bBox);
+  }
 
   // 自行输入
   const customWrap = el("div", { class: "pr-custom", hidden: true });
@@ -243,10 +251,10 @@ export function renderDecide(ctx) {
     disabled: lockAB,
     title: lockAB ? "定位不可靠，必须整行确认" : "",
     onclick: () => ctx.judge("A") },
-    el("span", { class: "pr-btn-label", text: "采用 A" }), kbd(keyLabel(keys().useA)));
+    el("span", { class: "pr-btn-label", text: hasB ? "采用 A" : "采用 A（保留原文）" }), kbd(keyLabel(keys().useA)));
   const btnB = el("button", { class: "pr-btn pr-btn-b", type: "button",
-    disabled: lockAB,
-    title: lockAB ? "定位不可靠，必须整行确认" : "",
+    disabled: lockAB || !hasB,
+    title: lockAB ? "定位不可靠，必须整行确认" : (!hasB ? "本条没有 B 候选，请采用 A 保留原文或点「自行输入」" : ""),
     onclick: () => ctx.judge("B") },
     el("span", { class: "pr-btn-label", text: "采用 B" }), kbd(keyLabel(keys().useB)));
   const btnC = el("button", { class: "pr-btn pr-btn-c", type: "button",
@@ -289,16 +297,18 @@ export function renderDecide(ctx) {
   // 整组采纳：只在分组视图且有 >1 条时出现
   if (currentGroup !== "全部") {
     const n = ctx.groupItems().length;
+    const groupHasB = ctx.groupItems().some((it) =>
+      hasCandidateB(it) && !it.need_line_confirm && !it.unlocated && !it.conflict_locked);
     if (n > 1) {
       decideHost.appendChild(el("div", { class: "pr-foot pr-group-actions" },
         el("button", {
           class: "btn btn-sm", type: "button",
           onclick: () => ctx.adoptWholeGroup("A")
         }, "整组采用 A（保留原文，" + fmt.num(n) + " 条）"),
-        el("button", {
+        groupHasB ? el("button", {
           class: "btn btn-sm", type: "button",
           onclick: () => ctx.adoptWholeGroup("B")
-        }, "整组采用 B（" + fmt.num(n) + " 条）")
+        }, "整组采用 B（" + fmt.num(n) + " 条）") : null
       ));
     }
   }

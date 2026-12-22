@@ -205,24 +205,25 @@
   transition: background .12s, border-color .12s, transform .06s;
   text-align: left;
 }
-.pr-btn:active { transform: translateY(1px); }
+.pr-btn:disabled { opacity: .45; cursor: not-allowed; }
+.pr-btn:active:not(:disabled) { transform: translateY(1px); }
 .pr-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
 .pr-btn kbd { margin-left: auto; flex: 0 0 auto; }
 .pr-btn-label { flex: 1 1 auto; }
 
 .pr-btn-a { background: var(--surface); border: 1px solid var(--border-strong); color: var(--fg); }
-.pr-btn-a:hover { background: var(--surface-hover); border-color: var(--fg-faint); }
+.pr-btn-a:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--fg-faint); }
 .pr-btn-b { background: var(--accent); border: 1px solid var(--accent); color: var(--accent-fg); }
-.pr-btn-b:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.pr-btn-b:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .pr-btn-b kbd { background: rgba(255,255,255,.18); border-color: rgba(255,255,255,.35); color: #fff; }
 .pr-btn-c { background: var(--surface); border: 1px solid var(--border-strong); color: var(--fg); }
-.pr-btn-c:hover { background: var(--surface-hover); }
+.pr-btn-c:hover:not(:disabled) { background: var(--surface-hover); }
 .pr-btn-s {
   background: transparent; border: 1px solid transparent;
   color: var(--fg-muted); font-weight: 500; height: 36px; font-size: var(--fs-sm);
   justify-content: center;
 }
-.pr-btn-s:hover { background: var(--surface-hover); color: var(--fg); }
+.pr-btn-s:hover:not(:disabled) { background: var(--surface-hover); color: var(--fg); }
 
 /* 判定后的 200ms 反馈 */
 .pr-btn.flash { background: var(--ok) !important; border-color: var(--ok) !important; color: #fff !important; }
@@ -476,4 +477,5 @@
   background: none; color: inherit; font-weight: 700;
   text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 2px;
 }
+.pr-grid-text mark.d-delete { text-decoration: line-through; }
 .pr-grid-actions { display: flex; align-items: center; gap: 4px; margin-top: auto; padding-top: 2px; }

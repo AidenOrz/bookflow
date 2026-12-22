@@ -18,6 +18,7 @@ import {
   remapGridPage, loadGridPrefs, saveGridPrefs
 } from "./proofread/evidence.js";
 import { renderDecide as renderDecideView } from "./proofread/decide.js";
+import { hasCandidateB } from "./proofread/diff.js";
 import {
   openActorModal, openFastAcceptModal, openRuleModal, showPreviewModal
 } from "./proofread/modals.js";
@@ -547,6 +548,10 @@ export function mount(ctx) {
       toast("请先在右侧选择原文行并绑定坐标", "warn");
       return;
     }
+    if (verdict === "B" && !hasCandidateB(item)) {
+      toast("这一条没有 B 候选，请采用 A 保留原文或用「自行输入」修改", "warn");
+      return;
+    }
     const prev = local.get(item.key);
     local.set(item.key, {
       verdict: verdict,
@@ -574,9 +579,11 @@ export function mount(ctx) {
 
   function adoptWholeGroup(verdict) {
     const v = verdict === "A" ? "A" : "B";
-    const items = groupItems().filter((it) => !it.need_line_confirm && !it.unlocated && !it.conflict_locked);
+    const items = groupItems().filter((it) =>
+      !it.need_line_confirm && !it.unlocated && !it.conflict_locked
+      && (v !== "B" || hasCandidateB(it)));
     if (!items.length) {
-      toast("本组没有可批量标记的条目（需整行确认、未定位或已锁定条目已跳过）", "warn");
+      toast("本组没有可批量标记的条目（需整行确认、未定位、已锁定或无 B 候选条目已跳过）", "warn");
       return;
     }
     const label = v === "A" ? "采用 A（保留原文）" : "采用 B";
