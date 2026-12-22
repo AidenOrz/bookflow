@@ -25,14 +25,16 @@ SSE_REPLAY = 200
 PRESETS = [
     {"id": "scan", "name": "古籍与纯扫描本",
      "description": "没有可用文字层，全程 OCR；形近字只出候选不自动改",
-     "params": {"text_layer": "off", "conservative_fix": True, "no_layout": False}},
+     "params": {"text_layer": "off", "conservative_fix": True, "clean_typography": True,
+                "mineru_ocr_mode": "auto", "no_layout": False}},
     {"id": "modern", "name": "现代学术排版",
      "description": "文字层可用：抽出来与 OCR 交叉验证，正文用文字层",
-     "params": {"text_layer": "verify", "conservative_fix": False, "no_layout": False}},
+     "params": {"text_layer": "verify", "conservative_fix": False, "clean_typography": True,
+                "mineru_ocr_mode": "terms", "no_layout": False}},
     {"id": "sample", "name": "前 20 页极速打样",
      "description": "只渲染前 20 页，几分钟出一本样书给排版预览",
-     "params": {"text_layer": "verify", "conservative_fix": False,
-                "no_layout": False, "limit_pages": 20}},
+     "params": {"text_layer": "verify", "conservative_fix": False, "clean_typography": True,
+                "mineru_ocr_mode": "terms", "no_layout": False, "limit_pages": 20}},
 ]
 
 RUNNABLE = ("all", "render", "textlayer", "ocr", "ocr2", "repair", "layout", "md",

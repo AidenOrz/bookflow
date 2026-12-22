@@ -2,6 +2,21 @@
 
 更新时间：2026-12-22
 
+## 2026-12-22（五续）：无损排版清洗、MinerU 术语页视觉 OCR 与外文学术术语交叉对比
+
+1. **MinerU 吃字修复与术语页定向视觉 OCR（`run_mineru.py`、`bookflow.py`、`bookflow_lib/stages.py`）**：
+   - `flatten_text()` 改为仅剥离合法 HTML/XML 标签，避免误删 `<国家化>` 等中文尖括号内容。
+   - 新增 `find_term_pages()` / `compress_page_ranges()` / `parse_pages_spec()` 与 `--ocr-mode` / `--pages-spec`，记录 `engine.ocr_mode="ocr"` 实现幂等刷新。
+   - 新增 `--mineru-ocr-mode terms|ocr|auto`（默认 `terms`）：在 `text_layer=verify` 时先常规产出全书 MinerU 结果，再自动仅对含外文/学术术语页补跑 `--ocr-mode ocr`。
+2. **无损中文排版清洗（默认开启、可开关）与文字层重音粘连修复（`fix.py`、`layout/assemble.py`、`make_md.py`、`textlayer.py`）**：
+   - 新增 `fix.clean_typography()` 与 `--no-clean-typography`（默认开启）：自动清理正文汉字/中文标点间多余单空格（保护标题、章节号、署名后缀、多空格与英文）、中文半角冒号/逗号/分号及混用括号（排除 URL/时间/英文/千分位数字），按 `lines_pg` 切片清洗保证 `page_map` 偏移精确对齐。
+   - 新增 `fix.halfwidth_dot_candidates()`，汉字间半角句点仅出候选不盲改。
+   - `textlayer.join_words()` 针对带变音符拉丁字母小负重叠（实测 `-0.094em`）放宽补空格阈值，修复 `hérédité humaine` 等粘连。
+3. **外文/学术术语交叉对比与校对可见性（`disagree.py`、`make_table.py`）**：
+   - `disagree._page_candidates()` 新增非中文词元对齐通道，检出外文/变音符/希腊词拼写与断词差异。
+   - `make_table.classify()` 将含拉丁/希腊字母的差异归入 `eyes`，不再混入 `noise` 隐藏。
+4. **WebUI 参数接入与回归测试**：同步 `webui/jobs.py`、`webui/views.py`、`webui/static/js/params.js`、`webui/static/js/new.js`、`AGENT_GUIDE.md`、`docs/AGENT_CONTRACT.md`、`webui/API.md`，并新增 `tests/test_fix.py` 与相关用例。
+
 ## 2026-12-22（四续）：修复单候选 QA 条目错误划线与空 B 候选误判
 
 1. **修复差异与分组（`webui/views.py`、`make_table.py`）**：

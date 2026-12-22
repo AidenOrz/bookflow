@@ -47,6 +47,7 @@ import jsonio                     # noqa: E402
 import stdio                      # noqa: E402
 
 CJK = re.compile("[\u4e00-\u9fff]")
+TERM_LETTER = re.compile(r"[A-Za-z\u00C0-\u024F\u0370-\u03FF\u1F00-\u1FFF]")
 VERDICTS = ("A", "B", "C", "?")
 EMPTY = "\u2205"                 # ∅：差异段一侧为空时占位，避免表格里出现空白单元格
 WIDE = 64                         # 上下文列的最大字数（超出截断，不影响回读）
@@ -67,6 +68,24 @@ def segs(A, B):
             for tag, i1, i2, j1, j2 in sm.get_opcodes() if tag != "equal"]
 
 
+def _is_term_boundary_diff(A, B):
+    """判断纯空格差异是否发生在两个外文字母之间（单词粘连/拆分，如 d'hygiène publique）。"""
+    A, B = A or "", B or ""
+    sm = SequenceMatcher(None, A, B, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        sa, sb = A[i1:i2], B[j1:j2]
+        if sa.strip() or sb.strip():
+            continue
+        # 至少一侧的空格紧贴两个外文字母之间
+        if i1 > 0 and i2 < len(A) and TERM_LETTER.match(A[i1 - 1]) and TERM_LETTER.match(A[i2]):
+            return True
+        if j1 > 0 and j2 < len(B) and TERM_LETTER.match(B[j1 - 1]) and TERM_LETTER.match(B[j2]):
+            return True
+    return False
+
+
 def classify(e):
     """条目分类：unlocated / eyes / noise / same。
 
@@ -75,7 +94,7 @@ def classify(e):
       它们恰恰最需要人，所以必须**单独成组、排在表的最前面**；
       如果按"没有差异就不渲染"把它们过滤掉，人永远看不到它们
       （这正是本项目最怕的那种静默丢失）。
-    * `eyes`：差异含汉字，必须看原图。
+    * `eyes`：差异含汉字、外文/希腊字母或外文词边界断词粘连，必须看原图。
     * `noise`：纯标点/空白差异，多数能按规则批量定。
       实测 `run-lacan` 里 noise 占 64.7%、eyes 只占 35%——把 noise 塞进主表，
       人要在两千多行里找那 999 行，所以主表只放 eyes，noise 挪到附表。
@@ -88,7 +107,9 @@ def classify(e):
     ss = segs(e.get("A"), e.get("B"))
     if not ss:
         return "same"
-    if any(CJK.search(a) or CJK.search(b) for a, b in ss):
+    if any(CJK.search(a) or CJK.search(b) or TERM_LETTER.search(a) or TERM_LETTER.search(b) for a, b in ss):
+        return "eyes"
+    if _is_term_boundary_diff(e.get("A"), e.get("B")):
         return "eyes"
     return "noise"
 

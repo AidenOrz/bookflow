@@ -98,6 +98,9 @@ class TestRenderParse(unittest.TestCase):
         noise = ent(2, 2.0, "甲乙 丙", "甲乙丙")
         self.assertEqual(mt.classify(eyes), "eyes")
         self.assertEqual(mt.classify(noise), "noise")
+        # 纯外文/希腊学术术语差异必须归入 eyes，不再被当作纯标点空白噪声隐藏
+        self.assertEqual(mt.classify(ent(3, 3.0, "d'hygiène publique", "d'hygiènepublique")), "eyes")
+        self.assertEqual(mt.classify(ent(4, 4.0, "律法（ομαλός）", "律法（ομαλος）")), "eyes")
         both = doc_of(eyes, noise)
         self.assertEqual(len(mt.parse(mt.render(both, only="eyes"))[0]), 1)
         self.assertEqual(len(mt.parse(mt.render(both, only="noise"))[0]), 1)

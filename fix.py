@@ -160,6 +160,96 @@ DASH_RULES = (
     (_dash_regex(), "——", "一一→——（疑为破折号被 OCR/文字层认成两个一）"),
 )
 
+# ---------------------------------------------------------------------------
+# 无损中文排版清洗（默认开启，可由 --no-clean-typography 关闭）
+# ---------------------------------------------------------------------------
+_CJK_CH = r"\u4e00-\u9fff"
+_CJK_PUNCT_L = _CJK_CH + r"，。、；：？！）》”」』"
+_CJK_PUNCT_R = _CJK_CH + r"，。、；：？！（《“「『"
+_TYPO_CJK_SPACE_RE = re.compile(
+    r"(?<=[" + _CJK_PUNCT_L + r"]) (?=[" + _CJK_PUNCT_R + r"])"
+)
+_TYPO_HEAD_KEEP_RE = re.compile(
+    r"第[零一二三四五六七八九十百千两0-9]+[章节篇讲卷部编回节款条]$"
+)
+_TYPO_BYLINE_KEEP_RE = re.compile(r"^[著译编校注撰](?:$|[\s，。；、！？)）])")
+_TYPO_COLON_RE = re.compile(
+    r"(?<=[" + _CJK_CH + r"）》”」』]):(?!//)"
+    r"(?=[" + _CJK_CH + r"A-Za-z\u00C0-\u024F\u0370-\u03FF“（(])"
+)
+_TYPO_COMMA_RE = re.compile(r"(?<=[" + _CJK_PUNCT_L + r"]),(?=[" + _CJK_PUNCT_R + r"])")
+_TYPO_SEMI_RE = re.compile(r"(?<=[" + _CJK_PUNCT_L + r"]);(?=[" + _CJK_PUNCT_R + r"])")
+_TYPO_PAREN_LR_RE = re.compile(r"（([^（）()\n]{1,60})\)")
+_TYPO_PAREN_RL_RE = re.compile(r"(?<=[" + _CJK_CH + r"，。、；：？！])\(([^（）()\n]{1,60})）")
+_HALFWIDTH_DOT_RE = re.compile(r"(?<=[" + _CJK_CH + r"])\.(?=[" + _CJK_CH + r"])")
+
+
+def clean_typography(text, *, is_heading=False):
+    """无损中文排版清洗：返回 (cleaned_text, stat_dict)。
+
+    仅清理确定性零误伤的噪声：
+      1. 非标题正文中的汉字/中文标点间多余单空格（保护章节编号与署名后缀、绝不碰英文及多空格）；
+      2. 中文语境半角冒号 `:` -> `：`（排除 `http://`、`12:30`、纯英文 `Paris: Masson`）；
+      3. 中文间半角逗号/分号 -> 全角（绝不碰英文句内与千分位数字 `7,808`）；
+      4. 全半角不对称括号对齐（如 `（de facto)` -> `（de facto）`）。
+    """
+    if not text:
+        return text, {}
+    stat = {}
+    out = text
+
+    if not is_heading:
+        removed = 0
+        def _drop_cjk_space(m):
+            nonlocal removed
+            pos = m.start()
+            # 保护 Markdown 引用行首（如 "> "）与连续多空格
+            if pos > 0 and out[pos - 1] == " ":
+                return " "
+            if pos + 1 < len(out) and out[pos + 1] == " ":
+                return " "
+            left_ctx = out[max(0, pos - 12):pos]
+            right_ctx = out[pos + 1:pos + 10]
+            if _TYPO_HEAD_KEEP_RE.search(left_ctx) or _TYPO_BYLINE_KEEP_RE.match(right_ctx):
+                return " "
+            removed += 1
+            return ""
+        # 前瞻不消耗右侧字符，单遍即可清理连续如 "从 根 本 上" 的所有单空格
+        out = _TYPO_CJK_SPACE_RE.sub(_drop_cjk_space, out)
+        if removed:
+            stat["中文间多余空格"] = removed
+
+    out, n = _TYPO_COLON_RE.subn("：", out)
+    if n:
+        stat["中文半角冒号→："] = n
+    out, n = _TYPO_COMMA_RE.subn("，", out)
+    if n:
+        stat["中文半角逗号→，"] = n
+    out, n = _TYPO_SEMI_RE.subn("；", out)
+    if n:
+        stat["中文半角分号→；"] = n
+    out, n1 = _TYPO_PAREN_LR_RE.subn(r"（\1）", out)
+    out, n2 = _TYPO_PAREN_RL_RE.subn(r"（\1）", out)
+    if n1 + n2:
+        stat["混用括号对齐"] = n1 + n2
+    return out, stat
+
+
+def halfwidth_dot_candidates(md):
+    """扫出汉字间的半角句点候选（如 `不合法的.其意义`），绝不自动改正文。"""
+    out = []
+    for m in _HALFWIDTH_DOT_RE.finditer(md or ""):
+        lo = max(0, m.start() - 1)
+        hi = min(len(md), m.end() + 1)
+        frag = md[lo:hi]
+        out.append({
+            "action": "candidate",
+            "rule": "中文间半角句点（疑为逗号或句号）",
+            "suggest": frag + "→" + frag.replace(".", "，"),
+            "ctx": md[max(0, m.start() - 16):m.end() + 14].replace("\n", " "),
+        })
+    return out
+
 
 def dash_candidates(md):
     """扫出破折号候选。**只返回明细，绝不改动 md**。
@@ -241,20 +331,26 @@ def apply(md, verbose=True, conservative=False):
             if md != before:
                 stat[label] = len(hits)
 
-    # 破折号候选：**只登记、永不落笔**。放在最后，且与上面两组彻底分开——
+    # 破折号与半角句点候选：**只登记、永不落笔**。放在最后，且与上面两组彻底分开——
     # 它不参与 conservative 分支，因为默认模式下 CAND_RULES 是会改正文的。
     detail.extend(dash_candidates(md))
+    detail.extend(halfwidth_dot_candidates(md))
     if verbose:
         for k, v in stat.items():
             print("  修正 %-14s %d 处" % (k, v))
         n_cand = sum(1 for d in detail if d.get("action") == "candidate")
         n_dash = sum(1 for d in detail if d.get("rule", "").startswith("一一"))
-        if n_cand - n_dash:
+        n_dot = sum(1 for d in detail if "半角句点" in d.get("rule", ""))
+        n_other = n_cand - n_dash - n_dot
+        if n_other:
             print("  候选 %-14s %d 处（未改，见 report.json 的 fix_candidates）"
-                  % ("形近字待裁决", n_cand - n_dash))
+                  % ("形近字待裁决", n_other))
         if n_dash:
             print("  候选 %-14s %d 处（未改，疑为破折号被认成两个「一」）"
                   % ("破折号", n_dash))
+        if n_dot:
+            print("  候选 %-14s %d 处（未改，疑为逗号或句号）"
+                  % ("中文间半角句点", n_dot))
     return md, stat, detail
 
 

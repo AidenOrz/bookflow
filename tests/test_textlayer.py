@@ -226,6 +226,9 @@ class TestJoin(unittest.TestCase):
             (((0, 30, "of"), (30, 50, "the")), "of the"),
             # 同一单词被切开时两段坐标完全重叠 -> 不补
             (((0, 20, "regu"), (15, 40, "lation")), "regulation"),
+            # 带变音符斜体拉丁字母（实测 -0.094em 微负重叠）仍应补空格
+            (((0, 30, "hérédité"), (29.06, 60, "humaine")), "hérédité humaine"),
+            (((0, 30, "sociéé"), (29.06, 50, "pure,")), "sociéé pure,"),
             # word 文本自带空格时不能拼出双空格
             (((0, 30, "PDF "), (32, 60, "文件")), "PDF 文件"),
         ):
