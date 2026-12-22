@@ -2,6 +2,12 @@
 
 更新时间：2026-12-22
 
+## 2026-12-22（九续）：修复页尾新起句子前几字被误判为「可疑短行」
+
+- `run_mineru.py`：`split_lines()` 在切句时若句末后剩余尾巴非空、长度 `<= 4` 且未以句末标点（`。！？；…`）完结，则不再将其单独切为短伪行，消除页尾句首如 `就像`、`因`、`然而`、`这是` 被拉成异常高框的问题；拼接仍精确守恒原文。
+- `qa.py`：`check_pages()` 对多行正文页的最后一条未完结短行（`i > 0 and i == len(ls) - 1 and t[-1] not in END`）且下一页存在正文承接时跳过 `SHORT_LINE` 误报，覆盖已有旧书与非 MinerU 引擎；页中短字、单行页、带句末标点短行、末页或下一页为空时仍照常告警。
+- `tests/test_mineru_pipeline.py`、`tests/test_toc_and_note_binding.py`：新增 `split_lines()` 与 `qa.check_pages()` 2×2 边界矩阵及 `from_qa()` 下游穿透回归测试。
+
 ## 2026-12-22（八续）：写回确认弹窗自动关闭 & 将「校对」纳入时间线
 
 - `webui/static/js/ui.js`、`webui/static/js/main.js`：导出 `closeAllModals()` 并在 `route()` 切换路由前统一清理残留弹窗。

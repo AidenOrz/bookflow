@@ -27,8 +27,9 @@ def _page_index(p):
 def check_pages(pages, cleaned, bw, bh):
     issues = []
     unknown = []
-    for p in pages:
+    for pi, p in enumerate(pages):
         ls = cleaned[p["idx"]]
+        nxt_ls = cleaned[pages[pi + 1]["idx"]] if pi + 1 < len(pages) else []
         n = len(ls)
         chars = sum(len(L["t"]) for L in ls)
         pg = _page_index(p)
@@ -43,9 +44,12 @@ def check_pages(pages, cleaned, bw, bh):
             issues.append(("EMPTY_PAGE", pg_out, "整页无文字"))
         elif n < 4 and chars < 40:
             issues.append(("SPARSE_PAGE", pg_out, "仅 %d 行 / %d 字" % (n, chars)))
-        for L in ls:
+        for i, L in enumerate(ls):
             t = L["t"].strip()
-            if len(t) <= 2 and CJK.search(t) and L["h"] < 3 * bh:
+            is_cross_page_head = (
+                i > 0 and i == n - 1 and bool(t) and t[-1] not in END and bool(nxt_ls)
+            )
+            if (not is_cross_page_head) and len(t) <= 2 and CJK.search(t) and L["h"] < 3 * bh:
                 issues.append(("SHORT_LINE", pg_out, t))
             if L.get("s", 1) < 0.86:
                 issues.append(("LOW_SCORE", pg_out, "%.2f %s" % (L["s"], t[:28])))

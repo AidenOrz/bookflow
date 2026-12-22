@@ -169,6 +169,9 @@ def split_lines(text, est_lines=1):
     parts, start = [], 0
     for m in SENT_END.finditer(text):
         if m.end() - start >= target:
+            rem = text[m.end():].strip()
+            if rem and len(rem) <= 4 and rem[-1] not in "。！？；…":
+                continue
             parts.append(text[start:m.end()].strip())
             start = m.end()
     if start < len(text):
