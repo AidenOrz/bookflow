@@ -460,6 +460,10 @@ export function renderGridEvidence(ctx) {
       local.set(it.key, { verdict: v, replacement: null });
       paintBadge();
       ctx.refreshProgress();
+      if (typeof ctx.current === "function" && ctx.current() && ctx.current().key === it.key
+          && typeof ctx.refreshDecide === "function") {
+        ctx.refreshDecide();
+      }
     };
 
     const actRow = el("div", { class: "pr-grid-actions" },
@@ -536,12 +540,10 @@ export function renderEvidence(ctx) {
   // 缩放：100% 就是「铺满证据区」。切片图本来就窄，再按自然尺寸显示会看不清，
   // 所以 crop 模式 100% = 容器宽度；page 模式 100% = 原始像素宽度（放大后才滚动）。
   const img = el("img", {
-    class: "pr-shot",
+    class: "pr-shot" + (zoom > 1 ? " is-zoomed" : ""),
     src: url,
     alt: page + " 证据图",
-    style: effectiveMode === "crop"
-      ? { width: Math.round(zoom * 100) + "%" }
-      : { width: Math.round(zoom * 100) + "%" }
+    style: { width: Math.round(zoom * 100) + "%" }
   });
   img.addEventListener("error", () => {
     if (!ctx.alive()) return;

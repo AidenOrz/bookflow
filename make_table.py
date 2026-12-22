@@ -526,8 +526,6 @@ def main(argv=None):
     if not os.path.exists(a.decisions):
         sys.exit("找不到裁决表 %s。先生成它：\n"
                  "  python bookflow.py decisions --work <work> --from audit|disagree" % a.decisions)
-    doc = jsonio.read(a.decisions)
-
     # ---- 导入分支 ----
     if a.do_import:
         if not os.path.exists(a.do_import):
@@ -539,34 +537,37 @@ def main(argv=None):
             for e in errors[:30]:
                 sys.stderr.write("  " + e + "\n")
             return 2
-        got = merge_into(doc, rows)
-        n, unknown, errors = got[0], got[1], (got[2] if len(got) > 2 else [])
-        if errors:
-            # 和 parse/validate 的错误同一待遇：**整份不写**。
-            # 只提醒不拦的话，人看到"合入 N 条"就会以为这条已经生效，
-            # 而它其实连坐标都还没有，下一阶段只会判 missing。
-            sys.stderr.write("表格有 %d 条需要回填但缺「行 y0」，一条都没写回：\n"
-                             % len(errors))
-            for e in errors[:30]:
-                sys.stderr.write("  " + e + "\n")
-            return 2
-        if unknown:
-            sys.stderr.write("表格里有 %d 个键在裁决表中找不到（可能来自另一本书/旧表）：\n"
-                             % len(unknown))
-            for k in unknown[:10]:
-                sys.stderr.write("  " + k + "\n")
-            return 2
         import decisions as dec
-        probs = dec.validate(doc)
-        if probs:
-            sys.stderr.write("合入后裁决表不合法，未写盘：\n  " + "\n  ".join(probs[:20]) + "\n")
-            return 2
-        dec.write(a.decisions, doc)
+        with dec.locked(a.decisions):
+            doc = jsonio.read(a.decisions)
+            got = merge_into(doc, rows)
+            n, unknown, errors = got[0], got[1], (got[2] if len(got) > 2 else [])
+            if errors:
+                # 和 parse/validate 的错误同一待遇：**整份不写**。
+                # 只提醒不拦的话，人看到"合入 N 条"就会以为这条已经生效，
+                # 而它其实连坐标都还没有，下一阶段只会判 missing。
+                sys.stderr.write("表格有 %d 条需要回填但缺「行 y0」，一条都没写回：\n"
+                                 % len(errors))
+                for e in errors[:30]:
+                    sys.stderr.write("  " + e + "\n")
+                return 2
+            if unknown:
+                sys.stderr.write("表格里有 %d 个键在裁决表中找不到（可能来自另一本书/旧表）：\n"
+                                 % len(unknown))
+                for k in unknown[:10]:
+                    sys.stderr.write("  " + k + "\n")
+                return 2
+            probs = dec.validate(doc)
+            if probs:
+                sys.stderr.write("合入后裁决表不合法，未写盘：\n  " + "\n  ".join(probs[:20]) + "\n")
+                return 2
+            dec.write(a.decisions, doc)
         print("合入 %d 条 -> %s（当前 %s）" % (n, a.decisions, stats(doc)))
         print("下一步：python apply_decisions.py --work <work> --src ocr_merged --apply")
         return 0
 
     # ---- 渲染分支 ----
+    doc = jsonio.read(a.decisions)
     md = render(doc, title=a.title, source=a.decisions, only=a.only)
     d = os.path.dirname(os.path.abspath(a.out))
     os.makedirs(d, exist_ok=True)

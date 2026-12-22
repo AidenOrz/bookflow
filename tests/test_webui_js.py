@@ -47,6 +47,8 @@ import { engineCaption, hasCandidateB, shouldHighlightDiff, diffSegments } from 
 import { padPageName } from %(galleryMod)s;
 import { taskHash } from %(outputMod)s;
 import { stageMetaParts, computeHeadProgress, proofreadTimelineInfo } from %(progressMod)s;
+import { cssPropName } from %(uiMod)s;
+import { pruneSubmittedLocal } from %(mod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
 function roundTrip(name, kind) {
@@ -75,7 +77,22 @@ const out = {
   taskHashes: %(taskHashesJs)s.map((t) => taskHash(t[0], t[1])),
   stageMeta: %(stageMetaJs)s.map((c) => stageMetaParts(c.rec, c.live, c.status)),
   headProg: %(headProgJs)s.map((c) => computeHeadProgress(c.task, c.live, c.active)),
-  prTimeline: %(prTimelineJs)s.map((c) => proofreadTimelineInfo(c.task, c.statusData, c.live))
+  prTimeline: %(prTimelineJs)s.map((c) => proofreadTimelineInfo(c.task, c.statusData, c.live)),
+  cssProps: %(cssPropsJs)s.map((k) => cssPropName(k)),
+  pruneRes: (() => {
+    const m = new Map([
+      ["k1", { verdict: "A", replacement: null }],
+      ["k2", { verdict: "B", replacement: null }],
+      ["k3", { verdict: "C", replacement: "new-text" }],
+      ["k4", { verdict: "B", replacement: null }],
+    ]);
+    const removed = pruneSubmittedLocal(m, [
+      { key: "k1", verdict: "A" },
+      { key: "k2", verdict: "A" },
+      { key: "k3", verdict: "C", replacement: "old-text" },
+    ]);
+    return { removed: removed, kept: Array.from(m.entries()) };
+  })()
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -117,6 +134,8 @@ def _probe():
             "galleryMod": _js_url(GALLERY_JS),
             "outputMod": _js_url(OUTPUT_JS),
             "progressMod": _js_url(PROGRESS_JS),
+            "uiMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "ui.js")),
+            "cssPropsJs": json.dumps(["paddingLeft", "marginTop", "--pr-grid-img-h", "minHeight"], ensure_ascii=False),
             "stripJs": json.dumps([
                 "小王", "agent:claude", "人:小王", "human:x", "人:agent:claude",
                 "agent：claude", "AGENT/y", "  agent:  小王  ", "", "人:", "agent:",
@@ -611,6 +630,20 @@ class TestGridSizePrefs(unittest.TestCase):
         self.assertNotIn("return false", preview_block)
         self.assertIn("export function closeAllModals()", ui_src)
         self.assertIn("closeAllModals();", main_src)
+
+    def test_css_prop_name_converts_camel_case(self):
+        """ui.js style.setProperty 必须把 camelCase 转成 kebab-case，自定义属性原样保留。"""
+        self.assertEqual(_probe()["cssProps"], ["padding-left", "margin-top", "--pr-grid-img-h", "min-height"])
+
+    def test_prune_submitted_local_preserves_inflight_edits(self):
+        """2×2 矩阵：仅删除与本次提交完全一致的条目，保留改判/文本变更/在途新选。"""
+        got = _probe()["pruneRes"]
+        self.assertEqual(got["removed"], 1)
+        kept = dict(got["kept"])
+        self.assertNotIn("k1", kept, "已提交且值未变的 k1 应清除")
+        self.assertEqual(kept["k2"]["verdict"], "B", "提交期间反悔改判的 k2 必须保留")
+        self.assertEqual(kept["k3"]["replacement"], "new-text", "提交期间 C 替换文本变更的 k3 必须保留")
+        self.assertEqual(kept["k4"]["verdict"], "B", "提交期间新选的 k4 必须保留")
 
 
 if __name__ == "__main__":

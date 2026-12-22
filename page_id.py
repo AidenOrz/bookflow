@@ -114,9 +114,15 @@ def page_image_path(pages_dir: str, page: int | str | None) -> str | None:
 
 
 def page_image_index(work: str | None = None, *, pages_dir: str | None = None) -> dict[int, str]:
-    """`<work>/pages/` 下页图的 `{文件页号: 文件名}` 索引。"""
+    """`<work>/pages/`（分层布局为 `<work>/work/pages/`）下页图的 `{文件页号: 文件名}` 索引。"""
     idx: dict[int, str] = {}
-    d = pages_dir if pages_dir is not None else (os.path.join(work, "pages") if work else "")
+    if pages_dir is not None:
+        d = pages_dir
+    elif work:
+        import paths
+        d = paths.pages_dir(work)
+    else:
+        d = ""
     if not d or not os.path.isdir(d):
         return idx
     try:

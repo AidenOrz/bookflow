@@ -106,9 +106,9 @@ def copy_usable_pages(src, dst, overwrite=False, include_empty=False, index=None
     n = 0
     for f in _page_jsons(src):
         name = _target_page_name(f, index)
-        keep.add(name)
         out = os.path.join(dst, name + ".json")
         if not overwrite and os.path.exists(out):
+            keep.add(name)
             n += 1
             continue
         try:
@@ -119,6 +119,7 @@ def copy_usable_pages(src, dst, overwrite=False, include_empty=False, index=None
             continue
         doc["name"] = name
         jsonio.write(out, doc)
+        keep.add(name)
         n += 1
     for f in _page_jsons(dst):
         if f[:-5] not in keep:

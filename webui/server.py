@@ -115,7 +115,8 @@ def _json(handler, obj, code=200):
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Cache-Control", "no-store")
     handler.end_headers()
-    handler.wfile.write(body)
+    if getattr(handler, "command", "GET") != "HEAD":
+        handler.wfile.write(body)
 
 
 def _err(handler, msg, code=400, detail=""):
@@ -133,7 +134,18 @@ class Handler(BaseHTTPRequestHandler):
         """读完整条请求体（一条连接上的多条请求不串包；非上传请求受 MAX_JSON_BYTES 限制）。"""
         if getattr(self, "_cached_body", None) is not None:
             return self._cached_body
-        n = int(self.headers.get("Content-Length") or 0)
+        raw_cl = (self.headers.get("Content-Length") or "").strip()
+        if raw_cl:
+            try:
+                n = int(raw_cl)
+            except ValueError:
+                self.close_connection = True
+                raise ValueError("非法的 Content-Length：%r" % (raw_cl,))
+        else:
+            n = 0
+        if n < 0:
+            self.close_connection = True
+            raise ValueError("Content-Length 不能为负数")
         if n > MAX_JSON_BYTES:
             self.close_connection = True
             raise PayloadTooLarge(
@@ -164,7 +176,8 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     # ---- 分发 ----
     def do_GET(self):
@@ -197,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
             return _err(self, str(e), 400)
         except dec.LockTimeout as e:
             return _err(self, str(e), 409)
-        except BrokenPipeError:
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
         except Exception as e:
             import traceback
@@ -409,7 +422,9 @@ class Handler(BaseHTTPRequestHandler):
             job_stages = ["ocr2", "disagree", "decisions"]
         else:
             job_stages = [stage]
-        j = HUB.start(rid, argv, job_stages)
+        j = HUB.start_if_idle(rid, argv, job_stages)
+        if j is None:
+            return _err(self, "这个 run 已经有作业在跑", 409)
         return _json(self, {"job_id": j.id, "resolved": params,
                             "argv": argv[2:]})
 
@@ -567,7 +582,9 @@ class Handler(BaseHTTPRequestHandler):
                 "--src", os.path.basename(src), "--apply"]
         if then_stages:
             argv += ["--then", ",".join(then_stages)]
-        j = HUB.start(rid, argv, ["apply"] + then_stages)
+        j = HUB.start_if_idle(rid, argv, ["apply"] + then_stages)
+        if j is None:
+            return _err(self, "这个 run 已经有作业在跑", 409)
         return _json(self, {"job_id": j.id})
 
     def _api_status(self, rid, root):
@@ -839,7 +856,9 @@ class Handler(BaseHTTPRequestHandler):
         argv = build_argv(root, stages, params, pdf=pdf_abs,
                           title=body.get("title") or "", author=body.get("author") or "",
                           publisher=body.get("publisher") or "")
-        j = HUB.start(rid, argv, stages)
+        j = HUB.start_if_idle(rid, argv, stages)
+        if j is None:
+            return _err(self, "这个 run 已经有作业在跑", 409)
         return _json(self, {"run_id": rid, "book_id": book_id, "job_id": j.id,
                             "resolved": params, "argv": argv[2:]})
 
@@ -881,7 +900,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         self.wfile.write(b": ping\n\n")
                         self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError):
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                         return
                     if idle > 3600:
                         return
@@ -890,7 +909,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if ev == "job":
                     return
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
         finally:
             with job.lock:
@@ -909,7 +928,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(payload.encode("utf-8"))
             self.wfile.flush()
             return True
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return False
 
 

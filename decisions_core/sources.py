@@ -268,7 +268,21 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
             if cross:
                 L, new = cross
                 page = page_name(page)
-                k = key_of(page, L.get("y0"))
+                cross_li = None
+                for idx_l, item_l in enumerate(plain):
+                    if item_l is L:
+                        cross_li = idx_l
+                        break
+                if cross_li is None:
+                    sig_l = (L.get("y0"), L.get("x0"), L.get("t"))
+                    for idx_l, item_l in enumerate(plain):
+                        if (item_l.get("y0"), item_l.get("x0"), item_l.get("t")) == sig_l:
+                            cross_li = idx_l
+                            break
+                if cross_li is not None:
+                    k = (page, cross_li)
+                else:
+                    k = (page, "cross", L.get("y0"), L.get("x0"), L.get("t"))
                 g = grouped.get(k)
                 if g is None:
                     g = grouped[k] = {"page": page, "y0": L.get("y0"),
@@ -315,7 +329,7 @@ def from_audit(audit_list, report_json_path=None, ocr_dir=""):
         L = plain[li]
         t = L.get("t") or ""
         page = page_name(page)
-        k = key_of(page, L.get("y0"))
+        k = (page, li)
         g = grouped.get(k)
         if g is None:
             g = grouped[k] = {"page": page, "y0": L.get("y0"), "A": t, "B": t,
@@ -521,7 +535,7 @@ def from_fix_candidates(report_json_path, ocr_dir=""):
 
         L = plain[li]
         t = L.get("t") or ""
-        k = key_of(pn, L.get("y0"))
+        k = (pn, li)
         g = grouped.get(k)
         if g is None:
             occ_all = _occurrences(plain, wrong)

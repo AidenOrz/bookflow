@@ -574,3 +574,67 @@ class TestQaShortLineCrossPage(unittest.TestCase):
             self.assertNotIn("就像", texts)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestStarNotesCrossPageCleanup(unittest.TestCase):
+    """P1 #8b: 星号注接管页时，相邻页跨页引用被删除圈号 ID 的 subs 必须同步清理。"""
+
+    def test_star_note_takeover_cleans_adjacent_cross_page_circle_ref(self):
+        import shutil
+        import layout
+        import qa
+
+        tmp = tempfile.mkdtemp(prefix=".tmp-star-cross-")
+        try:
+            src = os.path.join(tmp, "ocr")
+            out = os.path.join(tmp, "out")
+            os.makedirs(src, exist_ok=True)
+            os.makedirs(out, exist_ok=True)
+            # p-001: 正文末尾有圈号 ①，本页无注区（将跨页配对到 p-002 的注区）
+            jsonio.write(os.path.join(src, "p-001.png.json"), {
+                "name": "p-001.png", "w": 1000, "h": 1400,
+                "lines": [
+                    {"t": "这是一段足够长的正文内容用于建立字号基准①。", "x0": 100, "x1": 900, "y0": 200, "y1": 240, "h": 40, "w": 800, "s": 0.99},
+                    {"t": "继续补充一段足够长的正文内容确保段落结构完整。", "x0": 100, "x1": 900, "y0": 260, "y1": 300, "h": 40, "w": 800, "s": 0.99},
+                ],
+            })
+            # p-002: 正文含 * 标记 + 底部星号注区（接管该页，导致 p-002 的圈号注条目被移出）
+            jsonio.write(os.path.join(src, "p-002.png.json"), {
+                "name": "p-002.png", "w": 1000, "h": 1400,
+                "lines": [
+                    {"t": "第二页正文包含一个星号标记*并且足够长。", "x0": 100, "x1": 900, "y0": 200, "y1": 240, "h": 40, "w": 800, "s": 0.99},
+                    {"t": "第二页第二行正常正文继续展开论述内容。", "x0": 100, "x1": 900, "y0": 260, "y1": 300, "h": 40, "w": 800, "s": 0.99},
+                    {"t": "*这是星号脚注说明文字。", "x0": 100, "x1": 700, "y0": 1180, "y1": 1208, "h": 28, "w": 600, "s": 0.99},
+                ],
+            })
+            # mock plan_notes 返回跨页圈号引用：p-001(pi=0) 引用了 p-002(pi=1) 的 fn1
+            orig_extract = layout.extract_notes
+            orig_plan = layout.plan_notes
+            orig_star = layout.extract_star_notes
+            try:
+                layout.extract_notes = lambda _pages: {
+                    1: [{"id": "fn1", "mark": "①", "text": "旧圈号注", "pi": 1}],
+                }
+                layout.plan_notes = lambda _notes, _cleaned: (
+                    {(0, 0): [(20, 21, "fn1")]},
+                    {},
+                )
+                layout.extract_star_notes = lambda _pages, _cleaned, _bw, _bh: (
+                    {1: [{"id": "fn1", "mark": "*", "text": "星号注说明", "pi": 1}]},
+                    {(1, 0): [(12, 13, "fn1")]},
+                )
+                with contextlib.redirect_stdout(io.StringIO()):
+                    md, rep, cleaned, pages = layout.build(
+                        src, dict(out_dir=out, review_dir="", title="t"))
+            finally:
+                layout.extract_notes = orig_extract
+                layout.plan_notes = orig_plan
+                layout.extract_star_notes = orig_star
+
+            q = qa.run(md, pages, cleaned, rep["bw"], rep["bh"])
+            fn_no_def = [x for x in (q.get("notes") or {}).get("issues") or [] if "FN_NO_DEF" in str(x)]
+            self.assertEqual(fn_no_def, [], "星号注接管后不应残留跨页悬空 [^fnX]")
+            # 正文中只应保留 1 个 [^fn1]（p-002 星号注），p-001 的旧跨页引用已被清掉
+            self.assertEqual(md.count("[^fn1]"), 2)  # 1 个正文引用 + 1 个底部定义
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

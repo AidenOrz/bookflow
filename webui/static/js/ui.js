@@ -2,6 +2,13 @@
 // 全部原生 DOM，不依赖第三方库。样式类名与 css/base.css 对应。
 // 术语约定见 docs/UI-DESIGN.md：任务 / 处理进度 / 校对 / 成品 / 方案 / 确认。
 
+// CSS 属性名转换：自定义属性（--*）原样保留，camelCase 转为 kebab-case 以兼容 style.setProperty
+export function cssPropName(key) {
+  const s = String(key || "");
+  if (s.slice(0, 2) === "--") return s;
+  return s.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+}
+
 // ---- 元素构造 ----
 // el("div", {class: "x", onclick: fn}, "文本", 子节点...)
 export function el(tag, attrs) {
@@ -20,7 +27,7 @@ export function el(tag, attrs) {
         if (typeof val === "string") node.setAttribute("style", val);
         else {
           const sk = Object.keys(val);
-          for (let j = 0; j < sk.length; j++) node.style.setProperty(sk[j], String(val[sk[j]]));
+          for (let j = 0; j < sk.length; j++) node.style.setProperty(cssPropName(sk[j]), String(val[sk[j]]));
         }
       } else if (key === "dataset") {
         const dk = Object.keys(val);

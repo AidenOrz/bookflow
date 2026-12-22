@@ -219,20 +219,21 @@ def prune_pending(path, keep_keys):
     只动**没人碰过**的条目：status 是 applied/missing、或 verdict 不是 ? 的，
     一律保留——那是人的判断，工具无权丢。
     """
-    doc = dec.read(path)
-    kept, dropped = [], 0
-    for e in doc.get("decisions") or []:
-        untouched = (e.get("status") == "pending") and (e.get("verdict") or "?") == "?"
-        if untouched and e.get("key") not in keep_keys:
-            dropped += 1
-            continue
-        kept.append(e)
-    if dropped:
-        doc["decisions"] = kept
-        probs = dec.validate(doc)
-        if probs:
-            sys.exit("裁剪后裁决表校验失败，一个字都没写：\n  " + "\n  ".join(probs))
-        dec.write(path, doc)
+    with dec.locked(path):
+        doc = dec.read(path)
+        kept, dropped = [], 0
+        for e in doc.get("decisions") or []:
+            untouched = (e.get("status") == "pending") and (e.get("verdict") or "?") == "?"
+            if untouched and e.get("key") not in keep_keys:
+                dropped += 1
+                continue
+            kept.append(e)
+        if dropped:
+            doc["decisions"] = kept
+            probs = dec.validate(doc)
+            if probs:
+                sys.exit("裁剪后裁决表校验失败，一个字都没写：\n  " + "\n  ".join(probs))
+            dec.write(path, doc)
     return dropped
 
 

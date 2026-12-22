@@ -903,6 +903,62 @@ class TestWebuiShellHttp(unittest.TestCase):
             self.assertEqual(st3, 200)
             self.assertEqual(fig["items"], [])
 
+    def test_head_no_body_and_keepalive_clean(self):
+        """HTTP/1.1 Keep-Alive 上 HEAD /index.html 不写响应体，且后续 GET 帧同步正常。"""
+        import socket
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(
+                b"HEAD /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n"
+            )
+            sock.settimeout(0.25)
+            first = sock.recv(4096)
+            sep = first.find(b"\r\n\r\n")
+            self.assertGreater(sep, 0)
+            self.assertIn(b"200 OK", first[:sep])
+            self.assertEqual(first[sep + 4:], b"", "HEAD 响应不得携带响应体")
+            sock.settimeout(5)
+            sock.sendall(
+                b"GET /api/version HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            )
+            rest = b""
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                rest += chunk
+            self.assertTrue(rest.startswith(b"HTTP/1.1 200 OK"))
+
+    def test_negative_content_length_returns_400(self):
+        """负 Content-Length 必须明确返回 400（走真实 HTTP 入口）。"""
+        import socket
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(
+                b"POST /api/probe-local HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Content-Length: -1\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            resp = sock.recv(4096)
+            self.assertTrue(resp.startswith(b"HTTP/1.1 400"), resp[:120])
+
+    def test_concurrent_stage_start_is_atomic(self):
+        """6 并发 POST /stages/md 必须严格只有 1 个 200，其余 5 个 409。"""
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        with mock.patch.object(paths, "repo_root", lambda: self.tmp):
+            _mk_run(self.tmp, "run-race", lines=1)
+            orig_build = ws.build_argv
+            ws.build_argv = lambda *a, **kw: [sys.executable, "-c", "import time; time.sleep(0.5); print('ok')"]
+            try:
+                def fire(_):
+                    return self._req("POST", "/api/runs/run-race/stages/md", body={})[0]
+                with ThreadPoolExecutor(max_workers=6) as ex:
+                    codes = list(ex.map(fire, range(6)))
+            finally:
+                ws.build_argv = orig_build
+            time.sleep(0.7)
+            self.assertEqual(sorted(codes), [200, 409, 409, 409, 409, 409], codes)
+
 
 if __name__ == "__main__":
     unittest.main()

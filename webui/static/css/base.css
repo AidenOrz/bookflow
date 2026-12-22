@@ -189,6 +189,11 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; line-height: 1.35; }
 }
 .btn-danger-solid:hover:not(:disabled):not([aria-disabled="true"]) { filter: brightness(.94); }
 
+.btn-warn { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
+.btn-warn:hover:not(:disabled):not([aria-disabled="true"]) { filter: brightness(.97); }
+
+.row-gap { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+
 .btn-sm { height: 28px; padding: 0 10px; font-size: var(--fs-xs); }
 .btn-lg { height: 44px; padding: 0 20px; font-size: var(--fs-lg); font-weight: 600; }
 .btn-block { width: 100%; }
@@ -249,7 +254,7 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; line-height: 1.35; }
 .badge-accent  { background: var(--accent-soft);  color: var(--accent); }
 .badge-ok      { background: var(--ok-soft);      color: var(--ok); }
 .badge-warn    { background: var(--warn-soft);    color: var(--warn); }
-.badge-danger  { background: var(--danger-soft);  color: var(--danger); }
+.badge-danger, .badge-err { background: var(--danger-soft); color: var(--danger); }
 .badge-neutral { background: var(--neutral-soft); color: var(--neutral); }
 .badge-outline {
   background: transparent; color: var(--fg-muted); border: 1px solid var(--border-strong);
@@ -340,6 +345,18 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; line-height: 1.35; }
   font-size: var(--fs-sm);
 }
 .errorbar-icon { flex: 0 0 auto; }
+
+.banner {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-2); color: var(--fg);
+  font-size: var(--fs-sm);
+}
+.banner-warn {
+  background: var(--warn-soft); color: var(--warn);
+  border-color: var(--warn);
+}
 
 /* 3.13 提示条（toast） */
 .toasts {

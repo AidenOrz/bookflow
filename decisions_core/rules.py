@@ -13,7 +13,7 @@ import stdio
 
 from . import facade_attr
 from .collab import _apply_updates_in_memory, _resolve_decisions_path, submit
-from .schema import _doc, key_of, make_decision, page_name
+from .schema import _doc, fmt_y, is_invalid, key_of, make_decision, page_name
 from .store import locked, read, revision_of, write
 
 
@@ -90,6 +90,9 @@ def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
             if e.get("y0") is None or not e.get("page"):
                 _bump("unlocated")
                 continue
+            if is_invalid(e):
+                _bump("invalid")
+                continue
             if e.get("conflict_locked"):
                 _bump("conflict_locked")
                 continue
@@ -156,22 +159,43 @@ def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
                 if not os.path.basename(fp).startswith("_")
             )
         by_key = {e.get("key"): e for e in (doc or {}).get("decisions") or []}
+        by_py = {}
+        for e in (doc or {}).get("decisions") or []:
+            if e.get("page") and e.get("y0") is not None:
+                by_py.setdefault((e.get("page"), fmt_y(e.get("y0"))), []).append(e)
+        used_keys = set(by_key.keys())
+        claimed_existing = set()
         for fp in page_files:
             try:
                 pd = pagedoc.read(fp)
             except (ValueError, OSError):
                 continue
             pn = page_name(pd.get("name") or os.path.basename(fp).replace(".json", ""))
-            for L in pd.get("lines") or []:
+            lines = pd.get("lines") or []
+            y0_counts = {}
+            for _L in lines:
+                _y0 = _L.get("y0")
+                if _y0 is not None:
+                    _fy = fmt_y(_y0)
+                    y0_counts[_fy] = y0_counts.get(_fy, 0) + 1
+            for L in lines:
                 y0 = L.get("y0")
                 src_text = L.get("t") or ""
                 if y0 is None or not src_text:
                     continue
                 if not rx.search(src_text):
                     continue
-                k = key_of(pn, y0)
-                existing = by_key.get(k)
+                fy = fmt_y(y0)
+                cands = [e for e in by_py.get((pn, fy), ()) if e.get("key") not in claimed_existing]
+                existing = next((e for e in cands if (e.get("A") or "") == src_text), None)
+                if existing is None and cands and y0_counts.get(fy, 0) == 1:
+                    existing = cands[0]
                 if existing is not None:
+                    k = existing.get("key")
+                    claimed_existing.add(k)
+                    if is_invalid(existing):
+                        _bump("invalid")
+                        continue
                     if existing.get("conflict_locked"):
                         _bump("conflict_locked")
                         continue
@@ -183,6 +207,15 @@ def preview_rule(doc, pattern, replacement, exclude="", group="", only="eyes",
                     if not include_judged and not (v == "?" and st == "pending"):
                         _bump("already_judged")
                         continue
+                else:
+                    base = key_of(pn, y0)
+                    k = base
+                    if k in used_keys:
+                        n = 2
+                        while "%s#%d" % (base, n) in used_keys:
+                            n += 1
+                        k = "%s#%d" % (base, n)
+                    used_keys.add(k)
                 if ex_rx and ex_rx.search(src_text):
                     excluded_count += 1
                     if len(excluded_sample) < 10:
@@ -367,6 +400,7 @@ def apply_rule(path, pattern, replacement, base_revision, exclude="", group="",
             if u.get("_is_new") and u["key"] not in by_key:
                 skel = make_decision(u["page"], u["y0"], A=u["A"], B=u["B"],
                                      verdict="?", replacement=None, level="L2", note="")
+                skel["key"] = u["key"]
                 doc["decisions"].append(skel)
                 by_key[u["key"]] = skel
                 added_new += 1

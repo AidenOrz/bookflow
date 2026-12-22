@@ -2,7 +2,7 @@
 // 路由与术语见 docs/UI-DESIGN.md §1：
 //   #/tasks  任务列表 | #/new  新建任务 | #/task/:id  处理进度
 //   #/task/:id/proofread  校对 | #/task/:id/output  成品
-import { el, clear, toast, errorBar, skeleton, openModal, closeAllModals } from "./ui.js";
+import { el, clear, toast, errorBar, skeleton, openModal, closeAllModals, confirmDialog } from "./ui.js";
 import { getState, getDoctor, describeError } from "./api.js";
 import * as tasksView from "./tasks.js";
 import * as newView from "./new.js";
@@ -210,7 +210,20 @@ function renderHeader() {
     ),
     el("button", {
       class: "btn btn-ghost btn-sm", type: "button", title: "刷新全部任务状态",
-      onclick: () => {
+      onclick: async () => {
+        if (typeof currentDirtyCheck === "function") {
+          const warnMsg = currentDirtyCheck();
+          if (warnMsg) {
+            const ok = await confirmDialog({
+              title: "有未提交的校对",
+              message: warnMsg,
+              confirmText: "放弃并刷新",
+              cancelText: "留在此页",
+              danger: true
+            });
+            if (!ok) return;
+          }
+        }
         loadDoctor(true);
         loadState(true).then(() => { navigate(location.hash, true); })
           .catch((e) => toast(describeError(e), "error"));
@@ -221,11 +234,9 @@ function renderHeader() {
     el("button", {
       class: "btn btn-ghost btn-sm", type: "button", title: "设置（快捷键等）",
       onclick: () => openSettings({
-        // 改完键要立刻反映到界面：校对页的键帽显示的是当前绑定，
-        // 不重渲染就会停在旧值上，看着像没生效
+        // 改完键仅通知当前视图原地刷新键帽，绝不能重跑 route() 关闭设置弹窗并清空本地未提交判定
         onChange: () => {
-          const path = currentPath();
-          if (path.indexOf("/proofread") >= 0) navigate(location.hash, true);
+          window.dispatchEvent(new CustomEvent("bookflow:keys-changed"));
         }
       })
     }, "设置")
@@ -234,7 +245,12 @@ function renderHeader() {
 
 // ---- 路由 ----
 let currentCleanup = null;
+let currentDirtyCheck = null;
 let renderToken = 0;
+
+function safeDecode(s) {
+  try { return decodeURIComponent(s); } catch (e) { return s; }
+}
 
 function currentPath() {
   const raw = (location.hash || "").replace(/^#/, "");
@@ -253,8 +269,8 @@ function parseRoute() {
       const p = parts[i];
       if (!p) continue;
       const eq = p.indexOf("=");
-      const k = decodeURIComponent(eq >= 0 ? p.slice(0, eq) : p);
-      const v = eq >= 0 ? decodeURIComponent(p.slice(eq + 1)) : "";
+      const k = safeDecode(eq >= 0 ? p.slice(0, eq) : p);
+      const v = eq >= 0 ? safeDecode(p.slice(eq + 1)) : "";
       query[k] = v;
     }
   }
@@ -276,7 +292,7 @@ function parseRoute() {
       rest.pop();
     }
     if (rest.length) {
-      const id = rest.map((s) => decodeURIComponent(s)).join("/");
+      const id = rest.map((s) => safeDecode(s)).join("/");
       return { name: view, params: { id: id }, query: query };
     }
   }
@@ -292,7 +308,7 @@ function parseRoute() {
     else if (last === "inspect") view = "output";
     if (view !== "progress") rest.pop();
     if (rest.length) {
-      return { name: view, params: { id: rest.map((s) => decodeURIComponent(s)).join("/") },
+      return { name: view, params: { id: rest.map((s) => safeDecode(s)).join("/") },
                query: query, legacy: true };
     }
   }
@@ -344,6 +360,7 @@ function route() {
     try { currentCleanup(); } catch (e) { /* 清理失败不阻塞导航 */ }
   }
   currentCleanup = null;
+  currentDirtyCheck = null;
 
   const token = ++renderToken;
   const r = parseRoute();
@@ -370,7 +387,8 @@ function route() {
     findPreset: findPreset,
     navigate: navigate,
     alive: () => token === renderToken,
-    setCrumbs: setCrumbs
+    setCrumbs: setCrumbs,
+    setDirtyCheck: (fn) => { currentDirtyCheck = fn; }
   };
 
   const view = VIEWS[r.name];

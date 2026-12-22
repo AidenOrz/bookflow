@@ -1,6 +1,34 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-22
+更新时间：2026-12-23
+
+## 2026-12-23（续）：修复核心后端 P0/P1 数据一致性、并发锁与版面缺陷
+
+- **P0 后端修复（`page_id.py`、`bookflow_lib/textlayer_ops.py`、`bookflow_lib/stages.py`）**：
+  - `page_id.page_image_index(work)` 改走 `paths.pages_dir(work)`，修复分层布局 `<run>/work/pages` 下 `<100`/`>=1000` 页 PDF 的 `verify` 阶段静默 0 页比对。
+  - `textlayer_ops.copy_usable_pages()` 将 `keep.add(name)` 移至 `overwrite=False` 分支与 `page_has_text` 过滤之后，避免 `--text-layer only` 切回 `--text-layer verify --force` 时旧空桩阻塞 `complete_textlayer` 补页。
+  - `stages._restore_apply_args()` 补齐 `clean_typography` 恢复逻辑（显式 `--no-clean-typography` 优先），修复 `apply --then md,epub` 静默覆盖关闭排版清洗设置。
+- **P1 后端修复（`disagree.py`、`layout/__init__.py`、`decisions_core/{sources,rules,store}.py`、`apply_decisions.py`、`jsonio.py`、`make_table.py`、`tools/split_disagree.py`、`bookflow_lib/stages.py`）**：
+  - `disagree._page_candidates()` 在外文 2 词合并/拆分前校验两词间隙仅含空白或连字符，防止吞掉中间中文夹注（如 `self（自我）image`）。
+  - `layout/__init__.py` 在星号注接管页时先收集被移出圈号注 ID，并同步清理相邻页 `subs` 中所有悬空跨页圈号引用，消除 `FN_NO_DEF`。
+  - `decisions_core/sources.py`（`from_audit` / `from_fix_candidates`）与 `decisions_core/rules.py`（`scope="book"`）修复同页同 `y0` 多框碰撞，并在 `preview_rule(..., include_judged=True)` 下跳过 `is_invalid(e)` 条目。
+  - `apply_decisions.writeback()` 在锁内回写前核对磁盘 `verdict`/`replacement` 是否仍与快照一致，防并发改判被误标 `applied`；`decisions_core/store._decision_signature()` 纳入 `A`/`B`；`jsonio.py` 临时文件名改用 PID+TID 并在异常时清理；为 `stage_verify`、`stage_decisions --merge`、`make_table --import`、`tools/split_disagree.prune_pending` 补齐 `dec.locked()`。
+- **回归测试**：在 `tests/test_textlayer_cli.py`、`tests/test_stage_run.py`、`tests/test_toc_and_note_binding.py`、`tests/test_cli_unify_and_fastfix.py`、`tests/test_decisions.py` 补充全部 8 处修复的 2×2 边界、并发与下游穿透用例。
+
+## 2026-12-23：修复校对页「选 A / 选 B」丢改动状态与 WebUI 并发/样式缺陷
+
+- **校对页状态丢失全链路修复（`webui/static/js/proofread.js`、`proofread/evidence.js`、`settings.js`、`main.js`）**：
+  - **R1/R2 200ms 延迟跳转竞态**：`judge()` 改为单句柄 `advanceTimer` + `cancelAdvance()`；连按或点击下一条/切换分类/提交/销毁前先取消或立即兑现待跳转，彻底消除快速选 A→B 覆盖第 1 条丢第 2 条及手动翻页被旧定时器踢走。
+  - **R3 提交期间新选被清空**：导出纯函数 `pruneSubmittedLocal(localMap, sentList)` 替代无条件 `local.clear()`，仅移除与本次提交值完全一致的条目；若提交期间新增判定则保留待提交队列并提示。
+  - **R4 进度/统计口径与性能**：新增 `byKey` 索引与跨分类 `knownWasPending` 缓存，抽取 `totalDoneWithLocal()` 同时驱动顶部进度条与「全部」分组右下角「已处理」计数，消除切到「标点空白」时顶部已校对数倒退。
+  - **R5 改键/刷新保护**：`main.js` 改键改为派发 `bookflow:keys-changed` 事件原地刷新键帽（不再调用 `route()` 自动关闭设置弹窗并清空 `local`）；注册 `beforeunload` 与 `ctx.setDirtyCheck` 保护顶栏「刷新」；`settings.js` 将按键捕获清理函数挂入弹窗 `onClose` 彻底修复监听泄漏；`parseRoute()` 增加 `safeDecode()` 防畸形 Hash 抛 `URIError`。
+  - **R6 整组采纳**：`adoptWholeGroup()` 支持覆盖组内已有不同本地判定，不再静默跳过。
+  - **R7 网格快扫同步**：网格卡片 `quickSet()` 命中当前右栏条目时同步刷新右栏；网格模式下拦截 `useA`/`useB`/`useC`/`skip` 快捷键防误改。
+- **UI 基础层与 WebUI 后端修复（`ui.js`、`base.css`、`view-progress.css`、`view-proofread.css`、`webui/jobs.py`、`webui/server.py`）**：
+  - `ui.js` 导出 `cssPropName()` 将 `style` 对象 camelCase 转为 kebab-case，恢复成品页多级目录缩进及全站内联样式。
+  - `view-progress.css` 修复时间线「去校对」主按钮蓝底蓝字；`view-proofread.css` 新增 `.pr-shot.is-zoomed` 解除 `max-width: 100%` 使 150%–300% 缩放生效；`base.css` 补齐 `.badge-err` / `.btn-warn` / `.banner-warn` / `.row-gap`。
+  - `webui/jobs.py` 新增原子方法 `Hub.start_if_idle()`（并兼容单测 patch `HUB.start`）并在锁内写入 `j.proc` 防 `abort` 漏杀，消除 6 并发 `POST /stages/{stage}` TOCTOU；`webui/server.py` 为 `HEAD` 跳过响应体、显式拒绝负 `Content-Length`、补全捕获 `ConnectionResetError` / `ConnectionAbortedError`。
+- **回归测试**：在 `tests/test_webui_js.py`、`tests/test_webui_shell.py`、`tests/test_webui_e2e.py` 新增纯函数、并发原子性、HTTP 协议与 Playwright 端到端回归用例。
 
 ## 2026-12-22（九续）：修复页尾新起句子前几字被误判为「可疑短行」
 
