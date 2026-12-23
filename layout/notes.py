@@ -1,4 +1,5 @@
 """layout.notes — 圈号注与星号注抽取、正文锚定配对与注号替换。"""
+import math
 import re
 from collections import Counter, OrderedDict
 
@@ -369,8 +370,19 @@ def apply_note_bindings(pages, notes, subs, orphan, cleaned, bindings, unapplied
                 why = "目标正文页没有可用行"
                 unapplied.append({"kind": "note", "key": b["key"], "body_page": b.get("body_page"), "reason": why})
             continue
+        raw_y0 = b.get("body_y0")
+        try:
+            body_y0 = float(raw_y0) if raw_y0 is not None else float("nan")
+        except (TypeError, ValueError):
+            body_y0 = float("nan")
+        if not math.isfinite(body_y0):
+            if unapplied is not None:
+                unapplied.append({"kind": "note", "key": b["key"],
+                                  "body_page": b.get("body_page"),
+                                  "reason": "脚注绑定缺少有效的纵坐标 body_y0"})
+            continue
         pi, it = hit
-        li = min(range(len(rows)), key=lambda j: abs(rows[j]["y0"] - b["body_y0"]))
+        li = min(range(len(rows)), key=lambda j: abs(float(rows[j].get("y0", 0.0)) - body_y0))
         text = rows[li]["t"]
         anchor = b.get("after_text") or ""
         pos = text.find(anchor) if anchor else -1

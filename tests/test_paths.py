@@ -228,6 +228,20 @@ class TestRunSummary(unittest.TestCase):
         self.assertEqual(runs.pending_decisions(self.root), (1, 2))
         self.assertIsNone(runs.summary("no-such-book", repo=self.d))
 
+    def test_page_jsons_and_load_pages_natural_numeric_order(self):
+        """P2 #16.3: 千页以上或变长页名严格按自然数值排序，不按字典序错位。"""
+        import layout
+        import page_id
+        ocr_d = paths.ocr_dir(self.root, "ocr_fix", create=True)
+        names = ["p-1000.png.json", "p-10.png.json", "p-999.png.json", "p-9.png.json", "custom.png.json"]
+        for fn in names:
+            touch(os.path.join(ocr_d, fn), None,
+                  '{"name": "%s", "w": 800, "h": 1200, "lines": []}' % fn[:-5])
+        want = ["p-9.png.json", "p-10.png.json", "p-999.png.json", "p-1000.png.json", "custom.png.json"]
+        self.assertEqual(page_id.page_jsons(ocr_d), want)
+        loaded = layout.load_pages(ocr_d)
+        self.assertEqual([p["name"] + ".json" for p in loaded], want)
+
 
 if __name__ == "__main__":
     unittest.main()

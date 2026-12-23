@@ -258,23 +258,32 @@ def resolve_ocr_source(
                         ranked.append((other, od, oc, oh))
                     ranked.sort(key=lambda x: -x[2])
                     if ranked[0][0] != name and ranked[0][2] > cov:
-                        msgs.append(
-                            "  换源：所有候选都不完整，改用覆盖最高的 %s（%d/%d 页）"
-                            % (ranked[0][0], ranked[0][3], len(want))
-                        )
                         name, d, cov, have = ranked[0][0], ranked[0][1], ranked[0][2], ranked[0][3]
-                    msgs.append("  " + "!" * 68)
-                    inc = ("没有任何 OCR 结果覆盖整本书：%s 只有 %d/%d 页，%d 页正文会从成书里消失"
-                           % (name, have, len(want), len(want) - have))
-                    msgs.append("  " + inc)
-                    warns.append(inc)
-                    msgs.append("  现状：%s" % "  ".join("%s=%d/%d" % (n, h, len(want))
-                                                          for n, _d, _c, h in ranked))
-                    msgs.append("  先补跑 ocr / repair / layout，或加 --ocr-src 指定完整的那份。")
-                    msgs.append("  " + "!" * 68)
+                        if cov >= 1.0:
+                            msgs.append(
+                                "  换源：改用覆盖完整的 %s（%d/%d 页）"
+                                % (name, have, len(want))
+                            )
+                        else:
+                            msgs.append(
+                                "  换源：所有候选都不完整，改用覆盖最高的 %s（%d/%d 页）"
+                                % (name, have, len(want))
+                            )
+                    if cov < 1.0:
+                        msgs.append("  " + "!" * 68)
+                        inc = ("没有任何 OCR 结果覆盖整本书：%s 只有 %d/%d 页，%d 页正文会从成书里消失"
+                               % (name, have, len(want), len(want) - have))
+                        msgs.append("  " + inc)
+                        warns.append(inc)
+                        msgs.append("  现状：%s" % "  ".join("%s=%d/%d" % (n, h, len(want))
+                                                              for n, _d, _c, h in ranked))
+                        msgs.append("  先补跑 ocr / repair / layout，或加 --ocr-src 指定完整的那份。")
+                        msgs.append("  " + "!" * 68)
 
     mine = _dir_freshness(d)
     for other in dirs[dirs.index(name) + 1:]:
+        if is_mineru and name == "ocr_mineru" and other == TEXTLAYER_DIR:
+            continue
         od = os.path.join(paths.work_dir(work), other)
         if not os.path.isdir(od):
             continue

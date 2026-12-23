@@ -11,6 +11,7 @@ import glob
 import os
 
 import jsonio
+import page_id
 import pagedoc
 import paths
 
@@ -139,7 +140,7 @@ def load_pages(src):
     老工作目录里的 JSON 没有版本字段，pagedoc 按兼容处理，不会拦。
     """
     pages = []
-    files = sorted(glob.glob(os.path.join(src, "*.json")))
+    files = sorted(glob.glob(os.path.join(src, "*.json")), key=page_id.page_sort_key)
     if files:
         pagedoc.warn_legacy(files, label="%s 下" % os.path.basename(os.path.normpath(src)))
     for f in files:

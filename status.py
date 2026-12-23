@@ -794,6 +794,7 @@ def collect(run_id, repo=None, with_doctor=False):
         cur = next((d for d in ocr if d["name"] == chosen), None)
         if cur and cur["updated"]:
             newer = [d for d in ocr if d["in_priority"] and d["name"] != chosen
+                     and not (chosen == "ocr_mineru" and d["name"] == runs.TEXTLAYER_DIR)
                      and d["updated"] and d["updated"] > cur["updated"]]
             if newer:
                 problems.append({
@@ -1118,8 +1119,10 @@ def qa_snapshot(st):
     rc = qa.get("recount") or {}
     notes_st = stored.get("notes") or {}
     anchor = stored.get("note_anchor") or {}
-    para_total = (rc.get("para_total") if rc.get("available")
-                  else ((stored.get("para_issues") or {}).get("kept") or 0))
+    stored_para = ((stored.get("lists") or {}).get("para_issues") or {}).get("kept")
+    if stored_para is None:
+        stored_para = (stored.get("para_issues") or {}).get("kept") or 0
+    para_total = rc.get("para_total") if rc.get("available") else stored_para
     return {
         "pending": int(dec_st.get("pending") or 0),
         "applied": int(st_map.get("applied") or 0),

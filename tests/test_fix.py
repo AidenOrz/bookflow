@@ -82,6 +82,32 @@ class TestCleanTypography(unittest.TestCase):
         self.assertIn("其意义并非 显而易见。", md_raw)
         self.assertIn("误解:似乎。", md_raw)
 
+    def test_cross_line_clean_and_hash_escape_offsets(self):
+        """P2 #16.2: 跨行混用括号整段清洗生效，且行首 # 转义后第二行偏移精准 +1。"""
+        # 1) 跨行不对称括号 （foo) 被整段清洗为 （foo）
+        p1 = "说明（de "
+        p2 = "facto)继续正文。"
+        md_p, pm_p = layout.to_markdown_with_pages(
+            [("p", p1 + p2, [(0, 0), (len(p1), 1)])],
+            {"clean_typography": True, "_page_nos": {0: 10, 1: 11}},
+        )
+        self.assertIn("（de facto）继续正文。", md_p)
+        off_p2 = [off for off, pg in pm_p if pg == 11][0]
+        self.assertTrue(md_p[off_p2:].startswith("facto）"))
+
+        # 2) 行首 # 转义为 \# 后，第 2 行偏移精确指向「第二」
+        h1 = "# 注释 "
+        h2 = "第二行内容。"
+        md_h, pm_h = layout.to_markdown_with_pages(
+            [("p", h1 + h2, [(0, 0), (len(h1), 1)])],
+            {"clean_typography": True, "_page_nos": {0: 20, 1: 21}},
+        )
+        self.assertTrue(md_h.startswith(r"\# 注释"))
+        off_h1 = [off for off, pg in pm_h if pg == 20][0]
+        off_h2 = [off for off, pg in pm_h if pg == 21][0]
+        self.assertEqual(off_h1, 0)
+        self.assertTrue(md_h[off_h2:].startswith("第二行内容。"), repr(md_h[off_h2:]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -733,6 +733,70 @@ class TestStatusCollabAndCompare(unittest.TestCase):
         self.assertTrue(nb and "25 处" in nb[0]["say"])
         self.assertEqual(st.qa_snapshot(got)["note_broken"], 25)
 
+    def test_qa_snapshot_reads_nested_para_issues_without_book_md(self):
+        """P2 #16.5: 无 book.md 时 qa_snapshot 必须从 stored.lists.para_issues.kept 读取真实条数。"""
+        root = _mk_run(self.d, name="no-md-para")
+        jsonio.write(os.path.join(paths.report_dir(root, create=True), "report.json"), {
+            "qa": {"issue_counts": {}, "para_issues": [["P", 1, "x"], ["P", 2, "y"], ["P", 3, "z"]]},
+        })
+        got = st.collect(root, repo=self.d)
+        self.assertFalse(got["qa"]["recount"]["available"])
+        self.assertEqual(st.qa_snapshot(got)["para_total"], 3)
+
+    def test_mineru_verify_does_not_emit_false_stale_source(self):
+        """P2 #16.6: MinerU+verify 下 ocr_text 比 ocr_mineru 新不得报 stale_source；RapidOCR 仍正常报。"""
+        import time as _time
+        import runs
+        from bookflow_lib import sources as bf_sources
+
+        root_m = _mk_run(self.d, name="mineru-stale")
+        shutil.rmtree(paths.ocr_dir(root_m, "ocr_fix"), ignore_errors=True)
+        _write_report(root_m, md="正文。", qa={"issue_counts": {}})
+        d_min = paths.ocr_dir(root_m, "ocr_mineru", create=True)
+        d_txt = paths.ocr_dir(root_m, "ocr_text", create=True)
+        t_old = _time.time() - 600
+        t_new = _time.time() - 10
+        for i in (1, 2):
+            fn = "p-%03d.png" % i
+            p_m = os.path.join(d_min, fn + ".json")
+            p_t = os.path.join(d_txt, fn + ".json")
+            jsonio.write(p_m, {
+                "name": fn, "w": 800, "h": 1200, "lines": [{"t": "正文"}],
+                "engine": {"name": "mineru"}, "producer": {"name": "mineru"},
+            })
+            jsonio.write(p_t, {
+                "name": fn, "w": 800, "h": 1200, "lines": [{"t": "正文"}],
+                "producer": {"name": "pdftotext"},
+            })
+            os.utime(p_m, (t_old, t_old))
+            os.utime(p_t, (t_new, t_new))
+        mf.set_params(root_m, ocr_engine="mineru", text_layer="verify")
+        runs.clear_summary_cache()
+
+        res_m = bf_sources.resolve_ocr_source(root_m, ocr_engine="mineru", text_layer="verify")
+        self.assertEqual(res_m.chosen_name, "ocr_mineru")
+        self.assertFalse(any("旧" in w for w in res_m.warnings), res_m.warnings)
+        st_m = st.collect(root_m, repo=self.d)
+        self.assertFalse(any(p.get("kind") == "stale_source" for p in st_m["problems"]), st_m["problems"])
+
+        # 负向/常规：RapidOCR 下 ocr_merged 比 ocr_layout 新仍应报 stale_source
+        root_r = _mk_run(self.d, name="rapid-stale")
+        _write_report(root_r, md="正文。", qa={"issue_counts": {}})
+        d_lay = paths.ocr_dir(root_r, "ocr_layout", create=True)
+        d_mrg = paths.ocr_dir(root_r, "ocr_merged", create=True)
+        for i in (1, 2):
+            fn = "p-%03d.png" % i
+            p_l = os.path.join(d_lay, fn + ".json")
+            p_g = os.path.join(d_mrg, fn + ".json")
+            jsonio.write(p_l, {"name": fn, "w": 800, "h": 1200, "lines": [{"t": "正文"}]})
+            jsonio.write(p_g, {"name": fn, "w": 800, "h": 1200, "lines": [{"t": "正文"}]})
+            os.utime(p_l, (t_old, t_old))
+            os.utime(p_g, (t_new, t_new))
+        mf.set_params(root_r, ocr_engine="rapidocr", text_layer="off")
+        runs.clear_summary_cache()
+        st_r = st.collect(root_r, repo=self.d)
+        self.assertTrue(any(p.get("kind") == "stale_source" for p in st_r["problems"]), st_r["problems"])
+
 
 if __name__ == "__main__":
     unittest.main()

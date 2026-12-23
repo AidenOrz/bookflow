@@ -638,3 +638,30 @@ class TestStarNotesCrossPageCleanup(unittest.TestCase):
             self.assertEqual(md.count("[^fn1]"), 2)  # 1 个正文引用 + 1 个底部定义
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_apply_note_bindings_guards_invalid_body_y0(self):
+        """P2 #16.4: 缺失/非数值/NaN body_y0 不崩 md 阶段，记入 unapplied，有效条目照常绑定。"""
+        from layout import notes as ln_mod
+
+        pages = [{"idx": 0, "name": "p-001.png"}]
+        note_ok = {"id": "fn1", "mark": "①", "text": "有效注"}
+        note_bad = {"id": "fn2", "mark": "②", "text": "坏坐标注"}
+        notes = {0: [note_ok, note_bad]}
+        orphan = {0: [note_ok, note_bad]}
+        cleaned = {0: [{"y0": 200.0, "t": "正文锚点句。"}]}
+        subs = {}
+        unapplied = []
+        k_bad = ln_mod.note_key(1, "②", "坏坐标注")
+        k_ok = ln_mod.note_key(1, "①", "有效注")
+        items = [
+            {"key": k_bad, "body_page": 1, "page_basis": "file"},
+            {"key": k_bad, "body_page": 1, "page_basis": "file", "body_y0": None},
+            {"key": k_bad, "body_page": 1, "page_basis": "file", "body_y0": "not-a-num"},
+            {"key": k_bad, "body_page": 1, "page_basis": "file", "body_y0": float("nan")},
+            {"key": k_ok, "body_page": 1, "page_basis": "file", "body_y0": 200.0, "after_text": "锚点句"},
+        ]
+        applied = ln_mod.apply_note_bindings(pages, notes, subs, orphan, cleaned, items, unapplied=unapplied)
+        self.assertEqual(applied, 1)
+        self.assertEqual(len(unapplied), 4)
+        self.assertTrue(all("body_y0" in u["reason"] for u in unapplied))
+        self.assertEqual(subs[(0, 0)], [(5, 5, "fn1")])

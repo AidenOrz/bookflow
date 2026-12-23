@@ -1014,5 +1014,59 @@ class TestRestoreApplyArgsCleanTypography(_TmpCase):
         self.assertIs(mf.read(root)["params"]["clean_typography"], False)
 
 
+class TestRunsSummaryCacheAndLayoutRunnable(_TmpCase):
+    """P2 #15: runs.summary() mtime 缓存；P2 #16.6: layout 可运行性覆盖 OCR_PRIORITY。"""
+
+    def tearDown(self):
+        runs.clear_summary_cache()
+        super().tearDown()
+
+    def test_summary_cache_hits_invalidates_and_isolates(self):
+        runs.clear_summary_cache()
+        root = self.run_root("cache-book")
+        dp = paths.decisions_path(root)
+        dec.write(dp, dec.merge([
+            dec.make_decision("p-001.png", 100.0, A="甲", B="乙", verdict="?"),
+        ]))
+        calls = {"n": 0}
+        real_pending = runs.pending_decisions
+
+        def spy_pending(r):
+            calls["n"] += 1
+            return real_pending(r)
+
+        with mock.patch.object(runs, "pending_decisions", side_effect=spy_pending):
+            s1 = runs.summary("cache-book", repo=self.d)
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(s1["pending_decisions"], 1)
+            # 深拷贝隔离：修改返回值不污染缓存
+            s1["pending_decisions"] = 999
+            s1["progress"]["percent"] = 99.9
+            s2 = runs.summary("cache-book", repo=self.d)
+            self.assertEqual(calls["n"], 1, "文件未变更时应命中 mtime 缓存")
+            self.assertEqual(s2["pending_decisions"], 1)
+            self.assertEqual(s2["progress"]["percent"], 0.0)
+
+            # 修改 decisions.json 后缓存自动失效
+            d_obj = dec.read(dp)
+            d_obj["decisions"][0]["verdict"] = "B"
+            dec.write(dp, d_obj)
+            s3 = runs.summary("cache-book", repo=self.d)
+            self.assertEqual(calls["n"], 2, "decisions.json 变更后缓存必须失效")
+            self.assertEqual(s3["pending_decisions"], 0)
+
+    def test_layout_runnable_accepts_ocr_text_and_ocr_merged(self):
+        for src_name in ("ocr_text", "ocr_merged"):
+            with self.subTest(src=src_name):
+                root = self.run_root("lay-" + src_name)
+                _pages_json(paths.ocr_dir(root, src_name, create=True), ["p-001.png.json"])
+                ok, why = runs.stage_runnable(root, "layout")
+                self.assertTrue(ok, why)
+        empty = self.run_root("lay-empty")
+        ok_e, why_e = runs.stage_runnable(empty, "layout")
+        self.assertFalse(ok_e)
+        self.assertIn("修复", why_e)
+
+
 if __name__ == "__main__":
     unittest.main()
