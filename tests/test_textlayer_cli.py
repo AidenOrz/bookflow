@@ -575,5 +575,57 @@ class TestCli(unittest.TestCase):
             self.assertIn("--text-pages", cp.stderr if cp.stderr else cp.stdout)
 
 
+class TestResolveOcrSourceFallbackWarning(unittest.TestCase):
+    """P2 #16.1: 二次换源找到 100% 完整目录后不得再报「缺 0 页」。"""
+
+    def test_secondary_fallback_complete_has_no_incomplete_warning(self):
+        from bookflow_lib import sources as bf_sources
+
+        work = mk_work()
+        try:
+            pages = os.path.join(work, "pages")
+            os.makedirs(pages, exist_ok=True)
+            for i in (1, 2):
+                open(os.path.join(pages, "p-%03d.png" % i), "wb").close()
+            # ocr_layout 0/2（用非页 json 占位触发 0%）, ocr_merged 1/2, ocr_fix 2/2
+            d_lay = os.path.join(work, "ocr_layout")
+            os.makedirs(d_lay, exist_ok=True)
+            jsonio.write(os.path.join(d_lay, "stub.json"), {"lines": []})
+            write_page(os.path.join(work, "ocr_merged"), "p-001.png", cjk(100))
+            write_page(os.path.join(work, "ocr_fix"), "p-001.png", cjk(100))
+            write_page(os.path.join(work, "ocr_fix"), "p-002.png", cjk(100))
+
+            res = bf_sources.resolve_ocr_source(work, text_layer="off")
+            self.assertTrue(res.ok)
+            self.assertEqual(res.chosen_name, "ocr_fix")
+            self.assertFalse(any("0 页正文会从成书里消失" in w for w in res.warnings), res.warnings)
+            self.assertFalse(any("没有任何 OCR 结果覆盖整本书" in w for w in res.warnings), res.warnings)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def test_all_candidates_incomplete_still_warns(self):
+        from bookflow_lib import sources as bf_sources
+
+        work = mk_work()
+        try:
+            pages = os.path.join(work, "pages")
+            os.makedirs(pages, exist_ok=True)
+            for i in (1, 2, 3):
+                open(os.path.join(pages, "p-%03d.png" % i), "wb").close()
+            d_lay = os.path.join(work, "ocr_layout")
+            os.makedirs(d_lay, exist_ok=True)
+            jsonio.write(os.path.join(d_lay, "stub.json"), {"lines": []})
+            write_page(os.path.join(work, "ocr_merged"), "p-001.png", cjk(100))
+            write_page(os.path.join(work, "ocr_fix"), "p-001.png", cjk(100))
+            write_page(os.path.join(work, "ocr_fix"), "p-002.png", cjk(100))
+
+            res = bf_sources.resolve_ocr_source(work, text_layer="off")
+            self.assertTrue(res.ok)
+            self.assertEqual(res.chosen_name, "ocr_fix")
+            self.assertTrue(any("1 页正文会从成书里消失" in w for w in res.warnings), res.warnings)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -51,12 +51,22 @@ def norm_page_name(name: str | None) -> str | None:
     return ("p-%03d.png" % int(m.group(1))) if m else name
 
 
+def page_sort_key(name: str) -> tuple[int, int, str]:
+    """页级文件名自然数值排序键（p-9 < p-10 < p-1000；无页号排在末尾按字典序）。"""
+    base = os.path.basename(name or "")
+    no = page_no(base)
+    return (0, no, base) if no is not None else (1, 0, base)
+
+
 def page_jsons(directory: str) -> list[str]:
-    """返回目录下排序后的页级 JSON 文件名（仅 `*.png.json`），目录不存在或不可读返回 []。"""
+    """返回目录下按自然数值页序排列的页级 JSON 文件名（仅 `*.png.json`），目录不存在或不可读返回 []。"""
     if not directory or not os.path.isdir(directory):
         return []
     try:
-        return sorted(f for f in os.listdir(directory) if f.lower().endswith(".png.json"))
+        return sorted(
+            (f for f in os.listdir(directory) if f.lower().endswith(".png.json")),
+            key=page_sort_key,
+        )
     except OSError:
         return []
 

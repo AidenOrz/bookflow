@@ -18,6 +18,66 @@ const TIMELINE_STEPS = [
   "render", "textlayer", "ocr", "repair", "layout", "md", "verify", "audit", "proofread", "epub"
 ];
 
+// 纯函数：按动画帧合并高频日志，避免 SSE 风暴下逐行触发布局抖动（无 DOM 依赖，便于 Node 单测）。
+export function createLogBatcher(opts) {
+  const o = opts || {};
+  const maxLines = Math.max(1, Number(o.maxLines) || 1500);
+  const onFlush = typeof o.onFlush === "function" ? o.onFlush : () => {};
+  const schedule = typeof o.schedule === "function"
+    ? o.schedule
+    : (fn) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(fn) : setTimeout(fn, 16));
+  const cancel = typeof o.cancel === "function"
+    ? o.cancel
+    : (id) => (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(id) : clearTimeout(id));
+  let queue = [];
+  let totalCount = 0;
+  let timer = null;
+
+  function flush() {
+    if (timer !== null) {
+      cancel(timer);
+      timer = null;
+    }
+    if (!queue.length) return;
+    const batch = queue;
+    queue = [];
+    onFlush(batch, totalCount);
+  }
+
+  function push(item) {
+    totalCount += 1;
+    queue.push(item);
+    if (queue.length > maxLines) {
+      queue = queue.slice(queue.length - maxLines);
+    }
+    if (timer === null) {
+      timer = schedule(() => {
+        timer = null;
+        if (!queue.length) return;
+        const batch = queue;
+        queue = [];
+        onFlush(batch, totalCount);
+      });
+    }
+  }
+
+  function reset() {
+    if (timer !== null) {
+      cancel(timer);
+      timer = null;
+    }
+    queue = [];
+    totalCount = 0;
+  }
+
+  return {
+    push,
+    flush,
+    reset,
+    pendingCount: () => queue.length
+  };
+}
+
 // 纯函数：计算「校对」时间线步骤的状态、元数据与入口按钮（不含 DOM 依赖，便于 Node 单测）。
 export function proofreadTimelineInfo(task, statusData, liveStages) {
   const t = task || {};
@@ -886,7 +946,7 @@ export function mount(ctx) {
   const streamState = el("span", { class: "pg-stream-state", text: "" });
 
   let stick = true;
-  let lineCount = 0;
+  let activityDirty = false;
 
   function nearBottom() {
     return logScroll.scrollHeight - logScroll.scrollTop - logScroll.clientHeight < 48;
@@ -914,14 +974,27 @@ export function mount(ctx) {
     logScroll
   );
 
+  const logBatcher = createLogBatcher({
+    maxLines: MAX_LOG_LINES,
+    onFlush: (batch, total) => {
+      if (!ctx.alive()) return;
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < batch.length; i++) frag.appendChild(batch[i]);
+      logBody.appendChild(frag);
+      while (logBody.childNodes.length > MAX_LOG_LINES) logBody.removeChild(logBody.firstChild);
+      logCount.textContent = total + " 行";
+      if (activityDirty) {
+        activityDirty = false;
+        renderActivityBar();
+      }
+      // 用户手动往上滚时不要抢滚动位置
+      if (stick) scrollToEnd(false);
+      else jumpBtn.hidden = false;
+    }
+  });
+
   function appendRow(node) {
-    logBody.appendChild(node);
-    while (logBody.childNodes.length > MAX_LOG_LINES) logBody.removeChild(logBody.firstChild);
-    lineCount++;
-    logCount.textContent = lineCount + " 行";
-    // 用户手动往上滚时不要抢滚动位置
-    if (stick) scrollToEnd(false);
-    else jumpBtn.hidden = false;
+    logBatcher.push(node);
   }
 
   function appendLog(data) {
@@ -929,7 +1002,7 @@ export function mount(ctx) {
     const text = data.line === undefined || data.line === null ? "" : String(data.line);
     if (text.trim()) {
       lastLogText = text.trim().slice(0, 180);
-      renderActivityBar();
+      activityDirty = true;
     }
     const lbl = data.stage ? stageLabel(data.stage) : "";
     appendRow(el("div", { class: "pg-log-line" },
@@ -959,8 +1032,9 @@ export function mount(ctx) {
   }
 
   function showNoJob() {
+    logBatcher.reset();
+    activityDirty = false;
     clear(logBody);
-    lineCount = 0;
     logCount.textContent = "0 行";
     streamState.textContent = "";
     streamState.className = "pg-stream-state";
@@ -1062,6 +1136,7 @@ export function mount(ctx) {
       closeStream(true);
       setStreamState("已中断", "warn");
       appendSys("已发送中断请求，后台进程已停止", "warn");
+      logBatcher.flush();
       toast("已中断执行", "success");
       renderAll();
       await refreshState();
@@ -1216,6 +1291,7 @@ export function mount(ctx) {
           (data && data.elapsed !== undefined && data.elapsed !== null ? "，用时 " + fmt.dur(data.elapsed) : "") +
           (data && data.rc !== undefined ? "（退出码 " + data.rc + "）" : ""),
           status === "ok" ? "ok" : "warn");
+        logBatcher.flush();
         setStreamState("本阶段已结束", status === "ok" ? "ok" : "warn");
         closeStream(true);
         renderAll();
@@ -1232,6 +1308,7 @@ export function mount(ctx) {
         });
         appendSys("执行结束：" + jobLabel + (data && data.rc !== undefined && data.rc !== null ? "（退出码 " + data.rc + "）" : ""),
           status === "done" ? "ok" : "warn");
+        logBatcher.flush();
         setStreamState("执行已结束：" + jobLabel, status === "done" ? "ok" : "warn");
         closeStream(true);
         renderAll();
@@ -1262,8 +1339,10 @@ export function mount(ctx) {
           // 连执行记录都查不到（404）：这条执行已经不在后端了，别再假装还在收日志
           execActive = false;
           sawTerminal = true;
+          closeStreamSafely();
           setStreamState("这条执行已不存在", "warn");
           appendSys("找不到这条执行记录，可能服务重启过；页面显示的是当前阶段状态", "warn");
+          logBatcher.flush();
           renderHead();
         });
       }
@@ -1304,6 +1383,7 @@ export function mount(ctx) {
   // ---------- cleanup：切走页面必须关掉 EventSource ----------
   root.__cleanup = function () {
     closedByUs = true;
+    logBatcher.reset();
     if (es) { try { es.close(); } catch (e) { /* 忽略 */ } }
     es = null;
     clearLiveTimers();

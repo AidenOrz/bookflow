@@ -1,5 +1,6 @@
 """layout.assemble — 图表插入规划、正文合段组装、Markdown 渲染与页码映射。"""
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 import re
 import statistics
 from typing import Any
@@ -585,32 +586,34 @@ def to_markdown_with_pages(blocks, meta):
         return c
 
     def _clean_with_offsets(txt, lines_pg, lead):
-        """按 lines_pg 切分段落并逐片做排版清洗，保持每个行级偏移与清洗后文本精准对应。"""
+        """整段执行排版清洗并用 SequenceMatcher 映射行级偏移，兼顾跨行清洗与精准 page_map。"""
         if not do_clean or not isinstance(lines_pg, list) or not lines_pg:
             cleaned = _clean(txt, is_heading=False)
             if isinstance(lines_pg, list):
-                return cleaned, [(max(0, off - lead), pi) for off, pi in lines_pg]
+                return cleaned, [(max(0, min(len(cleaned), off - lead)), pi) for off, pi in lines_pg]
             return cleaned, []
-        # 换算为相对于已 strip 的 txt 的偏移区间
-        rel_items = []
-        for off, pi in lines_pg:
-            r = max(0, min(len(txt), off - lead))
-            rel_items.append((r, pi))
-        pieces = []
+        rel_items = [(max(0, min(len(txt), off - lead)), pi) for off, pi in lines_pg]
+        cleaned = _clean(txt, is_heading=False)
+        if cleaned == txt:
+            return cleaned, rel_items
+        opcodes = SequenceMatcher(None, txt, cleaned, autojunk=False).get_opcodes()
         new_pg = []
-        cur_pos = 0
-        # 保留首段之前的切片（若有）
-        if rel_items[0][0] > 0:
-            head = _clean(txt[:rel_items[0][0]], is_heading=False)
-            pieces.append(head)
-            cur_pos += len(head)
-        for idx, (start, pi) in enumerate(rel_items):
-            end = rel_items[idx + 1][0] if idx + 1 < len(rel_items) else len(txt)
-            seg = _clean(txt[start:end], is_heading=False)
-            new_pg.append((cur_pos, pi))
-            pieces.append(seg)
-            cur_pos += len(seg)
-        return "".join(pieces), new_pg
+        op_idx = 0
+        for r, pi in rel_items:
+            while op_idx < len(opcodes) and opcodes[op_idx][2] <= r and r < len(txt):
+                op_idx += 1
+            if r >= len(txt):
+                new_pg.append((len(cleaned), pi))
+                continue
+            tag, i1, i2, j1, j2 = opcodes[op_idx]
+            if tag == "equal":
+                mapped = j1 + (r - i1)
+            elif tag == "delete":
+                mapped = j1
+            else:
+                mapped = j1 + min(r - i1, j2 - j1)
+            new_pg.append((mapped, pi))
+        return cleaned, new_pg
 
     # 书名走 EPUB 元数据，不在正文里再放一个 h1，否则章节切分会把整本书当成一章
     for b in blocks:
@@ -676,17 +679,21 @@ def to_markdown_with_pages(blocks, meta):
             # strip() 会把开头空白吃掉，段内偏移是按**未 strip** 的串记的，
             # 必须先换算掉这段前缀，否则整段的页码会整体偏几行（实测偏 4 页）。
             lead = len(raw) - len(raw.lstrip())
-            txt = re.sub(r"^(#+)", r"\\\1", txt)   # 行首 # 会被当成标题，转义并留待人工核对
-            # 段落块带行级 [(段内偏移, 页idx)]，逐片清洗并同步更新行偏移
+            # 先整段清洗并映射行级偏移，再做行首 # 转义并同步后移偏移 1 字符
             lines_pg = b[2] if len(b) > 2 else None
             if isinstance(lines_pg, list):
                 txt, rel_pg = _clean_with_offsets(txt, lines_pg, lead)
+                esc_txt = re.sub(r"^(#+)", r"\\\1", txt)
+                if esc_txt != txt:
+                    txt = esc_txt
+                    rel_pg = [(rel + 1 if rel > 0 else 0, pi) for rel, pi in rel_pg]
                 for rel, pi in rel_pg:
                     pgno = map_page(pi)
                     if pgno is not None:
                         page_map.append((base + rel, pgno))
             else:
                 txt = _clean(txt, is_heading=False)
+                txt = re.sub(r"^(#+)", r"\\\1", txt)
             emit(txt)
             emit("")
     # page_map 必须升序：audit.page_of() 用二分查找。标题块与段落块的偏移

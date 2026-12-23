@@ -2,6 +2,22 @@
 
 更新时间：2026-12-23
 
+## 2026-12-23（再续）：完成 P2 体验、性能与 6 项 Medium 后端修复
+
+- **P2 #14 前端进度页 rAF 日志批渲染与 404 关流（`webui/static/js/progress.js`）**：
+  - 导出纯函数 `createLogBatcher()`，将高频 SSE 日志按帧合并并用 `DocumentFragment` 一次性挂载、裁剪与更新行数/活动栏/滚动条，终态事件（`done`/`job`/`doAbort`）同步 `flush()`，销毁与 `showNoJob()` 调用 `reset()`；
+  - `jobStatus(jobId)` 返回 404 的 `catch` 分支补调 `closeStreamSafely()` 彻底释放 EventSource 与定时器。
+- **P2 #15 `runs.summary()` 轻量 mtime/size 缓存（`runs.py`）**：
+  - 新增线程安全缓存（`_SUMMARY_CACHE` + `clear_summary_cache()`），基于关键目录与小文件 `os.stat()` 指纹缓存结果并返回深拷贝，压低多书并发 `GET /api/state` 延迟，并随文件变更立即失效。
+- **P2 #16 核心后端 6 项 Medium 修复**：
+  - `bookflow_lib/sources.py`：二次换源选中 100% 完整目录后不再误报「缺 0 页」；MinerU + `verify` 下跳过 `ocr_mineru` 相对 `ocr_text` 的 `stale_source` 误报。
+  - `layout/assemble.py`：`_clean_with_offsets()` 改为整段清洗 + `difflib.SequenceMatcher` 精确映射行级偏移（消除跨行噪声漏洗），并在行首 `#` 转义后同步将后续行偏移 `+1`。
+  - `page_id.py` / `layout/__init__.py`：新增 `page_sort_key()`，统一 `page_jsons()` 与 `load_pages()` 按自然数值页序排序（修复千页以上字典序错乱）。
+  - `layout/notes.py`：`apply_note_bindings()` 校验 `body_y0` 为有限浮点数，防脏数据崩溃 `md` 阶段。
+  - `status.py`：`qa_snapshot()` 修正回退读取嵌套键 `stored.lists.para_issues.kept`；`stale_source` 与 `sources.py` 同步排除 MinerU `ocr_text` 误报。
+  - `runs.py`：`_stage_runnable("layout")` 遍历 `OCR_PRIORITY` 覆写补齐 `ocr_text`/`ocr_merged` 等有效输入源。
+- **回归测试**：在 `tests/test_webui_js.py`、`tests/test_stage_run.py`、`tests/test_textlayer_cli.py`、`tests/test_fix.py`、`tests/test_paths.py`、`tests/test_toc_and_note_binding.py`、`tests/test_status.py` 补齐全套回归测试。
+
 ## 2026-12-23（续）：修复核心后端 P0/P1 数据一致性、并发锁与版面缺陷
 
 - **P0 后端修复（`page_id.py`、`bookflow_lib/textlayer_ops.py`、`bookflow_lib/stages.py`）**：

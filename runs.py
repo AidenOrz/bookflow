@@ -25,9 +25,11 @@ WebUI 和 CLI 都从这里取「有哪些书、每本跑到哪了」，避免两
 run-sengguan/ocr_text 只剩一个 _textlayer.meta 文件、一个页 JSON 都没有，
 它与「这一步还没跑」在文件系统上长得一模一样。
 """
+import copy
 import os
 import re
 import shutil
+import threading
 
 import jsonio
 import manifest as mf
@@ -361,11 +363,10 @@ def _stage_runnable(run_root, stage):
         return False, "还没有 OCR 识别结果（ocr 目录里没有页 JSON）：先跑「OCR」"
 
     if stage == "layout":
-        if (_page_jsons(paths.ocr_dir(run_root, "ocr_fix"))
-                or _page_jsons(paths.ocr_dir(run_root, "ocr_mineru"))
-                or _page_jsons(paths.ocr_dir(run_root, "ocr"))):
-            return True, ""
-        return False, "还没有可打标签的 OCR 结果（ocr_fix / ocr 都是空的）：先跑「修复」"
+        for name in OCR_PRIORITY:
+            if _page_jsons(paths.ocr_dir(run_root, name)):
+                return True, ""
+        return False, "还没有可打标签的 OCR/文字层结果（ocr_fix / ocr_text / ocr_merged / ocr 都是空的）：先跑「修复」或「文字层」"
 
     if stage == "md":
         for name in OCR_PRIORITY:
@@ -478,11 +479,74 @@ def pending_decisions(run_root):
     return sum(1 for e in items if is_active_pending(e)), len(items)
 
 
+_SUMMARY_CACHE_LOCK = threading.Lock()
+_SUMMARY_CACHE: dict[tuple[str, str], tuple[tuple, str, dict]] = {}
+_SUMMARY_CACHE_MAX = 256
+
+
+def clear_summary_cache():
+    """清空 runs.summary() 进程内缓存。"""
+    with _SUMMARY_CACHE_LOCK:
+        _SUMMARY_CACHE.clear()
+
+
+def _stat_sig(path):
+    """返回轻量 (st_mtime_ns, st_size) 指纹；不存在或不可读返回 None。"""
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _summary_fingerprint(d, extra_pdf=""):
+    """基于关键目录与小文件 stat 计算 summary 缓存指纹（不做 listdir/读 JSON）。"""
+    work = paths.work_dir(d)
+    rep = paths.report_dir(d)
+    book_id = os.path.basename(d)
+    inp = paths.input_dir(book_id) if book_id else ""
+    dist = paths.dist_dir(book_id) if book_id else ""
+    sigs = [
+        _stat_sig(d),
+        _stat_sig(paths.manifest_path(d)),
+        _stat_sig(paths.decisions_path(d)),
+        _stat_sig(rep),
+        _stat_sig(os.path.join(rep, "report.json")),
+        _stat_sig(os.path.join(rep, "book.md")),
+        _stat_sig(os.path.join(rep, "verify.json")),
+        _stat_sig(os.path.join(rep, "audit.txt")),
+        _stat_sig(work),
+        _stat_sig(os.path.join(work, TEXTLAYER_DIR, "_textlayer.meta")),
+        _stat_sig(dist),
+        _stat_sig(paths.dist_dir()) if d == os.path.abspath(paths.repo_root()) else None,
+        _stat_sig(inp),
+        _stat_sig(os.path.join(inp, "source.pdf")) if inp else None,
+        _stat_sig(os.path.join(inp, "meta.json")) if inp else None,
+        _stat_sig(extra_pdf),
+        shutil.which("pdftotext") is not None,
+    ]
+    for sub in ("pages",) + OCR_PRIORITY + ("ocr_win", "ocr_tess", "ocr_alt", "ocr_medium"):
+        sigs.append(_stat_sig(os.path.join(work, sub)))
+    for fname in ("disagree.json", "disagree.dual.json", "audit.json", "review_queue.json"):
+        sigs.append(_stat_sig(os.path.join(rep, fname)))
+    return tuple(sigs)
+
+
 def summary(run_id, repo=None):
     """一个 run 的概要（对应 webui/API.md 的 runs[] 元素）。run 不存在返回 None。"""
     d = resolve(run_id, repo)
     if not d or not os.path.isdir(d):
         return None
+    cache_key = (run_id, os.path.abspath(d))
+    with _SUMMARY_CACHE_LOCK:
+        cached = _SUMMARY_CACHE.get(cache_key)
+    if cached is not None:
+        old_fp, old_pdf, old_doc = cached
+        if _summary_fingerprint(d, old_pdf) == old_fp:
+            return copy.deepcopy(old_doc)
+
     work = paths.work_dir(d)
     has_epub, epub_p = _epub_of(d)
     pend, total = pending_decisions(d)
@@ -492,7 +556,7 @@ def summary(run_id, repo=None):
     done = sum(1 for s in stages if s["status"] in ("ok", "degraded", "skipped"))
     cur = next((s["stage"] for s in stages
                 if s["status"] not in ("ok", "degraded", "skipped")), "")
-    return {
+    doc = {
         "id": run_id,
         "path": "." if run_id == "." else run_id.replace("\\", "/"),
         "layout": paths.layout_of(d),
@@ -507,6 +571,14 @@ def summary(run_id, repo=None):
                      "percent": round(100.0 * done / len(stages), 1) if stages else 0.0,
                      "current": cur},
     }
+    extra_pdf = _source_pdf(d)[0]
+    fp = _summary_fingerprint(d, extra_pdf)
+    with _SUMMARY_CACHE_LOCK:
+        if len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_MAX and cache_key not in _SUMMARY_CACHE:
+            oldest = next(iter(_SUMMARY_CACHE))
+            _SUMMARY_CACHE.pop(oldest, None)
+        _SUMMARY_CACHE[cache_key] = (fp, extra_pdf, copy.deepcopy(doc))
+    return doc
 
 
 def all_summaries(repo=None):

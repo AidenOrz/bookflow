@@ -46,7 +46,7 @@ import { stripRolePrefixes, cleanActorName, parseLegacyActor,
 import { engineCaption, hasCandidateB, shouldHighlightDiff, diffSegments } from %(diffMod)s;
 import { padPageName } from %(galleryMod)s;
 import { taskHash } from %(outputMod)s;
-import { stageMetaParts, computeHeadProgress, proofreadTimelineInfo } from %(progressMod)s;
+import { stageMetaParts, computeHeadProgress, proofreadTimelineInfo, createLogBatcher } from %(progressMod)s;
 import { cssPropName } from %(uiMod)s;
 import { pruneSubmittedLocal } from %(mod)s;
 
@@ -92,6 +92,32 @@ const out = {
       { key: "k3", verdict: "C", replacement: "old-text" },
     ]);
     return { removed: removed, kept: Array.from(m.entries()) };
+  })(),
+  logBatch: (() => {
+    const flushes = [];
+    let scheduledFn = null;
+    let cancelCount = 0;
+    const batcher = createLogBatcher({
+      maxLines: 5,
+      schedule: (fn) => { scheduledFn = fn; return 42; },
+      cancel: () => { cancelCount += 1; scheduledFn = null; },
+      onFlush: (items, total) => flushes.push({ items: items.slice(), total: total }),
+    });
+    for (let i = 1; i <= 1500; i++) batcher.push("L" + i);
+    const pendingBeforeFlush = batcher.pendingCount();
+    const hadSchedule = typeof scheduledFn === "function";
+    if (scheduledFn) scheduledFn();
+    batcher.push("after-1");
+    batcher.flush();
+    batcher.push("drop-me");
+    batcher.reset();
+    return {
+      flushes: flushes,
+      pendingBeforeFlush: pendingBeforeFlush,
+      hadSchedule: hadSchedule,
+      cancelCount: cancelCount,
+      pendingAfterReset: batcher.pendingCount(),
+    };
   })()
 };
 process.stdout.write(JSON.stringify(out));
@@ -644,6 +670,23 @@ class TestGridSizePrefs(unittest.TestCase):
         self.assertEqual(kept["k2"]["verdict"], "B", "提交期间反悔改判的 k2 必须保留")
         self.assertEqual(kept["k3"]["replacement"], "new-text", "提交期间 C 替换文本变更的 k3 必须保留")
         self.assertEqual(kept["k4"]["verdict"], "B", "提交期间新选的 k4 必须保留")
+
+    def test_log_batcher_coalesces_storm_and_404_closes_stream(self):
+        """P2 #14: 1500 行高频日志合并为单次 flush，保留尾部并累计总行数；404 分支必调 closeStreamSafely。"""
+        got = _probe()["logBatch"]
+        self.assertTrue(got["hadSchedule"])
+        self.assertEqual(got["pendingBeforeFlush"], 5)
+        self.assertEqual(got["flushes"][0], {
+            "items": ["L1496", "L1497", "L1498", "L1499", "L1500"],
+            "total": 1500,
+        })
+        self.assertEqual(got["flushes"][1], {"items": ["after-1"], "total": 1501})
+        self.assertEqual(got["cancelCount"], 2)
+        self.assertEqual(got["pendingAfterReset"], 0)
+        with open(PROGRESS_JS, encoding="utf-8") as f:
+            pg_src = f.read()
+        catch_idx = pg_src.index("连执行记录都查不到（404）")
+        self.assertIn("closeStreamSafely();", pg_src[catch_idx:catch_idx + 260])
 
 
 if __name__ == "__main__":
