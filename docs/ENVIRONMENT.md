@@ -13,37 +13,32 @@
 
 ## 0. 最容易踩的一步：先确认你在用哪个解释器
 
-**这台机器上装了不止一个 Python，而 PATH 上的那个跑不了本项目。**
+**同一台机器上可能装了不止一个 Python（如系统 Python、Anaconda、项目 venv 或便携包内置 `runtime\python`），PATH 默认命中的未必是装好 OCR 依赖的那个。**
 
-| 路径 | 是什么 | 能跑本项目吗 |
-|---|---|---|
-| `E:\ocr-venv\Scripts\python.exe` | 项目专用虚拟环境（base 是 anaconda），OCR 依赖齐全 | ✅ **用这个** |
-| `E:\anaconda3\python.exe` | anaconda base，PATH 上默认命中的就是它 | ❌ 缺 rapidocr / rapid_layout / jieba |
-
-判断当前会话用的是哪个，看 `doctor` 的第一行（它会直接打印解释器路径）：
+判断当前会话用的是哪个，看 `doctor` 的第一行（它会直接打印解释器路径与 `ok` 状态）：
 
 ~~~powershell
 & $py -X utf8 bookflow.py doctor
-# Python 3.13.9 ｜ E:\ocr-venv\Scripts\python.exe
+# Python 3.13.x ｜ <实际解释器路径>
 ~~~
 
-**为什么单独写这一节**：曾经只查了 PATH 上的 anaconda，就得出"本机没装 jieba"的结论，
-于是 `pip install jieba` 装进了 anaconda base——而项目真正用的 `E:\ocr-venv` 里
-jieba 早在两周前就装好了。依赖缺失的断言必须先在**正确的解释器**上做，
-否则会一边误判环境、一边污染一个不该被改的环境。
-
-> 换机器/换 venv 时，`E:\ocr-venv` 这个名字不成立，只有"哪个解释器装齐了依赖"成立。
-> 用 `doctor` 的退出码判断，不要照抄路径。
+> 依赖缺失的断言必须先在**实际运行项目的解释器**上做，不要仅查 PATH 上的默认 `python` 就盲目向错误环境装包。
+> （历史开发机曾使用独立 venv `E:\ocr-venv\Scripts\python.exe`，仅作背景记录，不作为当前机器路径前提。）
 
 ---
 
 ## 1. Python 依赖
 
-安装（Windows，路径按你机器改）：
+安装（推荐通过 `pyproject.toml` 或 `requirements.txt` 装入独立 venv；Windows 下 `cpu` 与 `gpu-win` 二选一）：
 
 ~~~powershell
-& 'E:\anaconda3\python.exe' -m venv E:\ocr-venv
-& 'E:\ocr-venv\Scripts\python.exe' -m pip install -r requirements.txt
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[layout,cpu]"      # CPU 版（onnxruntime）
+# Windows GPU 加速（DirectML，无需 CUDA）：
+# .\.venv\Scripts\python.exe -m pip install -e ".[layout,gpu-win]"
+# 开发与测试工具：
+# .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+# 亦可改用：pip install -r requirements.txt
 ~~~
 
 ### 必需（缺了对应阶段一定跑不了）
@@ -55,7 +50,7 @@ jieba 早在两周前就装好了。依赖缺失的断言必须先在**正确的
 | `numpy` | 版面分析与对照图 | `layout` / `audit` |
 | `rapid_layout` | 版面区域标签（PP-DocLayoutV3） | `layout` |
 | `jieba` | 中文词表 | `audit` / `disagree` |
-| `onnxruntime` + `onnxruntime-directml` | OCR 推理后端（directml = Windows GPU 加速） | `ocr` / `repair` / `layout` |
+| `onnxruntime` / `onnxruntime-directml` | OCR 推理后端（CPU 用 `onnxruntime`；Windows GPU 加速用 `onnxruntime-directml`，两者二选一） | `ocr` / `repair` / `layout` |
 
 `jieba` 还有一个免安装的后备：把 `dict.txt` 放在**仓库根目录**，
 `doctor` 与 `audit.load_dict()` 都会优先用它。这是给"装不了包的环境"留的口子。
@@ -88,7 +83,7 @@ jieba 早在两周前就装好了。依赖缺失的断言必须先在**正确的
 Get-Command pdftoppm      # E:\misaka\poppler\poppler-26.09.0\Library\bin\pdftoppm.exe
 ~~~
 
-`tesseract` 的语言包单独放在 `E:\ocr-venv\tessdata`（`run_ocr2.py` 里按这个约定找），
+`tesseract` 的语言包默认从 `runtime\tessdata`（便携包/仓库内）或环境变量 `TESSDATA_PREFIX` 查找，
 程序本体与语言包不在一处，装的时候容易只装一个。
 
 ---
@@ -125,7 +120,7 @@ Get-Command pdftoppm      # E:\misaka\poppler\poppler-26.09.0\Library\bin\pdftop
 | onnxruntime / directml | 1.31.1 / 1.24.4 |
 | GPU provider | `DmlExecutionProvider`（RTX 3060 Laptop 6GB，无需 CUDA） |
 | poppler | 26.09.0 |
-| tesseract | 5.4（本体在 `C:\Program Files\Tesseract-OCR`，`chi_sim` 在 `E:\ocr-venv\tessdata`） |
+| tesseract | 5.4（语言包优先从 `runtime\tessdata` 或 `TESSDATA_PREFIX` 查找） |
 
 ---
 
@@ -141,7 +136,7 @@ Get-Command pdftoppm      # E:\misaka\poppler\poppler-26.09.0\Library\bin\pdftop
 ## 6. 可选的第三引擎：MinerU（独立环境，不进 bookflow 依赖）
 
 MinerU 4.x 要求 Python `>=3.11,<3.15`，且自带 `onnxruntime-directml` + `llama.cpp`，
-与 `E:\ocr-venv` 的 rapidocr / rapid_layout 会互相顶。所以它**装在仓库之外的独立 venv**，
+与默认的 rapidocr / rapid_layout 环境可能互相顶。所以它**装在仓库之外的独立 venv**，
 bookflow 的 `doctor` / `requirements.txt` 都不包含它——缺失不影响任何阶段。
 
 | 项目 | 路径 |

@@ -267,5 +267,62 @@ class TestStartUiBat(unittest.TestCase):
             self.assertEqual(os.path.normcase(got["exe"]), os.path.normcase(sys.executable))
 
 
+class TestPyprojectAndDocsAlignment(unittest.TestCase):
+    def test_pyproject_explicit_flat_layout_and_docs_clean(self):
+        import tomllib
+
+        pp_path = os.path.join(ROOT, "pyproject.toml")
+        with open(pp_path, "rb") as f:
+            doc = tomllib.load(f)
+
+        bs = doc.get("build-system") or {}
+        self.assertEqual(bs.get("build-backend"), "setuptools.build_meta")
+
+        ts = (doc.get("tool") or {}).get("setuptools") or {}
+        pkgs = list(ts.get("packages") or [])
+        mods = list(ts.get("py-modules") or [])
+        self.assertEqual(sorted(pkgs), ["bookflow_lib", "decisions_core", "layout", "webui"])
+        for forbidden in ("runs", "input", "promo", "dist", "docs", "tests", "tools", "assets"):
+            self.assertNotIn(forbidden, pkgs)
+
+        root_py = sorted(
+            os.path.splitext(fn)[0]
+            for fn in os.listdir(ROOT)
+            if fn.endswith(".py") and not fn.startswith(".tmp-")
+        )
+        self.assertEqual(sorted(mods), root_py, "pyproject.toml py-modules 必须与仓库根生产 .py 完全一致")
+
+        pkg_data = (ts.get("package-data") or {}).get("webui") or []
+        self.assertTrue(any("static/js" in p for p in pkg_data))
+
+        for rel in ("README.md", "bookflow.env.example", "AGENTS.md"):
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                txt = f.read()
+            self.assertNotIn("E:\\ocr-venv", txt, f"{rel} 不应再残留私人路径 E:\\ocr-venv")
+
+    def test_setuptools_prepare_metadata_succeeds(self):
+        try:
+            import setuptools.build_meta as bm  # noqa: F401
+        except ImportError:
+            self.skipTest("环境未安装 setuptools")
+        import shutil
+        import setuptools.build_meta as bm
+
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory(prefix=".tmp-pp-meta-") as tmp:
+            try:
+                os.chdir(ROOT)
+                dist_info = bm.prepare_metadata_for_build_wheel(tmp)
+                self.assertTrue(dist_info.endswith(".dist-info"), dist_info)
+                self.assertTrue(os.path.isdir(os.path.join(tmp, dist_info)))
+            finally:
+                os.chdir(cwd)
+                # 清理 setuptools 在仓库根可能创建的临时 egg-info/build 目录
+                for leftover in ("bookflow.egg-info", "build"):
+                    p = os.path.join(ROOT, leftover)
+                    if os.path.isdir(p):
+                        shutil.rmtree(p, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

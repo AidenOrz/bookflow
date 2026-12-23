@@ -65,7 +65,7 @@ Bookflow 将「扫描件转精排书」拆分为相互解耦的阶段，每个�
 
 | 阶段 | 核心工作 | 关键机制 |
 | --- | --- | --- |
-| 1. 图像与文字层提取 | 渲染页图、提取 PDF 书签与文字层、执行 OCR | 支持主 OCR（RapidOCR / MinerU）与第二引擎（Tesseract）交叉比对及补识别 |
+| 1. 图像与文字层提取 | 渲染页图、提取 PDF 书签与文字层、执行 OCR | 支持主 OCR（RapidOCR / MinerU）与第二引擎（WinRT OCR / Tesseract）交叉比对及补识别 |
 | 2. 版面与结构重建 | 清理页眉页脚、合段、分章、锚定脚注与图表 | 页眉阈值从全书统计自适应学习；以印刷目录页或书签驱动分章；脚注严格唯一配对，未锚定项降级章末注 |
 | 3. 质检与人机校对 | 召回形近字与双引擎分歧，完成人工或 AI 裁决 | 仅自动修正明显非词的形近错误；存疑项进入分级裁决表，支持本地 WebUI、Markdown 表格或多模态模型批量审阅 |
 | 4. 成书与校验 | 裁切封面、生成 EPUB 3.0 并执行结构体检 | 输出标准 `noteref` / `aside` 弹窗脚注、嵌入样式表与插图表格，自动校验 EPUB 规范与成书比例 |
@@ -113,8 +113,9 @@ Python 建议 **3.11 ~ 3.13**（主运行与测试在 3.13 验证）：
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[layout,cpu]"      # CPU 版
-# Windows 独显加速可将 cpu 改为 gpu-win（安装 onnxruntime-directml）
+.\.venv\Scripts\python.exe -m pip install -e ".[layout,cpu]"      # CPU 版（同时安装 bookflow 命令）
+# 普通非 editable 安装也已支持：pip install ".[layout,cpu]"
+# Windows 独显/核显 DirectML 加速可将 cpu 改为 gpu-win（安装 onnxruntime-directml）
 # 开发与测试工具：pip install -e ".[dev]"
 ```
 
@@ -174,7 +175,7 @@ $py = ".\.venv\Scripts\python.exe"
 | `BOOKFLOW_MINERU_KIT` | 可选引擎 MinerU 的 `mineru-kit.exe` 完整路径 | `E:\workspace\mineru\.venv\Scripts\mineru-kit.exe` |
 | `BOOKFLOW_OCR_ENGINE` | 默认 OCR 引擎：`auto` / `rapidocr` / `mineru` | `auto` |
 | `BOOKFLOW_HOME` | 自定义用户数据目录（`runs/` `input/` `dist/`） | `D:\BookflowData` |
-| `BOOKFLOW_PYTHON` | 源码启动器（`start-ui.bat` / `bookflow.ps1`）使用的解释器 | `E:\ocr-venv\Scripts\python.exe` |
+| `BOOKFLOW_PYTHON` | 源码启动器（`start-ui.bat` / `bookflow.ps1`）使用的解释器 | `D:\venv\Scripts\python.exe` |
 | `BOOKFLOW_MAX_UPLOAD_MB` | 网页上传 PDF 大小上限（MiB，默认 `2048`） | `4096` |
 | `TESSDATA_PREFIX` | 使用 Tesseract 作第二 OCR 引擎时的语言包目录 | `C:\tessdata` |
 
