@@ -7,7 +7,7 @@
 
 ## 0. 环境与高频入口
 
-- **先核解释器再下结论**：本机装好 OCR 依赖的是 `E:\ocr-venv\Scripts\python.exe`（PATH 上的 anaconda 缺 `rapidocr`/`rapid_layout`/`jieba`）。任何依赖断言前先跑 `doctor` 核对第一行解释器路径，清单见 [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)。
+- **先核解释器再下结论**：任何依赖断言前先跑 `bookflow.py doctor` 核对第一行解释器路径与 `ok` 状态（多 Python / venv 环境常见 PATH 错位），完整清单见 [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)。
 - **高频命令**：
   ```powershell
   python bookflow.py doctor                                  # 环境与解释器自检

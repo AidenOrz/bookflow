@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "bookflow"
 version = "1.0.0"
@@ -21,3 +25,55 @@ dev = ["mypy", "hypothesis", "coverage", "playwright"]
 
 [project.scripts]
 bookflow = "bookflow:main"
+
+[tool.setuptools]
+include-package-data = false
+packages = ["bookflow_lib", "decisions_core", "layout", "webui"]
+py-modules = [
+    "apply_decisions",
+    "audit",
+    "bench",
+    "bookflow",
+    "check_epub",
+    "cmp_ocr",
+    "contracts",
+    "cover",
+    "decisions",
+    "disagree",
+    "epub3",
+    "fix",
+    "imaging",
+    "jsonio",
+    "lease",
+    "make_epub",
+    "make_md",
+    "make_review",
+    "make_table",
+    "manifest",
+    "outline",
+    "page_id",
+    "pagedoc",
+    "paths",
+    "qa",
+    "repair",
+    "review_sheet",
+    "run_layout",
+    "run_mineru",
+    "run_ocr",
+    "run_ocr2",
+    "runs",
+    "runtime_guard",
+    "stage_manifest",
+    "status",
+    "stdio",
+    "textlayer",
+]
+
+[tool.setuptools.package-data]
+webui = [
+    "static/*.html",
+    "static/css/*.css",
+    "static/js/*.js",
+    "static/js/proofread/*.js",
+    "static/js/output/*.js",
+]

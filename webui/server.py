@@ -17,6 +17,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -114,9 +115,15 @@ def _json(handler, obj, code=200):
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Cache-Control", "no-store")
+    if getattr(handler, "close_connection", False):
+        handler.send_header("Connection", "close")
     handler.end_headers()
     if getattr(handler, "command", "GET") != "HEAD":
         handler.wfile.write(body)
+    try:
+        handler.wfile.flush()
+    except OSError:
+        pass
 
 
 def _err(handler, msg, code=400, detail=""):
@@ -173,11 +180,50 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        for k, v in (extra or {}).items():
+        extra_headers = dict(extra or {})
+        if self.close_connection and not any(k.lower() == "connection" for k in extra_headers):
+            extra_headers["Connection"] = "close"
+        for k, v in extra_headers.items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
+        try:
+            self.wfile.flush()
+        except OSError:
+            pass
+
+    def _drain_and_close_after_error(self, max_seconds=1.0):
+        """提前返回 413/400 后先半关闭写端（FIN）再限时排空未读请求体，防止 Windows 发 TCP RST。"""
+        self.close_connection = True
+        sock = getattr(self, "connection", None)
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            return
+        try:
+            prev_timeout = sock.gettimeout()
+        except OSError:
+            return
+        deadline = time.monotonic() + max_seconds
+        try:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                sock.settimeout(min(0.2, left))
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+        except OSError:
+            pass
+        finally:
+            try:
+                sock.settimeout(prev_timeout)
+            except OSError:
+                pass
 
     # ---- 分发 ----
     def do_GET(self):
@@ -205,9 +251,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._static(path)
         except PayloadTooLarge as e:
             self.close_connection = True
-            return _err(self, str(e), 413)
+            _err(self, str(e), 413)
+            self._drain_and_close_after_error()
+            return
         except ValueError as e:
-            return _err(self, str(e), 400)
+            early_close = bool(self.close_connection)
+            _err(self, str(e), 400)
+            if early_close:
+                self._drain_and_close_after_error()
+            return
         except dec.LockTimeout as e:
             return _err(self, str(e), 409)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -772,21 +824,29 @@ class Handler(BaseHTTPRequestHandler):
         m = re.search(r'boundary=(?:"([^;]+)"|([^;]+))', ctype)
         if "multipart/form-data" not in ctype or not m:
             self.close_connection = True
-            return _err(self, "需要 multipart/form-data", 400)
+            _err(self, "需要 multipart/form-data", 400)
+            self._drain_and_close_after_error()
+            return
         boundary = (m.group(1) or m.group(2)).strip().strip('"').encode("latin-1")
         raw_cl = (self.headers.get("Content-Length") or "").strip()
         try:
             content_length = int(raw_cl)
         except ValueError:
             self.close_connection = True
-            return _err(self, "缺少合法的 Content-Length", 400)
+            _err(self, "缺少合法的 Content-Length", 400)
+            self._drain_and_close_after_error()
+            return
 
         d0 = paths.input_dir("__tmp__", create=True)
         tmp_pdf = os.path.join(d0, "upload-%d-%d.pdf.tmp" % (os.getpid(), threading.get_ident()))
         try:
-            info = stream_multipart_upload(
-                self.rfile, content_length, boundary, tmp_pdf, max_bytes=max_upload_bytes()
-            )
+            try:
+                info = stream_multipart_upload(
+                    self.rfile, content_length, boundary, tmp_pdf, max_bytes=max_upload_bytes()
+                )
+            except ValueError:
+                self.close_connection = True
+                raise
             self._cached_body = b""
             fname = info["filename"] or "book.pdf"
             hint = info["book_id"] or fname

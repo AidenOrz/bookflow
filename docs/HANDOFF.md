@@ -2,6 +2,13 @@
 
 更新时间：2026-12-23
 
+## 2026-12-23（三续）：修复 `pyproject.toml` 安装入口、上传 `413` TCP RST 竞态与文档漂移
+
+- **`pyproject.toml` 平铺布局显式打包清单**：补齐 `[build-system]`、`[tool.setuptools]`（显式 4 个 `packages` 与 37 个 `py-modules`，屏蔽 `runs`/`input`/`promo`/`assets` 等非包目录）与 `[tool.setuptools.package-data]`（携带 `webui/static/**`），修复 `pip install .` 与 `pip install -e ".[layout,cpu]"` 报 `Multiple top-level packages discovered in a flat-layout`。
+- **上传超限 `413` 优雅半关闭防 TCP RST（`webui/server.py`）**：`_send_bytes()` 在 `close_connection=True` 时自动附 `Connection: close` 并 `flush()`；新增 `_drain_and_close_after_error()`，提前返回 `413`/`400` 后先 `shutdown(SHUT_WR)` 发送 `FIN` 再限时排空客户端在途请求体，消除 Windows 上偶发 `ConnectionAbortedError: [WinError 10053]`。
+- **文档漂移清理**：更新 `AGENTS.md`、`docs/ENVIRONMENT.md`、`README.md`、`bookflow.env.example`、`webui/API.md`、`docs/architecture.md`，统一清除过时的本机硬编码路径 `E:\ocr-venv` 与旧示例字段（`progress.total: 10` → `9`、补全 `413` 与 `runnable`/`total_decisions`、`WinRT OCR / Tesseract` 与 tiered 路径等）。
+- **回归测试**：在 `tests/test_packaging_paths.py` 增加 `pyproject.toml` 校验与真实 `setuptools.build_meta` 元数据构建检查；在 `tests/test_webui_shell.py` 增加 10 轮 4 MiB 超限 `POST /api/upload` 稳定返回 `413` 且无 TCP RST 实测。
+
 ## 2026-12-23（再续）：完成 P2 体验、性能与 6 项 Medium 后端修复
 
 - **P2 #14 前端进度页 rAF 日志批渲染与 404 关流（`webui/static/js/progress.js`）**：

@@ -51,13 +51,17 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
       "has_epub": true,
       "epub_name": "拉康式主体：在语言与享乐之间.epub",
       "pending_decisions": 2380,
+      "total_decisions": 2400,
+      "active_job": null,
+      "last_job": null,
       "stages": [
         {"stage": "render", "status": "ok", "at": "2026-11-15T20:41:03", "count": 310,
          "detail": "", "can_run": true, "why_not": ""}
       ],
-      "progress": {"done": 7, "total": 10, "percent": 70.0, "current": "epub"}
+      "progress": {"done": 7, "total": 9, "percent": 77.8, "current": "epub"}
     }
-  ]
+  ],
+  "runnable": ["all", "render", "textlayer", "ocr", "ocr2", "repair", "layout", "md", "verify", "audit", "disagree", "decisions", "epub"]
 }
 ```
 
@@ -70,7 +74,8 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
   重跑必然失败；实测四本书的 `render` 都是这种）。判据在 `runs.stage_runnable()`：
   纯文件系统检查、绝不抛异常，因为 `/api/state` 会对每本书、每个阶段调它。
   前端必须给每一行都画操作入口，并把 `why_not` **写在行内**（只放 tooltip 等于没写）。
-- `pending_decisions`：`decisions.json` 里 `verdict == "?"` 的条数；没有裁决表时为 0。
+- `pending_decisions`：`decisions.json` 里未失效（排除 `status == "invalid"`）且 `verdict == "?"` 的条数（同源 `is_active_pending`）；没有裁决表时为 0。
+- `total_decisions`：`decisions.json` 总条数；没有裁决表时为 0。
 
 ### GET /api/version
 返回应用版本、当前数据根、代码根、数据目录模式与上传上限：
@@ -89,7 +94,7 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
 
 ### POST /api/upload
 `multipart/form-data`，字段名 `file`（PDF，支持可选 `book_id` 文本字段）。**流式分块落盘**到 `input/<book-id>/source.pdf` 并同步校验 `%PDF-` 文件头与计算 SHA-256（避免大扫描书打爆内存）。
-可通过环境变量 `BOOKFLOW_MAX_UPLOAD_MB` 调整上限（默认 `2048` MiB）；超限返回 `413`，非 multipart 或非 PDF 文件返回 `400`。
+可通过环境变量 `BOOKFLOW_MAX_UPLOAD_MB` 调整上限（默认 `2048` MiB）；超限返回 `413`（附 `Connection: close`，服务端先半关闭写端再限时排空未读请求体以避免客户端出现 TCP RST），非 multipart 或非 PDF 文件返回 `400`。
 
 ```json
 {"upload_id": "lacan", "path": "input/lacan/source.pdf", "pages": 310,
@@ -611,6 +616,7 @@ data: {"job_id":"job-1","status":"done","rc":0}
 | 场景 | 状态码 |
 |---|---|
 | 参数非法 / 契约不符 | 400 |
+| 请求体或上传 PDF 超过上限 | 413 |
 | run 不存在 | 404 |
 | 有 job 正在跑，重复启动 | 409 |
 | 等裁决表锁超时（另一进程正占着，10 s 未拿到） | 409 + 说清「稍后重试即可」 |

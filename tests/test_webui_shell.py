@@ -959,6 +959,58 @@ class TestWebuiShellHttp(unittest.TestCase):
             time.sleep(0.7)
             self.assertEqual(sorted(codes), [200, 409, 409, 409, 409, 409], codes)
 
+    def test_upload_oversize_413_no_tcp_rst(self):
+        """10 轮 4 MiB 超限 multipart 上传（上限 1 MiB）必须稳定返回 413 且无 WinError 10053/10054。"""
+        import http.client
+
+        boundary = b"----Bookflow413Test"
+        payload = b"%PDF-1.7\n" + (b"X" * (4 * 1024 * 1024))
+        body = (
+            b"--" + boundary + b"\r\n"
+            b'Content-Disposition: form-data; name="file"; filename="big.pdf"\r\n'
+            b"Content-Type: application/pdf\r\n\r\n"
+            + payload
+            + b"\r\n--" + boundary + b"--\r\n"
+        )
+        headers = {
+            "Content-Type": "multipart/form-data; boundary=" + boundary.decode("ascii"),
+            "Content-Length": str(len(body)),
+            "Connection": "close",
+        }
+        with mock.patch.dict(os.environ, {"BOOKFLOW_MAX_UPLOAD_MB": "1"}, clear=False):
+            for i in range(10):
+                with self.subTest(round=i):
+                    conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+                    try:
+                        conn.request("POST", "/api/upload", body=body, headers=headers)
+                        resp = conn.getresponse()
+                        raw = resp.read()
+                    finally:
+                        conn.close()
+                    self.assertEqual(resp.status, 413, raw[:200])
+                    self.assertEqual((resp.getheader("Connection") or "").lower(), "close")
+                    doc = json.loads(raw.decode("utf-8"))
+                    self.assertIn("超过上限", doc.get("error") or "")
+
+            # 非 multipart 大请求体提前返回 400 同样不出现 TCP RST
+            raw_big = b"Z" * (2 * 1024 * 1024)
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            try:
+                conn.request(
+                    "POST", "/api/upload", body=raw_big,
+                    headers={
+                        "Content-Type": "application/octet-stream",
+                        "Content-Length": str(len(raw_big)),
+                        "Connection": "close",
+                    },
+                )
+                resp = conn.getresponse()
+                raw = resp.read()
+            finally:
+                conn.close()
+            self.assertEqual(resp.status, 400, raw[:200])
+            self.assertEqual((resp.getheader("Connection") or "").lower(), "close")
+
 
 if __name__ == "__main__":
     unittest.main()

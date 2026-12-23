@@ -29,13 +29,13 @@ PDF ──render──► pages/*.png              300dpi 灰度（pdftoppm）
         │
    ──outline──► PDF /Outlines            书签当目录（pypdf），比目录页 OCR 可靠
         │
-        ▼  （以下给 make_md.py）
-   ──assemble──► out/book.md             版面清理 → 同行合并 → 目录（书签/目录页）→ 锚行 → 合段
-        │                                 图/公式/图表裁图，表格按列数一致性决定裁图还是出文字
+        ▼  （以下给 make_md.py；下列为 tiered 默认路径，flat 旧目录为 out/）
+   ──assemble──► report/book.md              版面清理 → 同行合并 → 目录（书签/目录页）→ 锚行 → 合段
+        │                                    图/公式/图表裁图，表格按列数一致性决定裁图还是出文字
         │
-     ──audit──► out/audit.txt + review.png   词表+形近字置换找替换型错字（不自动改）
+     ──audit──► report/audit.txt + review.png   词表+形近字置换找替换型错字（不自动改）
         │
-     ──epub──► out/<书名>.epub               EPUB3 + 三级目录 + 弹窗脚注 + 封面（epub3.py）
+     ──epub──► dist/<book-id>/<书名>__<日期>.epub   EPUB3 + 三级目录 + 弹窗脚注 + 封面（epub3.py）
 ~~~
 
 ## 2.1 工作目录布局（三种并存）
@@ -84,7 +84,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | `paths.py` | **代码/数据根与布局解析** | 拆分 `code_root()` 与 `data_root()`/`data_root_mode()`（`BOOKFLOW_HOME` > `.portable` 可写 `data/` > 源码 `.git` 开发态 > 系统用户数据目录），三种布局判定 + 角色到路径的映射。`is_tiered()` **不看 manifest**（见 §2.1）；`backup_dir()` 把备份从被备份目录内部搬到 `work/.backup/` |
 | `manifest.py` | **本次运行的事实源** | `manifest.json` 读写：`input.sha256` 是唯一输入身份、`stages[*].status` 取 ok/degraded/failed/skipped、`params` 供 WebUI 重跑时恢复。缺失/损坏一律返回空骨架，**绝不抛** |
 | `stage_manifest.py` | 阶段记录层 | 把阶段包一层：跑前记 running、跑完按结果记 ok/failed。记录失败只告警，不挡路。换书检测已移到 `bookflow.guard_pdf_identity()`（会 `sys.exit`，不适合放在这一层） |
-| `runs.py` | run 发现与进度 | run id 白名单校验（拒绝绝对路径与路径穿越）、9 阶段状态（manifest 权威 / 旧书推断且标 `inferred`）、进度计算（**failed 不算做完**）、`stage_runnable()`（含 `ocr2`/`disagree`/`decisions`）算「这一阶段现在点运行会不会当场失败」（纯文件系统检查、绝不抛，结果进 `stages[*].can_run/why_not`） |
+| `runs.py` | run 发现与进度 | run id 白名单校验（拒绝绝对路径与路径穿越）、9 阶段状态（manifest 权威 / 旧书推断且标 `inferred`）、进度计算（**failed 不算做完**）、`summary()` 按关键目录/小文件 mtime+size 的线程安全缓存（返回深拷贝）、`stage_runnable()`（含 `ocr2`/`disagree`/`decisions`）算「这一阶段现在点运行会不会当场失败」（纯文件系统检查、绝不抛，结果进 `stages[*].can_run/why_not`） |
 | `webui/`（`server.py` / `jobs.py` / `crops.py` / `views.py`） | **本地 Web 薄转发壳** | 纯标准库 `http.server` + 路由表分发 + SSE；`jobs.py` 承接后台作业队列、`kill_tree`、服务退出 `shutdown_all()` 收尸、多阶段 SSE 进度推进（`RE_PAGE_PROGRESS` 锚定行首防误匹配）与 `record_command()`；`crops.py` 委托 `imaging.py` 承接页面/裁切图响应；`views.py` 承接流式分块上传 `stream_multipart_upload()`、状态汇总、分歧/裁决视图、图廊投影、EPUB 章节上下文投影（`GET /api/runs/{id}/epub/context` 含 `EPUB_CONTEXT_MAX=60` 窗口上限与剩余段数）及包内图片兜底（`GET /api/runs/{id}/epub/asset`）与 `build_argv()`/`restore_params()`；`server.py` 拆分 `_run_api()` 路由表、提供 `GET /api/version`、支持 `--app` 独立应用窗口模式并注册 `atexit`/信号收尸。契约见 `webui/API.md` |
 | `webui/static/` | **本地 Web 前端** | 原生 ES module，零构建零依赖，浅色主题。五页：任务列表（含顶栏环境自检胶囊）/ 新建任务（支持上传与本机路径探测）/ 处理进度（顶部 `status` 建议卡 + 「校对与质检工具」一键串联主按钮与「仅…」单步操作及副 OCR 就绪态联动）/ 校对（`js/proofread.js` 协调 `js/proofread/{actors,diff,evidence,decide,modals}.js`，租约锁定接管、`by`/`at`/`history`/`L3`、整组采用 A/B、高置信快采、全书 L2 规则、网格快扫灵活调列数/卡宽/图高/每页条数、未定位自动回退整页原图、写回预览支持三层定位诊断与重绑/标记失效）/ 成品（`js/output.js` 协调 `js/output/{markdown,gallery,toc_notes,report}.js` 子模块，目录未命中可操作任务、脚注 4 类归因与原页对照个别绑定弹窗、一键重编 `md → epub`、图示与表格画廊三栏对照与 EPUB 上下文阅读预览、QA 页码跳转、Markdown 排版预览/源码切换） |
 | `start-ui.bat` / `bookflow.ps1` | **Windows 一键启动器** | 自动探测 `BOOKFLOW_PYTHON` / `runtime\python` / `.venv` / `venv` / `python` 并前置注入内置 `runtime\poppler` PATH，启动 WebUI 或透传 `bookflow.py` CLI 参数 |
@@ -229,7 +229,7 @@ tiered（新书，runs/<book-id>/）        flat（四个既有工作目录，�
 | 同页同词多处必须记 `occ`，认不出就**禁用一键采纳** | `audit` 的 `pos` 是 book.md 偏移，回填在 OCR 目录里做，中间隔着合段/删页眉/裁图区——对不上。可用的是候选自带 `ctx`，且**锚点固定在第 20 字符**（不能用 `find`，ctx 里可能有第二个同词）。认不出实例就标 `need_line_confirm`，界面禁用 A/B 并拦住快捷键：猜错位置比不给建议糟得多 |
 | 换书用 `--new-run` 表达「这是另一本书」 | `--force` 与 `--new-run` 行为相同（作废重跑）但语义不同：前者是「产物旧了重做」，后者是「PDF 换成另一本，上一本结论全不适用」，会在 `manifest.input_history` 留痕。半年后看目录才知道它曾经住过另一本书 |
 | audit 候选**按上下文定位到具体实例** | 同页出现多处同一个错词时，旧代码取「第一个含该词的行」再改「行内第一次出现」，于是第二条候选指向前一个实例——裁决是 B（整行覆盖），回填时改坏本该保留的那一处。现在用候选自带 `ctx`（命中点前 20 字 + 后 18 字，锚点固定在第 20 字符）与每处实例的等长窗口比相似度，最高分领先 `INSTANCE_MARGIN` 且过 `INSTANCE_MIN_SCORE` 才采信；认不出就降级成 `?` + L3 |
-| WebUI 后端用**纯标准库**，不引 FastAPI | OCR 要跑在已装好 GPU 依赖的解释器上（`E:/ocr-venv`）。为了一个本地界面让用户再动那套环境，代价远大于收益；单用户工具只需要一个线程化 HTTP server + SSE |
+| WebUI 后端用**纯标准库**，不引 FastAPI | OCR 要跑在已装好 OCR/GPU 依赖的 Python 解释器或便携包内置运行时上。为了一个本地界面让用户再动那套环境，代价远大于收益；单用户工具只需要一个线程化 HTTP server + SSE |
 | 前端**零构建**（原生 ES module） | 无 npm/无 CDN/可离线，`bookflow.py ui` 一条命令就能起完整界面。代价是没有组件生态——对这个规模的界面不值得 |
 | 回填**必须** `confirm: true` + 先干跑 | 回填会原地覆写页级 JSON，一次误点不可逆。界面强制走「预览 → 确认 → 执行」，且预览复用 `apply_decisions.plan()`，不重写判定逻辑 |
 | 阶段入口按**现在点下去会不会失败**给，不按「跑过没有」给 | 两个实测：所有未跑阶段原来连按钮都没有（死行）；而「有产物」并不等于「还能重跑」——四本书的 `render` 都是 `ok` 但源 PDF 已不在本机，hegel 的 `verify` 是 `ok` 但 `ocr_text` 里一页 JSON 都没有。判据统一成 `stage_runnable()`，跑不了的把理由写在行内 |
