@@ -34,12 +34,12 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
   "version": "bookflow-webui/1",
   "cwd": "E:\\workspace\\bookflow",
   "presets": [
-    {"id": "scan", "name": "古籍与纯扫描本", "description": "无文字层，全程 OCR，形近字只出候选",
+    {"id": "scan", "name": "扫描本", "description": "没有可用文字层，全程 OCR；形近字只出候选不自动改", "builtin": true,
      "params": {"text_layer": "off", "conservative_fix": true, "clean_typography": true, "mineru_ocr_mode": "auto", "no_layout": false}},
-    {"id": "modern", "name": "现代学术排版", "description": "文字层可用，抽出来与 OCR 对账",
-     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_ocr_mode": "terms", "no_layout": false}},
-    {"id": "sample", "name": "前 20 页极速打样", "description": "只渲染前 20 页，几分钟出样书",
-     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_ocr_mode": "terms", "no_layout": false, "limit_pages": 20}}
+    {"id": "modern", "name": "带文字层书籍", "description": "文字层可用：抽出来与 OCR 交叉验证，正文用文字层", "builtin": true,
+     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_ocr_mode": "auto", "no_layout": false}},
+    {"id": "sample", "name": "前 20 页极速打样", "description": "只渲染前 20 页，几分钟出一本样书给排版预览", "builtin": true,
+     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_ocr_mode": "auto", "no_layout": false, "limit_pages": 20}}
   ],
   "runs": [
     {
@@ -76,6 +76,13 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
   前端必须给每一行都画操作入口，并把 `why_not` **写在行内**（只放 tooltip 等于没写）。
 - `pending_decisions`：`decisions.json` 里未失效（排除 `status == "invalid"`）且 `verdict == "?"` 的条数（同源 `is_active_pending`）；没有裁决表时为 0。
 - `total_decisions`：`decisions.json` 总条数；没有裁决表时为 0。
+
+### GET /api/presets · POST /api/presets · DELETE /api/presets/{id}
+管理内置方案与用户自定义命名方案（持久化于 `<data_root>/presets.json`）：
+- `GET /api/presets`：返回 `{"presets": [...]}`（内置项 `builtin: true`，自定义项 `builtin: false`）。
+- `POST /api/presets`：传入 `{"name": "方案名", "description": "可选说明", "params": {...}}`（可选 `id`，留空自动生成 `custom-xxxxxx`）；校验参数合法性并原子写盘，返回 `{"preset": {...}, "presets": [...]}`（非法参数或试图覆盖内置 ID 返回 `400`）。
+- `DELETE /api/presets/{id}`：删除指定自定义方案，返回 `{"deleted": "<id>", "presets": [...]}`（内置方案返回 `400`，不存在返回 `404`）。
+- `POST /api/runs` 的 `preset` 字段支持 `"scan"` / `"modern"` / `"sample"` / `"custom"` 及任意已保存自定义方案 ID。
 
 ### GET /api/version
 返回应用版本、当前数据根、代码根、数据目录模式与上传上限：
@@ -120,7 +127,7 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
 
 - `book_id` 支持中文/Unicode 字母数字与 `._-`（`runs.is_valid_id()`），禁止首尾点、空格、路径分隔符、Windows 非法字符与保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）；`pdf_path` 可以是 `upload_id` 生成的路径，也可以是绝对路径。
 - `params.ocr_engine` 支持 `auto` / `mineru` / `rapidocr`（非法值返回 `400`），重跑阶段自动从 `manifest.params` 恢复。
-- `params.mineru_ocr_mode` 支持 `terms`（默认，有文字层核对时仅对术语页跑 MinerU 视觉 OCR）/ `ocr` / `auto`（非法值返回 `400`）。
+- `params.mineru_ocr_mode` 支持 `auto`（默认，沿用 MinerU 默认行为）/ `ocr` / `terms`（非法值返回 `400`）。
 - `params.clean_typography` 为布尔值（默认 `true`，无损中文排版清洗；传 `false` 时命令行附加 `--no-clean-typography`）。
 - `stages`：默认 `["all"]`；也可以传子集如 `["render","ocr","md"]` 逐段跑。
 - 返回 `{"run_id": "lacan", "job_id": "job-1", "resolved": {"text_layer":"verify", ...}}`

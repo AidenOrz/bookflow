@@ -1067,6 +1067,39 @@ class TestRunsSummaryCacheAndLayoutRunnable(_TmpCase):
         self.assertFalse(ok_e)
         self.assertIn("修复", why_e)
 
+    def test_text_layer_off_shows_9_of_9_not_8_of_9(self):
+        """历史与新跑的 --text-layer off 全流程完成后必须显示 9/9，未跑下游时仍为 missing。"""
+        runs.clear_summary_cache()
+        done_root = self.run_root("tl-off-done")
+        mf.set_params(done_root, text_layer="off", ocr_engine="mineru")
+        for s, st in (
+            ("render", "ok"), ("ocr", "ok"), ("repair", "skipped"),
+            ("layout", "skipped"), ("md", "ok"), ("verify", "skipped"),
+            ("audit", "ok"), ("epub", "ok"),
+        ):
+            mf.set_stage(done_root, s, st)
+        sm = runs.summary("tl-off-done", repo=self.d)
+        self.assertEqual(sm["progress"]["done"], 9)
+        self.assertEqual(sm["progress"]["total"], 9)
+        self.assertEqual(sm["progress"]["percent"], 100.0)
+        tl = [x for x in sm["stages"] if x["stage"] == "textlayer"][0]
+        self.assertEqual(tl["status"], "skipped")
+        self.assertIn("--text-layer off", tl["detail"])
+
+        # 负向反例：仅有 params.text_layer="off" 但尚未跑到 ocr/下游时，textlayer 仍为 missing
+        early_root = self.run_root("tl-off-early")
+        mf.set_params(early_root, text_layer="off")
+        mf.set_stage(early_root, "render", "ok")
+        sm_early = runs.summary("tl-off-early", repo=self.d)
+        tl_early = [x for x in sm_early["stages"] if x["stage"] == "textlayer"][0]
+        self.assertEqual(tl_early["status"], "missing")
+        self.assertEqual(sm_early["progress"]["done"], 1)
+
+        # 确认 bookflow.py 源代码中 all 阶段 text_layer == "off" 已补写 skipped
+        with open(os.path.join(ROOT, "bookflow.py"), encoding="utf-8") as f:
+            bf_src = f.read()
+        self.assertIn('stage_manifest.note(a.work, "textlayer", "skipped", detail="--text-layer off")', bf_src)
+
 
 if __name__ == "__main__":
     unittest.main()

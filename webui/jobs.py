@@ -12,6 +12,7 @@ ROOT = os.path.dirname(HERE)
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+import jsonio  # noqa: E402
 import paths  # noqa: E402
 import runs   # noqa: E402
 from bookflow_lib.env import inject_bundled_runtime_path  # noqa: E402
@@ -23,19 +24,41 @@ LOG_KEEP = 4000
 SSE_REPLAY = 200
 
 PRESETS = [
-    {"id": "scan", "name": "古籍与纯扫描本",
+    {"id": "scan", "name": "扫描本",
      "description": "没有可用文字层，全程 OCR；形近字只出候选不自动改",
      "params": {"text_layer": "off", "conservative_fix": True, "clean_typography": True,
                 "mineru_ocr_mode": "auto", "no_layout": False}},
-    {"id": "modern", "name": "现代学术排版",
+    {"id": "modern", "name": "带文字层书籍",
      "description": "文字层可用：抽出来与 OCR 交叉验证，正文用文字层",
      "params": {"text_layer": "verify", "conservative_fix": False, "clean_typography": True,
-                "mineru_ocr_mode": "terms", "no_layout": False}},
+                "mineru_ocr_mode": "auto", "no_layout": False}},
     {"id": "sample", "name": "前 20 页极速打样",
      "description": "只渲染前 20 页，几分钟出一本样书给排版预览",
      "params": {"text_layer": "verify", "conservative_fix": False, "clean_typography": True,
-                "mineru_ocr_mode": "terms", "no_layout": False, "limit_pages": 20}},
+                "mineru_ocr_mode": "auto", "no_layout": False, "limit_pages": 20}},
 ]
+
+BUILTIN_PRESET_IDS = frozenset({"scan", "modern", "sample", "custom"})
+_CUSTOM_PRESET_BASE = {
+    "id": "custom",
+    "name": "自定义",
+    "description": "自由组合文字层、保守修改、版面还原与高级参数",
+    "builtin": False,
+    "params": {
+        "text_layer": "off",
+        "conservative_fix": False,
+        "clean_typography": True,
+        "mineru_ocr_mode": "auto",
+        "no_layout": False,
+    },
+}
+_PRESETS_LOCK = threading.Lock()
+_RE_PRESET_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+_ALLOWED_PRESET_PARAM_KEYS = (
+    "ocr_engine", "mineru_ocr_mode", "text_layer", "conservative_fix",
+    "clean_typography", "no_layout", "dpi", "device", "model",
+    "limit_pages", "procs", "toc_depth",
+)
 
 RUNNABLE = ("all", "render", "textlayer", "ocr", "ocr2", "repair", "layout", "md",
             "verify", "audit", "disagree", "decisions", "epub")
@@ -300,11 +323,203 @@ def _now():
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def preset_of(pid):
+def _presets_path(data_root=None):
+    base = data_root or _server_attr("ROOT", ROOT)
+    return os.path.join(base, "presets.json")
+
+
+def _normalize_preset_params(raw_params):
+    if raw_params is None:
+        raw_params = {}
+    if not isinstance(raw_params, dict):
+        raise ValueError("params 必须是对象")
+    out = {}
+    for k in _ALLOWED_PRESET_PARAM_KEYS:
+        if k not in raw_params or raw_params[k] is None or raw_params[k] == "":
+            continue
+        v = raw_params[k]
+        if k in ("conservative_fix", "clean_typography", "no_layout"):
+            out[k] = bool(v)
+        elif k == "ocr_engine":
+            sv = str(v).strip()
+            if sv not in ("auto", "mineru", "rapidocr"):
+                raise ValueError("不支持的 ocr_engine：%r" % (sv,))
+            out[k] = sv
+        elif k == "mineru_ocr_mode":
+            sv = str(v).strip()
+            if sv not in ("auto", "terms", "ocr"):
+                raise ValueError("不支持的 mineru_ocr_mode：%r" % (sv,))
+            out[k] = sv
+        elif k == "text_layer":
+            sv = str(v).strip()
+            if sv not in ("off", "verify", "only"):
+                raise ValueError("不支持的 text_layer：%r" % (sv,))
+            out[k] = sv
+        elif k == "device":
+            sv = str(v).strip()
+            if sv not in ("auto", "cpu", "dml", "cuda"):
+                raise ValueError("不支持的 device：%r" % (sv,))
+            out[k] = sv
+        elif k == "model":
+            sv = str(v).strip()
+            if sv not in ("small", "medium", "server"):
+                raise ValueError("不支持的 model：%r" % (sv,))
+            out[k] = sv
+        elif k == "dpi":
+            try:
+                iv = int(v)
+            except (TypeError, ValueError):
+                raise ValueError("dpi 必须是 72-600 的整数")
+            if iv < 72 or iv > 600:
+                raise ValueError("dpi 必须是 72-600 的整数")
+            out[k] = iv
+        elif k == "limit_pages":
+            try:
+                iv = int(v)
+            except (TypeError, ValueError):
+                raise ValueError("limit_pages 必须是正整数")
+            if iv <= 0:
+                continue
+            out[k] = iv
+        elif k == "procs":
+            try:
+                iv = int(v)
+            except (TypeError, ValueError):
+                raise ValueError("procs 必须是 1-64 的整数")
+            if iv < 1 or iv > 64:
+                raise ValueError("procs 必须是 1-64 的整数")
+            out[k] = iv
+        elif k == "toc_depth":
+            try:
+                iv = int(v)
+            except (TypeError, ValueError):
+                raise ValueError("toc_depth 必须是 1-6 的整数")
+            if iv < 1 or iv > 6:
+                raise ValueError("toc_depth 必须是 1-6 的整数")
+            out[k] = iv
+    return out
+
+
+def _read_custom_presets(data_root=None):
+    fp = _presets_path(data_root)
+    if not os.path.isfile(fp):
+        return []
+    try:
+        raw = jsonio.read(fp)
+    except (ValueError, OSError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    items = []
+    seen = set(BUILTIN_PRESET_IDS)
+    for it in raw:
+        if not isinstance(it, dict):
+            continue
+        pid = str(it.get("id") or "").strip()
+        name = str(it.get("name") or "").strip()
+        if not pid or not name or pid in seen or not _RE_PRESET_ID.match(pid):
+            continue
+        try:
+            params = _normalize_preset_params(it.get("params") or {})
+        except ValueError:
+            continue
+        seen.add(pid)
+        items.append({
+            "id": pid,
+            "name": name[:40],
+            "description": str(it.get("description") or "").strip()[:200],
+            "builtin": False,
+            "params": params,
+        })
+    return items
+
+
+def all_presets(data_root=None):
+    """返回内置预设（builtin=True）+ <data_root>/presets.json 中的自定义预设（builtin=False）。"""
+    out = [
+        {"id": p["id"], "name": p["name"], "description": p["description"],
+         "builtin": True, "params": dict(p["params"])}
+        for p in PRESETS
+    ]
+    out.extend(_read_custom_presets(data_root))
+    return out
+
+
+def preset_of(pid, data_root=None):
     for p in PRESETS:
         if p["id"] == pid:
             return p
+    if pid == "custom":
+        return {"id": _CUSTOM_PRESET_BASE["id"],
+                "name": _CUSTOM_PRESET_BASE["name"],
+                "description": _CUSTOM_PRESET_BASE["description"],
+                "builtin": False,
+                "params": dict(_CUSTOM_PRESET_BASE["params"])}
+    for p in _read_custom_presets(data_root):
+        if p["id"] == pid:
+            return p
     return None
+
+
+def save_custom_preset(data_root, body):
+    """校验并原子保存一个自定义命名方案至 <data_root>/presets.json。"""
+    import uuid
+
+    if not isinstance(body, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    name = str(body.get("name") or "").strip()
+    if not name:
+        raise ValueError("方案名称不能为空")
+    if len(name) > 40:
+        raise ValueError("方案名称不能超过 40 个字符")
+    desc = str(body.get("description") or "").strip()
+    if len(desc) > 200:
+        raise ValueError("方案说明不能超过 200 个字符")
+    pid = str(body.get("id") or "").strip().lower()
+    if not pid:
+        pid = "custom-" + uuid.uuid4().hex[:6]
+    if pid in BUILTIN_PRESET_IDS:
+        raise ValueError("不能覆盖内置方案 ID：%s" % pid)
+    if not _RE_PRESET_ID.match(pid):
+        raise ValueError("方案 ID 仅支持小写字母、数字、连字符和下划线：%r" % (pid,))
+    params = _normalize_preset_params(body.get("params") or {})
+    entry = {
+        "id": pid,
+        "name": name,
+        "description": desc,
+        "builtin": False,
+        "params": params,
+    }
+    with _PRESETS_LOCK:
+        items = _read_custom_presets(data_root)
+        replaced = False
+        for i, it in enumerate(items):
+            if it["id"] == pid:
+                items[i] = entry
+                replaced = True
+                break
+        if not replaced:
+            items.append(entry)
+        base = data_root or _server_attr("ROOT", ROOT)
+        os.makedirs(base, exist_ok=True)
+        jsonio.write(_presets_path(base), items, indent=1)
+    return entry
+
+
+def delete_custom_preset(data_root, preset_id):
+    """删除自定义方案。尝试删除内置方案抛 ValueError；不存在返回 False。"""
+    pid = str(preset_id or "").strip().lower()
+    if pid in BUILTIN_PRESET_IDS:
+        raise ValueError("不能删除内置方案：%s" % pid)
+    with _PRESETS_LOCK:
+        items = _read_custom_presets(data_root)
+        kept = [it for it in items if it["id"] != pid]
+        if len(kept) == len(items):
+            return False
+        base = data_root or _server_attr("ROOT", ROOT)
+        os.makedirs(base, exist_ok=True)
+        jsonio.write(_presets_path(base), kept, indent=1)
+    return True
 
 
 def record_command(run_id, argv, stages, job_id=""):

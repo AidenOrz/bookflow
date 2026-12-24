@@ -1221,6 +1221,10 @@ def resolve_params(preset_id, explicit):
     for k, v in (explicit or {}).items():
         if v is not None:
             out[k] = v
+    tl = out.get("text_layer")
+    if tl not in (None, ""):
+        if tl not in ("off", "verify", "only"):
+            raise ValueError("不支持的 text_layer：%r（仅支持 off / verify / only）" % (tl,))
     eng = out.get("ocr_engine")
     if eng not in (None, ""):
         if eng not in ("auto", "mineru", "rapidocr"):

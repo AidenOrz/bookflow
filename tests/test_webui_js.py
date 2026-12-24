@@ -48,6 +48,7 @@ import { padPageName } from %(galleryMod)s;
 import { taskHash } from %(outputMod)s;
 import { stageMetaParts, computeHeadProgress, proofreadTimelineInfo, createLogBatcher } from %(progressMod)s;
 import { cssPropName } from %(uiMod)s;
+import { mineruAvailabilityState, normalizeCustomPresetPayload } from %(newMod)s;
 import { pruneSubmittedLocal } from %(mod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
@@ -118,7 +119,16 @@ const out = {
       cancelCount: cancelCount,
       pendingAfterReset: batcher.pendingCount(),
     };
-  })()
+  })(),
+  newPresetCheck: {
+    muUnknown: mineruAvailabilityState(null),
+    muReady: mineruAvailabilityState({ items: [{ name: "mineru", ok: true, path: "D:/mineru.exe" }] }),
+    muMissing: mineruAvailabilityState({ items: [{ name: "mineru", ok: false, fix: "请配置 MinerU" }] }),
+    normEmpty: normalizeCustomPresetPayload("   ", "", {}),
+    normOk: normalizeCustomPresetPayload(" 我的方案 ", " 说明 ", {
+      ocr_engine: "mineru", mineru_ocr_mode: "auto", text_layer: "off", bad_key: 123, dpi: 300
+    }),
+  }
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -161,6 +171,7 @@ def _probe():
             "outputMod": _js_url(OUTPUT_JS),
             "progressMod": _js_url(PROGRESS_JS),
             "uiMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "ui.js")),
+            "newMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "new.js")),
             "cssPropsJs": json.dumps(["paddingLeft", "marginTop", "--pr-grid-img-h", "minHeight"], ensure_ascii=False),
             "stripJs": json.dumps([
                 "小王", "agent:claude", "人:小王", "human:x", "人:agent:claude",
@@ -687,6 +698,29 @@ class TestGridSizePrefs(unittest.TestCase):
             pg_src = f.read()
         catch_idx = pg_src.index("连执行记录都查不到（404）")
         self.assertIn("closeStreamSafely();", pg_src[catch_idx:catch_idx + 260])
+
+    def test_new_task_mineru_default_and_custom_preset_helpers(self):
+        """验证 MinerU 状态判定、自定义方案归一化及去掉「术语页视觉 OCR（推荐）」文案。"""
+        got = _probe()["newPresetCheck"]
+        self.assertEqual(got["muUnknown"]["status"], "unknown")
+        self.assertEqual(got["muReady"], {"status": "ready", "ok": True, "path": "D:/mineru.exe", "hint": ""})
+        self.assertEqual(got["muMissing"]["status"], "missing")
+        self.assertFalse(got["muMissing"]["ok"])
+        self.assertFalse(got["normEmpty"]["ok"])
+        self.assertTrue(got["normOk"]["ok"])
+        self.assertEqual(got["normOk"]["payload"]["name"], "我的方案")
+        self.assertNotIn("bad_key", got["normOk"]["payload"]["params"])
+        self.assertEqual(got["normOk"]["payload"]["params"]["ocr_engine"], "mineru")
+        self.assertEqual(got["normOk"]["payload"]["params"]["mineru_ocr_mode"], "auto")
+
+        for rel in ("new.js", "params.js"):
+            with open(os.path.join(ROOT, "webui", "static", "js", rel), encoding="utf-8") as f:
+                src = f.read()
+            self.assertNotIn("术语页视觉 OCR（推荐）", src, f"{rel} 不应再将术语页视觉 OCR 标为推荐")
+        with open(os.path.join(ROOT, "webui", "static", "js", "new.js"), encoding="utf-8") as f:
+            new_src = f.read()
+        self.assertIn('ocrEngine: "mineru"', new_src)
+        self.assertIn('mineruOcrMode: "auto"', new_src)
 
 
 if __name__ == "__main__":

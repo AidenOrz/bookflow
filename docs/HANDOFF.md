@@ -2,6 +2,20 @@
 
 更新时间：2026-12-23
 
+## 2026-12-24：修复 `--text-layer off` 显示 8/9 阶段、重命名方案、默认 MinerU 与自定义方案持久化
+
+- **修复 `--text-layer off` 全流程跑完仍显示 `8/9` 阶段（`bookflow.py`、`runs.py`）**：
+  - `bookflow.py` 在 `all` 阶段 `a.text_layer == "off"` 分支补记 `stage_manifest.note(a.work, "textlayer", "skipped", detail="--text-layer off")`；
+  - `runs.stage_list()` 对历史 `manifest.json`（`params.text_layer == "off"` 且缺 `stages.textlayer`、同时下游 `ocr/md/audit/epub` 已有终态）自动推断 `textlayer` 为 `skipped`，`runs/领导权与社会主义的策略_走向激进民主政治-拉克劳` 实测恢复 `9/9（100.0%）`。
+- **方案重命名与 MinerU 默认调整（`webui/jobs.py`、`webui/static/js/params.js`、`webui/static/js/new.js`）**：
+  - 内置方案名更新为「扫描本」「带文字层书籍」（保留「前 20 页极速打样」）；
+  - `mineru_ocr_mode` 默认由 `terms` 改为 `auto`（保留「术语页视觉 OCR」选项但去掉「（推荐）」）；
+  - 新建任务 OCR 引擎默认选中 `mineru`；未检测到可用 MinerU 时展示醒目提示与「切回 RapidOCR」「改为自动选择」按钮，点「开始处理」时弹窗确认自动回退 `auto`。
+- **自定义方案持久化与 UI（`webui/jobs.py`、`webui/views.py`、`webui/server.py`、`webui/static/js/api.js`、`webui/static/js/new.js`、`webui/static/css/view-new.css`）**：
+  - 新增 `GET /api/presets`、`POST /api/presets`、`DELETE /api/presets/{id}`，原子持久化至 `<data_root>/presets.json`（已加入 `.gitignore`），并在 `resolve_params()` 中支持 `"custom"` 与已保存自定义方案 ID；
+  - 新建任务方案区增加「自定义」自由配置卡片（内联展开文字层策略、保守修改、跳过版面还原）及「保存为方案」/ 删除功能。
+- **文档与测试**：同步 `webui/API.md`，并在 `tests/test_stage_run.py`、`tests/test_webui.py`、`tests/test_webui_js.py` 补齐回归测试。
+
 ## 2026-12-23（三续）：修复 `pyproject.toml` 安装入口、上传 `413` TCP RST 竞态与文档漂移
 
 - **`pyproject.toml` 平铺布局显式打包清单**：补齐 `[build-system]`、`[tool.setuptools]`（显式 4 个 `packages` 与 37 个 `py-modules`，屏蔽 `runs`/`input`/`promo`/`assets` 等非包目录）与 `[tool.setuptools.package-data]`（携带 `webui/static/**`），修复 `pip install .` 与 `pip install -e ".[layout,cpu]"` 报 `Multiple top-level packages discovered in a flat-layout`。

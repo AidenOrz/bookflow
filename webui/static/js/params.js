@@ -37,13 +37,14 @@ const VALUE_LABELS = {
     rapidocr: "RapidOCR（内置引擎）"
   },
   mineru_ocr_mode: {
-    terms: "术语页视觉 OCR（推荐）",
+    auto: "自动（MinerU 默认）",
     ocr: "全本视觉 OCR",
-    auto: "自动"
+    terms: "术语页视觉 OCR"
   },
   text_layer: {
     off: "完全不用文字层",
-    verify: "优先用文字层核对"
+    verify: "优先用文字层核对",
+    only: "仅用文字层（不跑 OCR）"
   },
   device: {
     auto: "自动选择",

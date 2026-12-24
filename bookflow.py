@@ -334,6 +334,8 @@ def main():
                 a.work, "textlayer",
                 lambda: stage_textlayer(a),
                 count_of=lambda _r: len(_page_jsons(paths.ocr_dir(a.work, "ocr_text"))) or None)
+        else:
+            stage_manifest.note(a.work, "textlayer", "skipped", detail="--text-layer off")
         mineru = a.ocr_engine == "mineru" and a.text_layer != "only"
         if a.text_layer == "only":
             print("  --text-layer only：跳过 ocr / repair（不跑识别）")
