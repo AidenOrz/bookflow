@@ -100,7 +100,7 @@ Bookflow 将「扫描件转精排书」拆分为相互解耦的阶段，每个�
    - 点击顶栏路径标签或运行 `Bookflow-CLI.bat doctor --json` 可随时查看实际 `data_root`。
 3. **大文件导入**：
    - 网页上传采用流式分块落盘，默认上限 **2048 MiB**（不会爆内存）。
-   - 超过 500 MiB 的高清扫描书建议在「新建任务」页直接填写 **本机 PDF 路径** 导入，速度更快。
+   - 超过 500 MiB 的高清扫描书建议在「新建任务」页切到 **「选择本机路径」** 导入（零拷贝、不复制文件、不受上传上限限制）。
 4. **首次 OCR 模型缓存**：
    - 若下载的是未预置模型的标准包（`bundle_models=false`），首次运行 OCR 时会自动联网下载一次模型到本地缓存，完成后可完全离线使用。
 
@@ -179,16 +179,78 @@ $py = ".\.venv\Scripts\python.exe"
 | `BOOKFLOW_MAX_UPLOAD_MB` | 网页上传 PDF 大小上限（MiB，默认 `2048`） | `4096` |
 | `TESSDATA_PREFIX` | 使用 Tesseract 作第二 OCR 引擎时的语言包目录 | `C:\tessdata` |
 
-### 如何启用可选引擎 MinerU
+## 可选与外部依赖安装与配置
 
-MinerU（v4.x，标准档识别 + 版面分析）与默认 RapidOCR 依赖冲突，需装在**独立的 Python 3.12 虚拟环境**（需 ≥6 GiB NVIDIA 显存）。未安装完全不影响默认 RapidOCR 正常出书。
+以下依赖多数为可选增强或仅在源码运行/双引擎校对时需要（便携包已内置 Python、Poppler、RapidOCR 与 DirectML）。完整清单、版本快照与阶段阻塞表见 [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md)。
 
-1. 在独立目录安装 MinerU 并确认 `mineru-kit.exe` 位置（例如 `E:\workspace\mineru\.venv\Scripts\mineru-kit.exe`）。
-2. 复制 `bookflow.env.example` 为 `bookflow.env`，取消注释并填入：
+### 1. MinerU（强烈推荐的高精度主 OCR + 版面引擎）
+
+MinerU（v4.x，standard 档识别 + 版面分析）自带 `onnxruntime-directml` 与 `llama.cpp`，与默认 RapidOCR 依赖冲突，需装在**独立的 Python 3.12 虚拟环境**（需 ≥6 GiB NVIDIA 显存；**6 GiB 显卡同时只跑一本**）。未安装完全不影响默认 RapidOCR 正常出书。
+
+1. 创建独立 venv 并安装 MinerU（国内推荐清华源，避免极慢镜像卡住）：
+   ```powershell
+   uv venv --python 3.12 E:\workspace\mineru\.venv
+   E:\workspace\mineru\.venv\Scripts\python.exe -m ensurepip --upgrade
+   E:\workspace\mineru\.venv\Scripts\python.exe -m pip install -U "mineru>=4.0,<5" -i https://pypi.tuna.tsinghua.edu.cn/simple
+   ```
+2. 下载并校验 `standard` 档模型（约 2 GB，国内推荐 `modelscope`）：
+   ```powershell
+   E:\workspace\mineru\.venv\Scripts\mineru-kit.exe models download --tier standard --source modelscope
+   E:\workspace\mineru\.venv\Scripts\mineru-kit.exe models verify --tier standard
+   ```
+3. 复制 `bookflow.env.example` 为 `bookflow.env`，取消注释并填入 `mineru-kit.exe` 实际路径：
    ```ini
    BOOKFLOW_MINERU_KIT=E:\workspace\mineru\.venv\Scripts\mineru-kit.exe
    ```
-3. 在工作台顶栏点 **刷新**（或运行 `doctor`），`mineru` 状态即会变为就绪（无需重启服务）。
+4. 在工作台顶栏点 **刷新**（或运行 `bookflow.py doctor`），`mineru` 状态即会变为就绪（无需重启服务）。
+
+### 2. Poppler（`pdftoppm` / `pdftotext` / `pdfinfo`）
+
+绿色便携包已内置，**无需手动安装**；源码运行必需（负责渲染页图、提取 PDF 文字层与元信息）。
+
+- **Windows**：下载 `poppler-windows` Release 解压，将 `Library\bin` 加入系统 `PATH`（或 `conda install -c conda-forge poppler`）。
+- **macOS**：`brew install poppler`
+- **Linux（Debian/Ubuntu）**：`sudo apt install poppler-utils`
+- **验证**：终端执行 `pdftoppm -v`，并在 `bookflow.py doctor` 中确认 `pdftoppm`、`pdftotext` 就绪。
+
+### 3. Windows 原生第二 OCR 引擎 `winocr`（双引擎交叉比对首选）
+
+`ocr2` / `disagree` 默认优先使用 Windows 10/11 系统自带的 WinRT OCR（零额外安装包，与 RapidOCR 异构）。若 `doctor` 提示未就绪：
+
+- **图形界面**：打开「Windows 设置 → 时间和语言 → 语言和区域 → 简体中文 → 语言选项」，安装 **光学字符识别（OCR）**。
+- **命令行**（管理员 PowerShell）：
+  ```powershell
+  Add-WindowsCapability -Online -Name "Language.OCR~~~zh-CN~0.0.1.0"
+  ```
+- 安装完成后在工作台点 **刷新** 或运行 `bookflow.py doctor` 复查。
+
+### 4. Tesseract 5（跨平台第二 OCR 备选引擎）
+
+用于 `ocr2` / `disagree` 交叉比对（Windows 上 `winocr` 就绪时可不装）。
+
+- **Windows**：`winget install UB-Mannheim.TesseractOCR`（将安装目录加入 `PATH`，或便携包放到 `runtime\tesseract\`），安装时勾选 `Chinese (Simplified)`；如需指定语言包目录，将 `chi_sim.traineddata` 放入该目录并在 `bookflow.env` 配置 `TESSDATA_PREFIX`。
+  > 语言包查找顺序：`--tessdata` > `TESSDATA_PREFIX` > `<venv>\tessdata` > `assets\tessdata` > 系统默认目录。
+- **macOS**：`brew install tesseract tesseract-lang`
+- **Linux（Debian/Ubuntu）**：`sudo apt install tesseract-ocr tesseract-ocr-chi-sim`
+- **验证**：执行 `tesseract --list-langs` 确认包含 `chi_sim`，且 `bookflow.py doctor` 显示 `tesseract` 就绪。
+
+### 5. ONNX Runtime 推理后端切换（DirectML GPU 加速 vs 纯 CPU）
+
+便携包已默认内置 `onnxruntime-directml`（无可用 GPU 时自动回退 CPU）。**源码环境**切换后端时，`onnxruntime` 与 `onnxruntime-directml` 不能混装，务必先卸载再装：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip uninstall -y onnxruntime onnxruntime-directml
+# 选其一：
+.\.venv\Scripts\python.exe -m pip install -e ".[layout,gpu-win]"   # Windows DirectML GPU 加速
+.\.venv\Scripts\python.exe -m pip install -e ".[layout,cpu]"       # 纯 CPU
+```
+
+运行 `bookflow.py doctor --json`，查看 `onnx_backend` 字段（`directml` / `cuda` / `cpu`）确认生效。
+
+### 6. `pypdf`（可选书签增强）与 `dict.txt`（离线词表后备）
+
+- **`pypdf`**：`pip install pypdf`，用于优先读取 PDF 书签与元信息；缺省时自动退回印刷目录页识别，**不影响出书**。
+- **`dict.txt`**：无法安装 `jieba` 的离线环境，可将 jieba 的 `dict.txt` 直接放到项目根目录，供 `audit` 与 `disagree` 阶段使用。
 
 ---
 
@@ -199,7 +261,7 @@ MinerU（v4.x，标准档识别 + 版面分析）与默认 RapidOCR 依赖冲突
 - **直接关闭浏览器窗口后，后台 OCR 进程还在跑吗？**
   在终端窗口按 `Ctrl+C` 或关闭服务窗口时，Bookflow 会自动通过 `kill_tree` 清理运行中的子进程树。若通过 `Bookflow.vbs` 无黑框启动，可在网页中点「中止」，或在任务管理器结束 `Bookflow` 对应的 `python.exe`。
 - **上传大 PDF 提示 `413` 超过上限？**
-  改用「新建任务」页的 **本机 PDF 路径** 导入（零拷贝、不占内存），或在 `bookflow.env` 调大 `BOOKFLOW_MAX_UPLOAD_MB`。
+  `413` 上限校验仍在生效：当前网页上传已改为流式分块落盘且默认上限提升至 **2048 MiB**（并已修复超限返回 `413` 时的连接复位竞态），普通扫描书直接上传即可。仅当单本超过 2048 MiB 或不想拷贝大文件时，改用「新建任务」页的 **「选择本机路径」** 导入（零拷贝、不受上传上限限制），或在 `bookflow.env` 调大 `BOOKFLOW_MAX_UPLOAD_MB`。
 - **为什么纯扫描书的 `verify` 显示不适用？**
   扫描书没有自带 PDF 文字层，无法做「文字层 vs OCR」比对，这不是故障；可在处理进度页使用 `ocr2 + disagree`（双引擎交叉比对）和 `audit`（形近字审核）生成校对清单。
 - **如何升级便携包且保留已有书籍？**
