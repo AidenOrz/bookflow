@@ -440,12 +440,18 @@ def _annotate_runnable(run_root, stages):
 
 def stage_list(run_root):
     """固定顺序的 9 个阶段 + 状态。有 manifest 就用 manifest，缺的再用推断补。"""
-    rec = mf.read(run_root).get("stages") or {}
+    doc = mf.read(run_root)
+    rec = doc.get("stages") or {}
+    params = doc.get("params") or {}
     if not rec:
         # 没有 manifest 的旧书：整份状态都是推断的，但仍然要知道「现在点了能不能跑」，
         # 否则界面上未跑阶段全是死按钮（这正是本次要修的第一条根因）。
         return _annotate_runnable(run_root, _infer_stages(run_root))
     inferred = {s["stage"]: s for s in _infer_stages(run_root)}
+    downstream_done = any(
+        (rec.get(ds) or {}).get("status") in ("ok", "degraded", "skipped")
+        for ds in ("ocr", "md", "audit", "epub")
+    )
     out = []
     for s in mf.STAGES:
         r = rec.get(s) or {}
@@ -459,6 +465,9 @@ def stage_list(run_root):
             out.append({"stage": s, "status": r.get("status"), "at": r.get("at") or "",
                         "count": cnt, "detail": r.get("reason") or "",
                         "elapsed": r.get("elapsed"), "inferred": False})
+        elif s == "textlayer" and params.get("text_layer") == "off" and downstream_done:
+            out.append({"stage": "textlayer", "status": "skipped", "at": "",
+                        "count": None, "detail": "--text-layer off", "inferred": True})
         else:
             g = dict(inferred.get(s) or {"stage": s, "status": "missing"})
             g["inferred"] = True

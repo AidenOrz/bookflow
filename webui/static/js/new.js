@@ -1,8 +1,8 @@
 // 新建任务页（#/new）—— 三步向导：来源 / 书目与方案 / 确认。
 // 契约见 webui/API.md（POST /api/upload、POST /api/runs）；设计见 docs/UI-DESIGN.md §4.2。
 // 第三步是确认闸门：把方案与高级参数合并后的**最终生效参数**逐项摊开给人核对。
-import { el, clear, fmt, toast, errorBar } from "./ui.js";
-import { uploadPdf, probeLocalPdf, createRun, describeError } from "./api.js";
+import { el, clear, fmt, toast, errorBar, openModal, confirmDialog } from "./ui.js";
+import { uploadPdf, probeLocalPdf, createRun, getDoctor, savePreset, deletePreset, describeError } from "./api.js";
 import { PARAM_ORDER, paramLabel, formatParamValue } from "./params.js";
 
 const STEP_TITLES = ["来源", "书目与方案", "确认"];
@@ -11,18 +11,54 @@ const STAGE_ALL_TEXT = "全部 9 个阶段：渲染 → 文字层 → OCR → �
 
 
 const PARAM_DESC = {
-  ocr_engine: "选择主 OCR 引擎：auto（默认，MinerU 就绪时新书全本优先用它）、mineru（高精识别+自带版面）、rapidocr（内置引擎）。",
+  ocr_engine: "选择主 OCR 引擎：mineru（默认，高精识别+自带版面）、auto（MinerU 就绪时优先，无则回退 RapidOCR）、rapidocr（内置引擎）。",
+  mineru_ocr_mode: "控制 MinerU 对 PDF 页面的识别策略，默认使用 MinerU 自动模式。",
   dpi: "页面渲染分辨率。常规扫描书设为 300 即可，低清晰度扫描件可降到 200 以提升速度。",
   device: "OCR 推理使用的计算设备；默认 auto，由系统自动选择可用设备。",
   model: "OCR 识别模型档位；中文印刷书默认推荐 small（兼顾速度与准确率），medium / server 仅作备选。",
   limit_pages: "只处理前若干页，适合快速打样；留空表示处理全书。",
-  text_layer: "off = 完全不用 PDF 文字层，全程 OCR 识别；verify = 优先抽取文字层并与 OCR 核对。",
+  text_layer: "off = 完全不用 PDF 文字层，全程 OCR 识别；verify = 优先抽取文字层并与 OCR 核对；only = 仅用文字层不跑 OCR。",
+  clean_typography: "默认开启：清理正文汉字间多余单空格、中文半角冒号/逗号/分号及混用括号。",
   conservative_fix: "开启时形近字只列为待校对候选，不自动改写正文。",
   no_layout: "开启后将跳过标题、段落、插图的版面还原，仅产出纯文本流。",
   procs: "并行处理的进程数，影响 CPU 占用与总用时。",
   toc_depth: "生成目录时保留到第几级标题。",
   force: "忽略已有的中间文件，全部重新处理。"
 };
+
+// 纯函数：提取 MinerU 可用状态（无 DOM 依赖，便于 Node 单测）。
+export function mineruAvailabilityState(doctorData) {
+  const items = (doctorData && Array.isArray(doctorData.items)) ? doctorData.items : [];
+  const mu = items.filter((x) => x && x.name === "mineru")[0] || null;
+  if (!mu) return { status: "unknown", ok: false, path: "", hint: "" };
+  if (mu.ok) return { status: "ready", ok: true, path: mu.path || "", hint: "" };
+  return {
+    status: "missing",
+    ok: false,
+    path: mu.path || "",
+    hint: mu.fix || "未检测到可用的 MinerU；如需启用请在根目录 bookflow.env 配置 BOOKFLOW_MINERU_KIT。"
+  };
+}
+
+// 纯函数：校验并归一化自定义方案保存请求体（无 DOM 依赖，便于 Node 单测）。
+export function normalizeCustomPresetPayload(name, description, params) {
+  const cleanName = String(name || "").trim();
+  if (!cleanName) return { ok: false, error: "请输入方案名称" };
+  if (cleanName.length > 40) return { ok: false, error: "方案名称不能超过 40 个字符" };
+  const cleanDesc = String(description || "").trim().slice(0, 200);
+  const src = (params && typeof params === "object") ? params : {};
+  const allow = [
+    "ocr_engine", "mineru_ocr_mode", "text_layer", "conservative_fix",
+    "clean_typography", "no_layout", "dpi", "device", "model",
+    "limit_pages", "procs", "toc_depth"
+  ];
+  const outParams = {};
+  for (let i = 0; i < allow.length; i++) {
+    const k = allow[i];
+    if (src[k] !== undefined && src[k] !== null && src[k] !== "") outParams[k] = src[k];
+  }
+  return { ok: true, payload: { name: cleanName, description: cleanDesc, params: outParams } };
+}
 
 
 // book_id：支持中文/Unicode 字母数字、下划线与连字符；与后端 runs.is_valid_id() / _sanitize_id() 同口径。
@@ -58,8 +94,17 @@ function field(labelText, control, hintText) {
 
 export function mount(ctx) {
   const state0 = ctx.store.state || {};
-  const presets = Array.isArray(state0.presets) ? state0.presets : [];
+  let presets = Array.isArray(state0.presets) ? state0.presets.slice() : [];
   const root = el("div", { class: "view view-new" });
+
+  const CUSTOM_PRESET_CARD = {
+    id: "custom",
+    name: "自定义",
+    description: "自由组合文字层、保守修改、版面还原与高级参数",
+    builtin: false,
+    isVirtualCustom: true,
+    params: {}
+  };
 
   const draft = {
     step: 1,
@@ -71,9 +116,14 @@ export function mount(ctx) {
     bookIdTouched: false,
     author: "",
     publisher: "",
-    presetId: presets.length ? presets[0].id : "",
+    presetId: presets.length ? presets[0].id : "custom",
+    custom: {
+      textLayer: "off",
+      conservativeFix: false,
+      noLayout: false
+    },
     adv: {
-      ocrEngine: "auto", mineruOcrMode: "terms", cleanTypography: true,
+      ocrEngine: "mineru", mineruOcrMode: "auto", cleanTypography: true,
       dpi: "300", device: "auto", model: "small", limitPages: ""
     },
     // 书名与上传编号都没有可用字符时的兜底标识。
@@ -93,6 +143,7 @@ export function mount(ctx) {
   syncLimitFromPreset();
 
   function currentPreset() {
+    if (draft.presetId === "custom") return CUSTOM_PRESET_CARD;
     for (let i = 0; i < presets.length; i++) if (presets[i].id === draft.presetId) return presets[i];
     return null;
   }
@@ -107,11 +158,17 @@ export function mount(ctx) {
     const ok = Object.keys(base);
     for (let i = 0; i < ok.length; i++) out[ok[i]] = base[ok[i]];
 
+    if (draft.presetId === "custom") {
+      out.text_layer = draft.custom.textLayer || "off";
+      out.conservative_fix = !!draft.custom.conservativeFix;
+      out.no_layout = !!draft.custom.noLayout;
+    }
+
     const dpiRaw = String(draft.adv.dpi === undefined || draft.adv.dpi === null ? "" : draft.adv.dpi).trim();
     const dpiOk = /^[0-9]+$/.test(dpiRaw) && Number(dpiRaw) >= 72 && Number(dpiRaw) <= 600;
     dpiAdjusted = dpiRaw !== "" && !dpiOk;
-    out.ocr_engine = draft.adv.ocrEngine || "auto";
-    out.mineru_ocr_mode = draft.adv.mineruOcrMode || (base.mineru_ocr_mode || "terms");
+    out.ocr_engine = draft.adv.ocrEngine || "mineru";
+    out.mineru_ocr_mode = draft.adv.mineruOcrMode || (base.mineru_ocr_mode || "auto");
     out.clean_typography = draft.adv.cleanTypography !== false;
     out.dpi = dpiOk ? Number(dpiRaw) : 300;
     out.device = draft.adv.device || "auto";
@@ -509,20 +566,153 @@ export function mount(ctx) {
   const presetGrid = el("div", { class: "nw-presets" });
   const presetError = el("div", { class: "nw-inline-error", hidden: true });
 
+  // --- 自定义策略面板（仅选中「自定义」卡片时展开） ---
+  const customTextLayerSelect = el("select", {
+    class: "select",
+    onchange: (ev) => { draft.custom.textLayer = ev.target.value; }
+  }, [
+    ["off", "完全不用文字层（全程 OCR）"],
+    ["verify", "优先用文字层核对"],
+    ["only", "仅用文字层（不跑 OCR）"]
+  ].map(([v, lbl]) => el("option", { value: v, selected: draft.custom.textLayer === v }, lbl)));
+  const customConservativeInput = el("input", {
+    type: "checkbox",
+    checked: !!draft.custom.conservativeFix,
+    onchange: (ev) => { draft.custom.conservativeFix = !!ev.target.checked; }
+  });
+  const customNoLayoutInput = el("input", {
+    type: "checkbox",
+    checked: !!draft.custom.noLayout,
+    onchange: (ev) => { draft.custom.noLayout = !!ev.target.checked; }
+  });
+  const customBox = el("div", { class: "nw-custom-box", hidden: true },
+    el("div", { class: "nw-adv-grid" },
+      field("文字层策略", customTextLayerSelect, "决定是否抽取并核对 PDF 自带文字层"),
+      el("label", { class: "field" },
+        el("span", { class: "field-label", text: "保守修改" }),
+        el("label", { class: "nw-check-row" },
+          customConservativeInput,
+          el("span", { text: "形近字仅出候选，不自动改写正文" })
+        )
+      ),
+      el("label", { class: "field" },
+        el("span", { class: "field-label", text: "跳过版面还原" }),
+        el("label", { class: "nw-check-row" },
+          customNoLayoutInput,
+          el("span", { text: "跳过标题/段落/插图版面分析" })
+        )
+      )
+    )
+  );
+
+  function syncPresetsIntoStore(nextList) {
+    presets = Array.isArray(nextList) ? nextList.slice() : [];
+    if (ctx.store.state) ctx.store.state.presets = presets.slice();
+  }
+
+  function applyControlsFromDraft() {
+    ocrEngineSelect.value = draft.adv.ocrEngine || "mineru";
+    mineruModeSelect.value = draft.adv.mineruOcrMode || "auto";
+    cleanTypoInput.checked = draft.adv.cleanTypography !== false;
+    dpiInput.value = draft.adv.dpi;
+    deviceSelect.value = draft.adv.device || "auto";
+    modelSelect.value = draft.adv.model || "small";
+    limitInput.value = draft.adv.limitPages;
+    customTextLayerSelect.value = draft.custom.textLayer || "off";
+    customConservativeInput.checked = !!draft.custom.conservativeFix;
+    customNoLayoutInput.checked = !!draft.custom.noLayout;
+  }
+
+  async function doDeletePreset(p) {
+    const ok = await confirmDialog({
+      title: "删除自定义方案",
+      message: "确定删除方案「" + (p.name || p.id) + "」吗？删除后无法恢复。",
+      confirmText: "删除",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!ok || !ctx.alive()) return;
+    try {
+      const res = await deletePreset(p.id);
+      if (!ctx.alive()) return;
+      syncPresetsIntoStore(res.presets);
+      if (draft.presetId === p.id) {
+        draft.presetId = presets.length ? presets[0].id : "custom";
+      }
+      renderPresets();
+      toast("已删除方案：" + (p.name || p.id), "success");
+    } catch (err) {
+      if (ctx.alive()) toast("删除失败：" + describeError(err), "error", 8000);
+    }
+  }
+
+  function openSavePresetModal() {
+    const nameInput = el("input", {
+      class: "input", type: "text", maxlength: "40",
+      placeholder: "例如：法文哲学扫描本"
+    });
+    const descInput = el("input", {
+      class: "input", type: "text", maxlength: "200",
+      placeholder: "可选：说明适用场景"
+    });
+    const errBox = el("div", { class: "nw-inline-error", hidden: true });
+    const modalBody = el("div", { style: { display: "flex", flexDirection: "column", gap: "12px" } },
+      field("方案名称（必填）", nameInput, "保存当前已选方案、OCR 引擎与高级参数"),
+      field("说明", descInput, "可留空"),
+      errBox
+    );
+    const modal = openModal({
+      title: "保存为自定义方案",
+      body: modalBody,
+      width: 480,
+      actions: [
+        { label: "取消", kind: "ghost" },
+        {
+          label: "保存方案",
+          kind: "primary",
+          onClick: async () => {
+            const norm = normalizeCustomPresetPayload(nameInput.value, descInput.value, effectiveParams());
+            if (!norm.ok) {
+              clear(errBox).appendChild(errorBar(norm.error));
+              errBox.hidden = false;
+              nameInput.focus();
+              return false;
+            }
+            errBox.hidden = true;
+            try {
+              const res = await savePreset(norm.payload);
+              if (!ctx.alive()) return true;
+              syncPresetsIntoStore(res.presets);
+              if (res.preset && res.preset.id) draft.presetId = res.preset.id;
+              renderPresets();
+              toast("已保存方案：" + norm.payload.name, "success");
+              return true;
+            } catch (err) {
+              if (!ctx.alive()) return true;
+              clear(errBox).appendChild(errorBar(describeError(err)));
+              errBox.hidden = false;
+              return false;
+            }
+          }
+        }
+      ]
+    });
+    return modal;
+  }
+
   function renderPresets() {
     clear(presetGrid);
-    if (!presets.length) {
-      clear(presetError).appendChild(errorBar("未加载到任何处理方案，请刷新页面或检查服务是否正常。"));
-      presetError.hidden = false;
-      return;
-    }
+    const cards = presets.concat([CUSTOM_PRESET_CARD]);
     presetError.hidden = true;
-    presets.forEach((p) => {
+    cards.forEach((p) => {
       const active = p.id === draft.presetId;
+      const isSavedCustom = !p.builtin && !p.isVirtualCustom;
       const params = p.params || {};
       const keys = Object.keys(params);
       const paramBox = el("div", { class: "nw-preset-params" });
-      if (!keys.length) {
+      if (p.isVirtualCustom) {
+        paramBox.appendChild(el("span", { class: "faint xs", text: "选中后可自由设置文字层、保守修改与版面还原" }));
+      } else if (!keys.length) {
         paramBox.appendChild(el("span", { class: "faint xs", text: "（使用默认参数）" }));
       } else {
         keys.forEach((k) => {
@@ -532,6 +722,16 @@ export function mount(ctx) {
           ));
         });
       }
+      const delBtn = isSavedCustom
+        ? el("button", {
+            class: "btn btn-sm btn-ghost nw-preset-del", type: "button",
+            title: "删除自定义方案",
+            onclick: (ev) => {
+              ev.stopPropagation();
+              doDeletePreset(p);
+            }
+          }, "删除")
+        : null;
       const card = el("div", {
         class: "nw-preset" + (active ? " is-active" : ""),
         role: "radio", tabindex: "0",
@@ -544,51 +744,89 @@ export function mount(ctx) {
         el("div", { class: "nw-preset-head" },
           el("span", { class: "nw-radio" + (active ? " is-on" : "") }),
           el("span", { class: "nw-preset-name", text: p.name || p.id }),
-          el("span", { class: "nw-preset-id mono", text: p.id })
+          isSavedCustom ? el("span", { class: "badge badge-neutral", text: "自定义" }) : null,
+          delBtn || el("span", { class: "nw-preset-id mono", text: p.id })
         ),
         el("div", { class: "nw-preset-desc", text: p.description || "（无说明）" }),
         paramBox
       );
       presetGrid.appendChild(card);
     });
+    customBox.hidden = draft.presetId !== "custom";
   }
 
   function choosePreset(id) {
     draft.presetId = id;
     const p = currentPreset();
-    if (p && p.params && p.params.mineru_ocr_mode) {
-      draft.adv.mineruOcrMode = p.params.mineru_ocr_mode;
-      mineruModeSelect.value = draft.adv.mineruOcrMode;
+    if (p && p.params && !p.isVirtualCustom) {
+      const pp = p.params;
+      if (pp.ocr_engine) draft.adv.ocrEngine = pp.ocr_engine;
+      if (pp.mineru_ocr_mode) draft.adv.mineruOcrMode = pp.mineru_ocr_mode;
+      if (pp.clean_typography !== undefined) draft.adv.cleanTypography = pp.clean_typography !== false;
+      if (pp.dpi !== undefined) draft.adv.dpi = String(pp.dpi);
+      if (pp.device) draft.adv.device = pp.device;
+      if (pp.model) draft.adv.model = pp.model;
+      if (pp.text_layer) draft.custom.textLayer = pp.text_layer;
+      if (pp.conservative_fix !== undefined) draft.custom.conservativeFix = !!pp.conservative_fix;
+      if (pp.no_layout !== undefined) draft.custom.noLayout = !!pp.no_layout;
     }
     syncLimitFromPreset();
-    limitInput.value = draft.adv.limitPages;
+    applyControlsFromDraft();
     renderPresets();
+    renderMineruHint();
   }
 
-  // --- OCR 引擎选择（独立显式置于方案与高级参数之间） ---
+  // --- OCR 引擎选择（默认推荐 MinerU；未安装时提供清晰提示与一键回退） ---
   const ocrEngineSelect = el("select", {
     class: "select",
     onchange: (ev) => { draft.adv.ocrEngine = ev.target.value; renderMineruHint(); }
   }, [
-    ["auto", "自动选择（推荐：MinerU 就绪时新书全本优先）"],
-    ["mineru", "MinerU（高精识别 + 自带版面分析）"],
+    ["mineru", "MinerU（默认 · 高精识别 + 自带版面分析）"],
+    ["auto", "自动选择（MinerU 就绪时优先，无则回退 RapidOCR）"],
     ["rapidocr", "RapidOCR（内置引擎）"]
   ].map(([v, lbl]) => el("option", { value: v, selected: draft.adv.ocrEngine === v }, lbl)));
   const mineruHint = el("span", { class: "field-hint" });
 
   function renderMineruHint() {
     clear(mineruHint);
-    const items = (ctx.store.doctor && Array.isArray(ctx.store.doctor.items)) ? ctx.store.doctor.items : [];
-    const mu = items.filter((x) => x.name === "mineru")[0];
-    if (mu && mu.ok) {
-      mineruHint.appendChild(el("span", { text: "MinerU 已就绪" + (mu.path ? "：" + mu.path : "") + "。" }));
-    } else if (mu) {
-      mineruHint.appendChild(el("span", { text: mu.fix || "未检测到可用的 MinerU；如需启用请在根目录 bookflow.env 配置 BOOKFLOW_MINERU_KIT。" }));
-    } else {
-      mineruHint.appendChild(el("span", { text: "选择 mineru 前需确认已在 bookflow.env 配置 BOOKFLOW_MINERU_KIT 且显存 ≥ 6000 MiB。" }));
+    const ms = mineruAvailabilityState(ctx.store.doctor);
+    if (ms.status === "ready") {
+      mineruHint.appendChild(el("span", { text: "MinerU 已就绪" + (ms.path ? "：" + ms.path : "") + "。" }));
+      return;
     }
+    if (ms.status === "missing") {
+      if (draft.adv.ocrEngine === "mineru") {
+        mineruHint.appendChild(el("div", { class: "nw-warn", style: { width: "100%", marginTop: "6px" } },
+          el("span", { class: "nw-warn-mark", text: "!" }),
+          el("div", { class: "nw-inline-actions" },
+            el("span", { text: ms.hint }),
+            el("div", { class: "row-gap", style: { marginTop: "6px" } },
+              el("button", {
+                class: "btn btn-sm", type: "button",
+                onclick: () => { draft.adv.ocrEngine = "rapidocr"; ocrEngineSelect.value = "rapidocr"; renderMineruHint(); }
+              }, "切回 RapidOCR"),
+              el("button", {
+                class: "btn btn-sm btn-ghost", type: "button",
+                onclick: () => { draft.adv.ocrEngine = "auto"; ocrEngineSelect.value = "auto"; renderMineruHint(); }
+              }, "改为自动选择")
+            )
+          )
+        ));
+      } else {
+        mineruHint.appendChild(el("span", { text: ms.hint }));
+      }
+      return;
+    }
+    mineruHint.appendChild(el("span", { text: "默认优先使用 MinerU；若本机未配置 BOOKFLOW_MINERU_KIT，启动时可自动回退 RapidOCR。" }));
   }
   renderMineruHint();
+  if (!ctx.store.doctor) {
+    getDoctor().then((doc) => {
+      if (!ctx.alive()) return;
+      ctx.store.doctor = doc;
+      renderMineruHint();
+    }).catch(() => { /* 忽略自检失败，保留中性提示 */ });
+  }
 
   // --- 高级参数（可折叠） ---
   const dpiInput = el("input", {
@@ -608,10 +846,10 @@ export function mount(ctx) {
     class: "select",
     onchange: (ev) => { draft.adv.mineruOcrMode = ev.target.value; }
   }, [
-    ["terms", "术语页视觉 OCR（推荐）"],
+    ["auto", "自动（MinerU 默认）"],
     ["ocr", "全本视觉 OCR"],
-    ["auto", "自动（MinerU 默认）"]
-  ].map(([v, lbl]) => el("option", { value: v, selected: (draft.adv.mineruOcrMode || "terms") === v }, lbl)));
+    ["terms", "术语页视觉 OCR"]
+  ].map(([v, lbl]) => el("option", { value: v, selected: (draft.adv.mineruOcrMode || "auto") === v }, lbl)));
   const cleanTypoInput = el("input", {
     type: "checkbox",
     checked: draft.adv.cleanTypography !== false,
@@ -628,7 +866,7 @@ export function mount(ctx) {
       field("DPI", dpiInput, "渲染分辨率，默认 300"),
       field("OCR 设备", deviceSelect, "选 auto 时由系统自动选择"),
       field("OCR 模型", modelSelect, "中文印刷书建议保持 small（更快且准确率更佳）"),
-      field("MinerU 识别模式", mineruModeSelect, "有文字层交叉核对时，默认仅对含外文/学术术语页跑真视觉 OCR"),
+      field("MinerU 识别模式", mineruModeSelect, "控制 MinerU 对 PDF 页面的识别策略，默认使用 MinerU 自动模式"),
       el("label", { class: "field" },
         el("span", { class: "field-label", text: "无损排版清洗" }),
         el("label", { style: { display: "inline-flex", alignItems: "center", gap: "8px", minHeight: "34px", cursor: "pointer" } },
@@ -667,8 +905,16 @@ export function mount(ctx) {
       field("作者", authorInput, "可留空"),
       field("出版社", publisherInput, "可留空")
     ),
-    el("div", { class: "nw-section-title", text: "方案" }),
+    el("div", { class: "nw-section-head" },
+      el("div", { class: "nw-section-title", text: "方案" }),
+      el("button", {
+        class: "btn btn-sm btn-ghost", type: "button",
+        title: "把当前参数保存为可复用的命名方案",
+        onclick: () => openSavePresetModal()
+      }, "保存为方案")
+    ),
     presetGrid,
+    customBox,
     presetError,
     el("div", { class: "nw-form", style: { marginTop: "12px" } },
       el("label", { class: "field nw-field-wide" },
@@ -706,7 +952,7 @@ export function mount(ctx) {
 
   function validateStep2() {
     step2Touched = true;
-    if (!presets.length) {
+    if (!currentPreset()) {
       clear(step2Error).appendChild(errorBar("没有任何可用方案，无法开始处理。"));
       step2Error.hidden = false;
       return false;
@@ -832,6 +1078,20 @@ export function mount(ctx) {
     if (!preset) { toast("没有可用的方案", "error"); return; }
 
     const params = effectiveParams();
+    const ms = mineruAvailabilityState(ctx.store.doctor);
+    if (params.ocr_engine === "mineru" && ms.status === "missing") {
+      const fallbackOk = await confirmDialog({
+        title: "未检测到 MinerU",
+        message: (ms.hint || "本机未安装或未配置 MinerU。") + " 是否自动回退为「自动选择」（使用内置 RapidOCR）并立即开始处理？",
+        confirmText: "自动回退并开始",
+        cancelText: "返回修改"
+      });
+      if (!fallbackOk || !ctx.alive()) return;
+      draft.adv.ocrEngine = "auto";
+      ocrEngineSelect.value = "auto";
+      params.ocr_engine = "auto";
+      renderMineruHint();
+    }
     const payload = {
       pdf_path: draft.source.path,
       book_id: bookIdOf(draft.title),

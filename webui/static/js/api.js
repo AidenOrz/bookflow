@@ -123,6 +123,14 @@ export function createRun(payload) {
   return request("/api/runs", { method: "POST", body: payload });
 }
 
+export function savePreset(payload) {
+  return request("/api/presets", { method: "POST", body: payload });
+}
+
+export function deletePreset(id) {
+  return request("/api/presets/" + encodeURIComponent(id), { method: "DELETE" });
+}
+
 export function rerunStage(runId, stage, params) {
   return request("/api/runs/" + encodeURIComponent(runId) + "/stages/" + encodeURIComponent(stage),
     { method: "POST", body: params || {} });

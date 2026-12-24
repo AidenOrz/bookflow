@@ -58,8 +58,11 @@ from webui.jobs import (                               # noqa: E402
     _ALL_STAGE_ORDER,
     _SCRIPT_STAGE_HINTS,
     _now,
+    all_presets,
+    delete_custom_preset,
     preset_of,
     record_command,
+    save_custom_preset,
 )
 from webui.views import (                              # noqa: E402
     MAX_JSON_BYTES,
@@ -298,10 +301,25 @@ class Handler(BaseHTTPRequestHandler):
             return _json(self, {
                 "version": API_VERSION,
                 "cwd": ROOT,
-                "presets": PRESETS,
+                "presets": all_presets(ROOT),
                 "runnable": list(RUNNABLE),
                 "runs": items,
             })
+
+        if parts == ["api", "presets"] and method == "GET":
+            return _json(self, {"presets": all_presets(ROOT)})
+
+        if parts == ["api", "presets"] and method == "POST":
+            body = self._json_body()
+            saved = save_custom_preset(ROOT, body)
+            return _json(self, {"preset": saved, "presets": all_presets(ROOT)})
+
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "presets" and method == "DELETE":
+            pid = urllib.parse.unquote(parts[2])
+            ok = delete_custom_preset(ROOT, pid)
+            if not ok:
+                return _err(self, "找不到自定义方案：%s" % pid, 404)
+            return _json(self, {"deleted": pid, "presets": all_presets(ROOT)})
 
         if parts == ["api", "version"] and method == "GET":
             return _json(self, {

@@ -159,14 +159,66 @@ class TestState(ServerCase):
     def test_preset_params_are_explicit(self):
         """预设必须给出**明确的**参数：界面上批准的就是这些值，不能靠默认值兜底。"""
         st, d = self.jreq("GET", "/api/state")
+        by_obj = {p["id"]: p for p in d["presets"]}
         by = {p["id"]: p["params"] for p in d["presets"]}
+        self.assertEqual(by_obj["scan"]["name"], "扫描本")
+        self.assertEqual(by_obj["modern"]["name"], "带文字层书籍")
         self.assertEqual(by["scan"]["text_layer"], "off")
         self.assertTrue(by["scan"]["conservative_fix"])
         self.assertTrue(by["scan"]["clean_typography"])
+        self.assertEqual(by["scan"]["mineru_ocr_mode"], "auto")
         self.assertEqual(by["modern"]["text_layer"], "verify")
         self.assertTrue(by["modern"]["clean_typography"])
-        self.assertEqual(by["modern"]["mineru_ocr_mode"], "terms")
+        self.assertEqual(by["modern"]["mineru_ocr_mode"], "auto")
+        self.assertEqual(by["sample"]["mineru_ocr_mode"], "auto")
         self.assertEqual(by["sample"]["limit_pages"], 20)
+
+    def test_custom_presets_crud_and_resolve(self):
+        """自定义方案支持保存、查询、使用（含虚拟 custom）与删除，内置方案禁止覆盖或删除。"""
+        # 1) 虚拟 custom 方案可直接 resolve
+        p_virt = ws.resolve_params("custom", {"text_layer": "only", "ocr_engine": "mineru"})
+        self.assertEqual(p_virt["text_layer"], "only")
+        self.assertEqual(p_virt["ocr_engine"], "mineru")
+
+        # 2) 非法参数与空名返回 400
+        self.assertEqual(self.jreq("POST", "/api/presets", {"name": "   ", "params": {}})[0], 400)
+        self.assertEqual(self.jreq("POST", "/api/presets", {"id": "scan", "name": "劫持内置", "params": {}})[0], 400)
+        self.assertEqual(self.jreq("POST", "/api/presets", {"name": "坏模式", "params": {"mineru_ocr_mode": "bad"}})[0], 400)
+        self.assertEqual(self.jreq("DELETE", "/api/presets/scan")[0], 400)
+        self.assertEqual(self.jreq("DELETE", "/api/presets/no-such-preset")[0], 404)
+
+        # 3) 创建自定义方案并出现在 GET /api/presets 与 GET /api/state
+        st_c, created = self.jreq("POST", "/api/presets", {
+            "name": "法文哲学扫描本",
+            "description": "MinerU 全本识别",
+            "params": {
+                "ocr_engine": "mineru",
+                "mineru_ocr_mode": "ocr",
+                "text_layer": "off",
+                "conservative_fix": True,
+                "dpi": 350,
+            },
+        })
+        self.assertEqual(st_c, 200, created)
+        pid = created["preset"]["id"]
+        self.assertFalse(created["preset"]["builtin"])
+        st_l, listed = self.jreq("GET", "/api/presets")
+        self.assertEqual(st_l, 200)
+        self.assertIn(pid, [p["id"] for p in listed["presets"]])
+        st_s, state = self.jreq("GET", "/api/state")
+        self.assertEqual(st_s, 200)
+        self.assertIn(pid, [p["id"] for p in state["presets"]])
+
+        # 4) resolve_params 穿透加载自定义方案
+        resolved = ws.resolve_params(pid, {"dpi": 400})
+        self.assertEqual(resolved["ocr_engine"], "mineru")
+        self.assertEqual(resolved["mineru_ocr_mode"], "ocr")
+        self.assertEqual(resolved["dpi"], 400)
+
+        # 5) 删除自定义方案
+        st_d, deleted = self.jreq("DELETE", "/api/presets/" + pid)
+        self.assertEqual(st_d, 200, deleted)
+        self.assertNotIn(pid, [p["id"] for p in deleted["presets"]])
 
     def test_resolve_params_merges_override(self):
         p = ws.resolve_params("modern", {"dpi": 200, "text_layer": "off", "clean_typography": False, "mineru_ocr_mode": "ocr"})
@@ -181,6 +233,8 @@ class TestState(ServerCase):
         self.assertIn("--no-clean-typography", argv_off)
         with self.assertRaises(ValueError):
             ws.resolve_params("modern", {"mineru_ocr_mode": "bogus"})
+        with self.assertRaises(ValueError):
+            ws.resolve_params("modern", {"text_layer": "bogus"})
         with self.assertRaises(ValueError):
             ws.resolve_params("nope", {})
 
