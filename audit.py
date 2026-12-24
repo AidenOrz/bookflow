@@ -16,8 +16,8 @@
 只输出清单，不自动改。形近字对是双向的，误报集中在"两个词都成立"的情况
 （如「反映/反应」），需人工或模型裁决。
 """
-import re, os, argparse
-from collections import defaultdict
+import re, os, math, argparse
+from collections import Counter, defaultdict
 import jsonio
 import stdio
 
@@ -59,6 +59,17 @@ _RAW_CONFUSE = [
     # 常见高频 OCR 混淆字对
     ("买", "卖"), ("画", "昼"), ("徒", "徙"), ("竟", "竞"),
     ("拆", "折"), ("胄", "胃"), ("菅", "管"),
+    # 六本真书实测补充的双向形近字对
+    ("自", "目"), ("弓", "引"), ("市", "币"), ("晴", "睛"), ("迁", "迂"),
+    ("悸", "悖"), ("裹", "衷"), ("煊", "渲"), ("嗨", "晦"), ("享", "亨"),
+    ("殷", "骰"), ("靓", "觑"), ("鑫", "蠢"), ("郐", "刽"), ("县", "昙"),
+    ("札", "礼"), ("予", "子"), ("白", "日"), ("休", "体"), ("埋", "理"),
+    ("设", "没"), ("洽", "治"), ("侧", "恻"), ("暖", "暧"), ("轻", "轾"),
+    ("酬", "酗"), ("俄", "饿"), ("估", "怙"), ("通", "邋"), ("情", "惰"),
+    ("子", "孑"), ("倡", "侣"), ("僧", "憎"), ("师", "帅"), ("问", "间"),
+    ("迫", "追"), ("各", "吝"), ("风", "凤"), ("考", "孝"), ("宜", "宣"),
+    ("纲", "纳"), ("刺", "剌"), ("元", "兀"), ("无", "尢"), ("闭", "团"),
+    ("晋", "普"), ("进", "迸"),
 ]
 CONFUSE = []
 _seen_pairs = set()
@@ -67,7 +78,80 @@ for _a, _b in _RAW_CONFUSE:
     if _k not in _seen_pairs:
         _seen_pairs.add(_k)
         CONFUSE.append((_a, _b))
+
+# 单向混淆字对（wrong -> right），避免反向产生大量高频误报（如 僧官中->僧宫中、数学化->数字化）
+ONE_WAY_CONFUSE = [
+    ("宫", "官"), ("学", "字"), ("日", "目"), ("山", "由"), ("导", "寺"),
+    ("救", "敕"), ("成", "戒"), ("诺", "诸"), ("偿", "僧"), ("丁", "于"),
+    ("卜", "十"), ("眼", "艰"), ("瘾", "癔"), ("瘠", "癔"), ("瘴", "癔"),
+    ("痣", "癔"), ("癒", "癔"), ("釆", "采"), ("甶", "由"), ("昇", "异"),
+    ("強", "强"), ("扺", "抵"),
+]
+
+# 低阈值高确信单向集：目标字罕见专指，允许 cur_f == 0 且 dic[cand] >= 5 召回，且不受 veto 吞噬
+RARE_ONE_WAY = frozenset({
+    ("瘾", "癔"), ("瘠", "癔"), ("瘴", "癔"), ("痣", "癔"), ("癒", "癔"),
+    ("嗨", "晦"), ("郐", "刽"), ("殷", "骰"), ("靓", "觑"), ("鑫", "蠢"),
+    ("煊", "渲"), ("悸", "悖"), ("裹", "衷"), ("晴", "睛"), ("迁", "迂"),
+    ("侧", "恻"), ("暖", "暧"), ("轻", "轾"), ("酬", "酗"), ("俄", "饿"),
+    ("估", "怙"), ("通", "邋"), ("情", "惰"), ("子", "孑"), ("县", "昙"),
+    ("市", "币"), ("弓", "引"), ("釆", "采"), ("甶", "由"), ("昇", "异"),
+    ("各", "吝"), ("扺", "抵"), ("強", "强"),
+})
+
+# 虚词与文言助词：排除出 book_vocab 自举与 rare 低阈值首尾字，防止高频句法搭配噪声
+_BOOK_FUNC_CHARS = frozenset(
+    "的了是在有和与这那它他她我你您们也都就不没被把对为之其以于所而从向到由将可会能要说等"
+    "中上下来去个一二三四五六七八九十百千万亿两每各无非则却又还更最很太只才既即并及或且但因若如虽仍让给着过得地曰云"
+)
+
 CJK = re.compile(r"[\u4e00-\u9fff]")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+
+
+def _build_alt_map():
+    alt_of = defaultdict(set)
+    for x, y in CONFUSE:
+        if x != y:
+            alt_of[x].add(y)
+            alt_of[y].add(x)
+    for x, y in ONE_WAY_CONFUSE:
+        if x != y:
+            alt_of[x].add(y)
+    return alt_of
+
+
+def build_dp_boundaries(text, dic):
+    """用已加载词典对连续汉字做轻量 Viterbi 最大概率切分，返回长度 >= 2 的词区间集合。"""
+    total = float(sum(dic.values()) or 1)
+    log_total = math.log(total)
+    unk_log = math.log(0.5) - log_total
+    multi_spans = set()
+    for m in _CJK_RUN_RE.finditer(text or ""):
+        s0 = m.start()
+        run = m.group(0)
+        L = len(run)
+        dp = [(-1e30, i + 1) for i in range(L + 1)]
+        dp[L] = (0.0, L)
+        for i in range(L - 1, -1, -1):
+            f1 = dic.get(run[i], 0)
+            p1 = (math.log(f1) - log_total) if f1 > 0 else unk_log
+            best_p, best_j = p1 + dp[i + 1][0], i + 1
+            for k in (2, 3, 4):
+                if i + k <= L:
+                    fk = dic.get(run[i:i + k], 0)
+                    if fk > 0:
+                        pk = (math.log(fk) - log_total) + dp[i + k][0]
+                        if pk > best_p:
+                            best_p, best_j = pk, i + k
+            dp[i] = (best_p, best_j)
+        idx = 0
+        while idx < L:
+            nxt = dp[idx][1]
+            if nxt - idx >= 2:
+                multi_spans.add((s0 + idx, s0 + nxt))
+            idx = nxt
+    return multi_spans
 
 
 def load_dict(path, max_len=4):
@@ -125,6 +209,135 @@ def page_of(page_map, offset):
     return best
 
 
+def scan_text(text, dic, *, page_map=None, min_alt=200, ratio=3.0, veto=5):
+    """扫描文本中的形近字可疑处，返回按 (page, pos) 排序的候选列表。"""
+    text = text or ""
+    alt_of = _build_alt_map()
+    multi_spans = build_dp_boundaries(text, dic)
+    char_token = {}
+    for a, b in multi_spans:
+        for p in range(a, b):
+            char_token[p] = (a, b)
+
+    bookfreq = Counter()
+    text_len = len(text)
+    for n in (2, 3, 4):
+        for i in range(text_len - n + 1):
+            w = text[i:i + n]
+            if all(CJK.match(c) for c in w):
+                bookfreq[w] += 1
+
+    w_prev = defaultdict(Counter)
+    w_next = defaultdict(Counter)
+    for i in range(text_len - 1):
+        w2 = text[i:i + 2]
+        if CJK.match(w2[0]) and CJK.match(w2[1]):
+            w_prev[w2][text[i - 1] if i > 0 else ""] += 1
+            w_next[w2][text[i + 2] if i + 2 < text_len else ""] += 1
+
+    hits = []
+    covered = set()
+    for n in (4, 3, 2):                     # 长串优先：四字成语 -> 三字词 -> 二字词
+        eff_min = min(min_alt, 30) if n == 4 else min_alt
+        for i in range(text_len - n + 1):
+            if any(p in covered for p in range(i, i + n)):
+                continue
+            w = text[i:i + n]
+            if not all(CJK.match(c) for c in w):
+                continue
+            cur_f = dic.get(w, 0)
+            if cur_f >= eff_min:            # 本身就是常用词 → 放过
+                continue
+            # DP 边界判据：若窗口内有字符落在跨出窗口的多字词中，说明切跨了词边界
+            crosses = False
+            for p in range(i, i + n):
+                sp = char_token.get(p)
+                if sp is not None and (sp[0] < i or sp[1] > i + n):
+                    crosses = True
+                    break
+            if crosses:
+                continue
+            # 若窗口本身被更长的 3..4 字词典词覆盖，也放过
+            in_long = False
+            for L in range(n + 1, 5):
+                for s in range(max(0, i - (L - n)), min(i + 1, text_len - L + 1)):
+                    if text[s:s + L] in dic:
+                        in_long = True
+                        break
+                if in_long:
+                    break
+            if in_long:
+                continue
+
+            bf_w = bookfreq.get(w, 0)
+            best = None
+            for j, ch in enumerate(w):
+                # 3/4 字窗口不改写落在强子词（dic >= 200）内部的字（防 数学化→数字化）
+                if n >= 3:
+                    sp = char_token.get(i + j)
+                    if sp is not None and sp != (i, i + n) and dic.get(text[sp[0]:sp[1]], 0) >= 200:
+                        continue
+                for alt in alt_of.get(ch, ()):
+                    cand = w[:j] + alt + w[j + 1:]
+                    f = dic.get(cand, 0)
+                    bf_c = bookfreq.get(cand, 0)
+                    via_dict = (f >= eff_min and f >= ratio * max(cur_f, 1))
+                    via_rare = (
+                        (ch, alt) in RARE_ONE_WAY
+                        and cur_f == 0
+                        and f >= 5
+                        and w[0] not in _BOOK_FUNC_CHARS
+                        and w[-1] not in _BOOK_FUNC_CHARS
+                    )
+                    via_book = (
+                        n in (2, 3)
+                        and cur_f == 0
+                        and w[0] not in _BOOK_FUNC_CHARS
+                        and w[-1] not in _BOOK_FUNC_CHARS
+                        and cand[0] not in _BOOK_FUNC_CHARS
+                        and cand[-1] not in _BOOK_FUNC_CHARS
+                        and (
+                            (bf_c >= 8 and bf_c >= 2 * bf_w)
+                            or (f >= 20 and bf_c >= 2 and bf_c >= bf_w)
+                        )
+                    )
+                    if not (via_dict or via_rare or via_book):
+                        continue
+                    # 日期特例守卫：「4月1日的」不是「目的」
+                    if w == "日的" and cand == "目的":
+                        continue
+                    # 智能 veto：保留「书内已出现正确词」的系统性高频错字（插人/卷人/介人/僧宫）
+                    # 与稀有专指错字（瘾症->癔症），仍拦住低频真词与固定上下文专名（鉴传今/《僧官史》）
+                    if bf_w >= veto and not via_rare:
+                        if cur_f > 0:
+                            continue
+                        if bf_c == 0:
+                            if bf_w >= veto * 2:
+                                continue
+                            if n == 2 and (
+                                (w_prev[w] and w_prev[w].most_common(1)[0][1] >= bf_w * 0.8)
+                                or (w_next[w] and w_next[w].most_common(1)[0][1] >= bf_w * 0.8)
+                            ):
+                                continue
+                    score = f + bf_c * 50 + (500 if via_rare else 0)
+                    if best is None or score > best[0]:
+                        best = (score, cand, f)
+            if best is not None:
+                _, cand, f = best
+                hits.append({
+                    "pos": i, "len": n, "wrong": w, "right": cand, "freq": f,
+                    "page": page_of(page_map, i),
+                    "ctx": text[max(0, i - 20):i + n + 18].replace("\n", " "),
+                })
+                for p in range(i, i + n):
+                    covered.add(p)
+
+    # 按页码排序：校对的人是**顺着 PDF 翻**的，按词频排等于来回跳页。
+    # 没有页码的排最后（映射缺失时退化成旧行为）。
+    hits.sort(key=lambda h: (h["page"] is None, h["page"] or 0, h["pos"]))
+    return hits
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--md", default="out/book.md")
@@ -137,7 +350,7 @@ def main():
     ap.add_argument("--ratio", type=float, default=3.0,
                     help="候选词频须为原写法词频的几倍")
     ap.add_argument("--veto", type=int, default=5,
-                    help="错误写法在全书出现 >= 此次数则丢弃（说明它是本书正常用词）")
+                    help="错误写法在全书出现 >= 此次数且无书内正词/稀有字佐证时丢弃")
     a = ap.parse_args()
 
     dic = load_dict(DICT_PATH)
@@ -151,67 +364,11 @@ def main():
     else:
         print("页码映射缺失（%s），清单里将没有 PDF 页码" % rp)
 
-    alt_of = defaultdict(set)
-    for x, y in CONFUSE:
-        alt_of[x].add(y)
-        alt_of[y].add(x)
+    hits = scan_text(
+        text, dic, page_map=page_map,
+        min_alt=a.min_alt, ratio=a.ratio, veto=a.veto,
+    )
 
-    from collections import Counter as _C
-    bookfreq = _C()
-    for i in range(len(text) - 3):
-        for n in (2, 3):
-            w = text[i:i + n]
-            if all(CJK.match(c) for c in w):
-                bookfreq[w] += 1
-
-    hits, seen = [], set()
-    for n in (2, 3):                     # 二字词、三字词（来得及/不得已 这类）
-        for i in range(len(text) - n + 1):
-            w = text[i:i + n]
-            if not all(CJK.match(c) for c in w):
-                continue
-            # 词表里可能误收错写法（如「异已」），所以不能只看"在不在表里"，
-            # 还要看它相对候选词是否足够强。
-            cur_f = dic.get(w, 0)
-            if cur_f >= a.min_alt:       # 本身就是常用词 → 放过
-                continue
-            # 边界判据：若窗口与相邻字能组成词（国人/光明/静止/即使/个人），
-            # 说明这个窗口跨了词边界，即使替换后成词也是巧合，排除。
-            prev_ch = text[i - 1] if i > 0 else ""
-            next_ch = text[i + n] if i + n < len(text) else ""
-            if prev_ch and CJK.match(prev_ch) and (prev_ch + w) in dic:
-                continue
-            if next_ch and CJK.match(next_ch) and (w + next_ch) in dic:
-                continue
-            if prev_ch and CJK.match(prev_ch) and (prev_ch + w[0]) in dic:
-                continue
-            if next_ch and CJK.match(next_ch) and (w[-1] + next_ch) in dic:
-                continue
-            if bookfreq.get(w, 0) >= a.veto:   # 全书高频 → 是本书正常写法
-                continue
-            for j, ch in enumerate(w):
-                for alt in alt_of.get(ch, ()):
-                    cand = w[:j] + alt + w[j + 1:]
-                    f = dic.get(cand, 0)
-                    if f < a.min_alt or f < a.ratio * max(cur_f, 1):
-                        continue
-                    key = (i, cand)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    hits.append({
-                        "pos": i, "len": n, "wrong": w, "right": cand, "freq": f,
-                        "page": page_of(page_map, i),
-                        "ctx": text[max(0, i - 20):i + n + 18].replace("\n", " "),
-                    })
-                    break
-                else:
-                    continue
-                break
-
-    # 按页码排序：校对的人是**顺着 PDF 翻**的，按词频排等于来回跳页。
-    # 没有页码的排最后（映射缺失时退化成旧行为）。
-    hits.sort(key=lambda h: (h["page"] is None, h["page"] or 0, h["pos"]))
     has_pg = any(h["page"] for h in hits)
     lines = ["可疑字级错误 %d 处（判据：原词不在词表，形近字替换后成为词频≥%d 的常用词）"
              % (len(hits), a.min_alt)]
