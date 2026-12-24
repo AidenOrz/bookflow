@@ -59,7 +59,7 @@ FLAT_MARKERS = ("pages", "out", "ocr", "ocr_mineru", "ocr_fix", "ocr_layout",
 # 代码根（脚本、前端静态资源、内置样式与 runtime/）；永远指向安装/仓库目录。
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 CODE_ROOT = REPO_ROOT
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 
 
 def code_root():
