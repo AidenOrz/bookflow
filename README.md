@@ -75,10 +75,10 @@ Bookflow 将「扫描件转精排书」拆分为相互解耦的阶段，每个�
 便携包已内置 **Python 3.13 运行时**、**Poppler（`pdftoppm` / `pdftotext` / `pdfinfo`）** 与 **RapidOCR / 版面分析依赖**，默认启用 **DirectML**（支持 Windows 独显/核显加速，无可用 GPU 时自动回退 CPU），无需手动装 Python 或配置系统环境变量。
 
 ### 1. 下载与校验
-1. 从 GitHub Releases 或 Actions 产物下载 `bookflow-v1.0.2-win64-directml.zip`（以及 `SHA256SUMS.txt`；也可在 Actions 手动构建纯 `cpu` 版）。
+1. 从 GitHub Releases 或 Actions 产物下载 `bookflow-v1.0.3-win64-directml.zip`（以及 `SHA256SUMS.txt`；也可在 Actions 手动构建纯 `cpu` 版）。
 2. 可选完整性校验（PowerShell）：
    ```powershell
-   Get-FileHash .\bookflow-v1.0.2-win64-directml.zip -Algorithm SHA256
+   Get-FileHash .\bookflow-v1.0.3-win64-directml.zip -Algorithm SHA256
    ```
    核对输出哈希与 `SHA256SUMS.txt` 中对应行一致。
 3. **解压到普通可写目录**（例如 `D:\Bookflow\`，尽量避免放进 `C:\Program Files\`；中文与空格路径均兼容）。

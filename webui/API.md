@@ -86,7 +86,7 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
 
 ### GET /api/version
 返回应用版本、当前数据根、代码根、数据目录模式与上传上限：
-`{"app_version": "1.0.2", "api_version": "bookflow-webui/1", "data_root": "...", "code_root": "...", "data_mode": "dev|portable|env|user|user_fallback", "max_upload_mb": 2048}`。
+`{"app_version": "1.0.3", "api_version": "bookflow-webui/1", "data_root": "...", "code_root": "...", "data_mode": "dev|portable|env|user|user_fallback", "max_upload_mb": 2048}`。
 
 ### GET /api/doctor
 返回环境自检结果（直接转发 `status.doctor()`）：`{ok, missing, missing_required, items, blocked_stages, python, python_version, app_version, data_root, data_mode, onnx_backend}`。

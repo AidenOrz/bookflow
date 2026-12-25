@@ -43,7 +43,7 @@ jobs:
         run: |
           $backend = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.backend }}") { "${{ inputs.backend }}" } else { "directml" }
           $bundle = if ("${{ inputs.bundle_models }}" -eq "true") { "--bundle-models" } else { "" }
-          $ver = if ("${{ github.ref }}".StartsWith("refs/tags/v")) { "${{ github.ref_name }}".TrimStart("v") } else { "1.0.2" }
+          $ver = if ("${{ github.ref }}".StartsWith("refs/tags/v")) { "${{ github.ref_name }}".TrimStart("v") } else { "1.0.3" }
           "backend=$backend" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "bundle=$bundle" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
