@@ -36,6 +36,7 @@ TOC_PAGE = re.compile(r"^[.…．·\s]*" + TOC_END.pattern)
 SENT_END = re.compile(r"[。！？；…”」』!?](?!\s*[*\\①-⑳㉑-㉟⁰¹²³⁴-⁹。！？；，、…”」』）)】》])")
 # 仅剥离合法 HTML/XML 标签，避免误删正文中如 <国家化> 这类尖括号中文内容。
 _HTML_TAG_RE = re.compile(r"</?[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^<>]*)?/?>")
+TIERS = ("flash", "basic", "standard", "advanced")
 TERM_WORD_RE = re.compile(r"[A-Za-z\u00C0-\u024F\u0370-\u03FF\u1F00-\u1FFF]{2,}")
 _WATERMARK_RE = re.compile(r"pdfFactory|fineprint", re.I)
 
@@ -179,7 +180,7 @@ def split_lines(text, est_lines=1):
     return parts
 
 
-def _page_doc(name, w, h, blocks, ver, ocr_mode="auto"):
+def _page_doc(name, w, h, blocks, ver, ocr_mode="auto", tier="standard"):
     line_h = _estimate_line_h(blocks, h)
     lines, regions = [], []
     for bi, b in enumerate(blocks or ()):
@@ -212,12 +213,17 @@ def _page_doc(name, w, h, blocks, ver, ocr_mode="auto"):
     lines.sort(key=lambda line: (round(line["y0"] / 10), line["x0"]))
     d = {"name": name, "w": w, "h": h, "lines": lines, "regions": regions}
     extra = {"has_confidence": False}
-    if ocr_mode in ("ocr", "txt"):
-        extra["engine"] = {"name": "mineru", "ocr_mode": ocr_mode}
+    if ocr_mode in ("ocr", "txt") or tier != "standard":
+        eng = {"name": "mineru"}
+        if ocr_mode in ("ocr", "txt"):
+            eng["ocr_mode"] = ocr_mode
+        if tier in TIERS:
+            eng["tier"] = tier
+        extra["engine"] = eng
     return pagedoc.stamp(d, pagedoc.producer("mineru", ver), **extra)
 
 
-def convert(doc, pages_dir=None, limit_pages=0, only_pages=None, ocr_mode="auto"):
+def convert(doc, pages_dir=None, limit_pages=0, only_pages=None, ocr_mode="auto", tier="standard"):
     """返回 {从 1 开始的页号: pagedoc}。优先对齐渲染页图的文件名和实际像素尺寸。"""
     images = page_image_index(pages_dir=pages_dir) if pages_dir else {}
     layout = doc.get("extensions", {}).get("docvortex_layout", {})
@@ -238,7 +244,7 @@ def convert(doc, pages_dir=None, limit_pages=0, only_pages=None, ocr_mode="auto"
             w, h = (round(sizes[no][key] * 300 / 72) for key in ("width_pt", "height_pt"))
         else:
             raise ValueError("第 %d 页没有页图或 PDF 页面尺寸" % no)
-        result[no] = _page_doc(name, w, h, page.get("blocks") or [], ver, ocr_mode=ocr_mode)
+        result[no] = _page_doc(name, w, h, page.get("blocks") or [], ver, ocr_mode=ocr_mode, tier=tier)
     return result
 
 
@@ -292,8 +298,11 @@ def _parse(a):
         )
     span = (getattr(a, "pages_spec", "") or "").strip() or ("1-%d" % a.limit_pages if a.limit_pages else "all")
     ocr_mode = getattr(a, "ocr_mode", "auto") or "auto"
+    tier = (getattr(a, "tier", "standard") or "standard").strip()
+    if tier not in TIERS:
+        sys.exit("不支持的 MinerU 档位：%r（仅支持 %s）" % (tier, " / ".join(TIERS)))
     with tempfile.TemporaryDirectory() as tmp:
-        cmd = [kit, "parse", "-p", span, "-f", "middle_json", "--tier", "standard",
+        cmd = [kit, "parse", "-p", span, "-f", "middle_json", "--tier", tier,
                "-o", tmp, a.pdf]
         if ocr_mode in ("ocr", "txt"):
             cmd += ["--ocr-mode", ocr_mode]
@@ -320,6 +329,8 @@ def main():
     ap.add_argument("--dst", required=True)
     ap.add_argument("--mineru-kit")
     ap.add_argument("--limit-pages", type=int, default=0)
+    ap.add_argument("--tier", choices=list(TIERS), default="standard",
+                    help="MinerU 解析档位（推荐 standard；flash/basic 纯 ONNX 省显存；advanced 两阶段 VLM 会丢原生目录块）")
     ap.add_argument("--ocr-mode", choices=["auto", "ocr", "txt"], default="auto",
                     help="传给 mineru-kit 的 --ocr-mode（auto 默认 / ocr 强制视觉 OCR / txt 仅文本层）")
     ap.add_argument("--pages-spec", default="",
@@ -368,14 +379,14 @@ def main():
     os.makedirs(a.dst, exist_ok=True)
     result = convert(doc if doc is not None else _parse(a), a.pages,
                      0 if only_pages else a.limit_pages,
-                     only_pages=only_pages, ocr_mode=a.ocr_mode)
+                     only_pages=only_pages, ocr_mode=a.ocr_mode, tier=a.tier)
     if not result or want - result.keys():
         sys.exit("MinerU 产出不完整，缺页：%s（--from-middle-json 仅适用于全本产物）"
                  % sorted(want - result.keys()))
     for d in result.values():
         pagedoc.write(os.path.join(a.dst, d["name"] + ".json"), d)
-    print("MinerU standard%s：%d 页 -> %s"
-          % ("（ocr_mode=%s）" % a.ocr_mode if a.ocr_mode != "auto" else "", len(result), a.dst))
+    print("MinerU %s%s：%d 页 -> %s"
+          % (a.tier, "（ocr_mode=%s）" % a.ocr_mode if a.ocr_mode != "auto" else "", len(result), a.dst))
 
 
 if __name__ == "__main__":

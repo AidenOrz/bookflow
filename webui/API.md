@@ -35,11 +35,11 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
   "cwd": "E:\\workspace\\bookflow",
   "presets": [
     {"id": "scan", "name": "扫描本", "description": "没有可用文字层，全程 OCR；形近字只出候选不自动改", "builtin": true,
-     "params": {"text_layer": "off", "conservative_fix": true, "clean_typography": true, "mineru_ocr_mode": "auto", "no_layout": false}},
+     "params": {"text_layer": "off", "conservative_fix": true, "clean_typography": true, "mineru_tier": "standard", "mineru_ocr_mode": "auto", "no_layout": false}},
     {"id": "modern", "name": "带文字层书籍", "description": "文字层可用：抽出来与 OCR 交叉验证，正文用文字层", "builtin": true,
-     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_ocr_mode": "auto", "no_layout": false}},
+     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_tier": "standard", "mineru_ocr_mode": "auto", "no_layout": false}},
     {"id": "sample", "name": "前 20 页极速打样", "description": "只渲染前 20 页，几分钟出一本样书给排版预览", "builtin": true,
-     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_ocr_mode": "auto", "no_layout": false, "limit_pages": 20}}
+     "params": {"text_layer": "verify", "conservative_fix": false, "clean_typography": true, "mineru_tier": "standard", "mineru_ocr_mode": "auto", "no_layout": false, "limit_pages": 20}}
   ],
   "runs": [
     {
@@ -127,6 +127,7 @@ start-ui.bat                     # Windows 一键启动（优先 BOOKFLOW_PYTHON
 
 - `book_id` 支持中文/Unicode 字母数字与 `._-`（`runs.is_valid_id()`），禁止首尾点、空格、路径分隔符、Windows 非法字符与保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）；`pdf_path` 可以是 `upload_id` 生成的路径，也可以是绝对路径。
 - `params.ocr_engine` 支持 `auto` / `mineru` / `rapidocr`（非法值返回 `400`），重跑阶段自动从 `manifest.params` 恢复。
+- `params.mineru_tier` 支持 `standard`（推荐默认，1.2B VLM 帕累托最优，需 ≥6 GB 显存）/ `flash`（纯 ONNX 极速）/ `basic`（纯 ONNX + 公式/表格）/ `advanced`（两阶段 VLM，慢且丢原生目录块）；非法值返回 `400`，重跑阶段自动从 `manifest.params` 恢复。
 - `params.mineru_ocr_mode` 支持 `auto`（默认，沿用 MinerU 默认行为）/ `ocr` / `terms`（非法值返回 `400`）。
 - `params.clean_typography` 为布尔值（默认 `true`，无损中文排版清洗；传 `false` 时命令行附加 `--no-clean-typography`）。
 - `stages`：默认 `["all"]`；也可以传子集如 `["render","ocr","md"]` 逐段跑。

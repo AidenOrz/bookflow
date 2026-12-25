@@ -1,6 +1,17 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-24
+更新时间：2026-12-25
+
+## 2026-12-25：新增 MinerU 解析档位（`mineru_tier`）CLI 与 WebUI 选择器
+
+- **实测依据**：`E:\workspace\mineru\REPORT-20261213-MinerU多档位帕累托与算力评估.md`（45 页跨 3 本扫描样书、RTX 3060 Laptop 6 GB）确认 `standard` 为唯一高质量帕累托最优点（词级胜率 89.2%，保留原生 `index` 目录块，峰值显存 3433 MiB）；`flash`/`basic` 纯 ONNX 省显存但字准略输 RapidOCR；`advanced` 慢 29% 且丢失原生 `index` 目录块。
+- **底层与 CLI 链路（`run_mineru.py`、`bookflow_lib/env.py`、`bookflow.py`、`bookflow_lib/stages.py`）**：
+  - 新增 `--tier` / `--mineru-tier`（`flash` / `basic` / `standard` / `advanced`，默认 `standard`），持久化至 `manifest.params.mineru_tier` 并同步透传至术语页补跑调用；
+  - `check_env()` 仅对 VLM 档位（`standard`/`advanced`）强制校验 `>= 6000 MiB` 显存，`flash`/`basic` 在 `mineru-kit` 可用时放行；非 `standard` 档位写入 `engine.tier`。
+- **WebUI 前后端（`webui/jobs.py`、`webui/views.py`、`webui/static/js/params.js`、`webui/static/js/new.js`）**：
+  - 内置方案、自定义方案、参数校验、`resolve_params()`、`restore_params()` 与 `build_argv()` 全量支持 `mineru_tier`；
+  - 「新建任务」第 2 步在「OCR 引擎」旁并排新增 **MinerU 档位** 下拉框与动态速度/显存/目录块提示（选 `rapidocr` 时自动禁用，选 `advanced` 时醒目提示风险），`mineruAvailabilityState(doctorData, tier)` 同步支持纯 ONNX 档位免 6 GB 显存判定。
+- **测试与文档**：扩充 `tests/test_mineru_pipeline.py`、`tests/test_webui.py`、`tests/test_webui_js.py`，同步 `webui/API.md`、`docs/AGENT_CONTRACT.md`、`AGENT_GUIDE.md`、`README.md`。
 
 ## 2026-12-24（续）：基于六本真书实测升级 `audit.py` 与 `fix.py` 错字审核规则
 

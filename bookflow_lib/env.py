@@ -124,12 +124,18 @@ def detect_mineru():
     return {"available": bool(kit), "kit": kit, "vram_mib": vram, "gpu_ok": gpu_ok, "reason": reason}
 
 
-def check_env(stage, no_layout=False, ocr_engine="rapidocr"):
+MINERU_VLM_TIERS = frozenset({"standard", "advanced"})
+
+
+def check_env(stage, no_layout=False, ocr_engine="rapidocr", mineru_tier="standard"):
     """按阶段检查依赖；缺什么就说清楚缺什么、换哪个解释器。"""
     pkgs = list(BASE_PKGS) + list(STAGE_PKGS.get(stage, ()))
     if stage in ("ocr", "all") and ocr_engine == "mineru":
         info = detect_mineru()
-        if not (info["available"] and info["gpu_ok"]):
+        tier = (mineru_tier or "standard").strip()
+        if not info["available"]:
+            sys.exit(info["reason"])
+        if tier in MINERU_VLM_TIERS and not info["gpu_ok"]:
             sys.exit(info["reason"])
         pkgs = BASE_PKGS
     elif stage == "all" and no_layout:

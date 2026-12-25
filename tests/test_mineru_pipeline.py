@@ -1,4 +1,5 @@
 """MinerU 离线转换、引擎路由与跨粒度互证。"""
+import contextlib
 import io
 import json
 import os
@@ -378,8 +379,19 @@ class TestMinerU(unittest.TestCase):
             env.check_env("all", ocr_engine="mineru")
             smi.side_effect = OSError
             self.assertFalse(env.detect_mineru()["gpu_ok"])
-            with self.assertRaisesRegex(SystemExit, "6000"):
-                env.check_env("ocr", ocr_engine="mineru")
+            # 2x2 显存矩阵：available=True, gpu_ok=False 下 VLM 档拦截，纯 ONNX 档放行
+            for vlm_tier in ("standard", "advanced"):
+                with self.assertRaisesRegex(SystemExit, "6000"):
+                    env.check_env("ocr", ocr_engine="mineru", mineru_tier=vlm_tier)
+            for onnx_tier in ("flash", "basic"):
+                env.check_env("ocr", ocr_engine="mineru", mineru_tier=onnx_tier)
+        # available=False 时四档全部拦截
+        with patch.object(env, "detect_mineru", return_value={
+            "available": False, "kit": None, "gpu_ok": False, "vram_mib": None, "reason": "missing mineru-kit"
+        }):
+            for tier in ("flash", "basic", "standard", "advanced"):
+                with self.assertRaisesRegex(SystemExit, "missing mineru-kit"):
+                    env.check_env("ocr", ocr_engine="mineru", mineru_tier=tier)
 
     def test_auto_and_priority(self):
         a = self.a
@@ -420,7 +432,8 @@ class TestMinerU(unittest.TestCase):
             cmd = fns["sh"].call_args.args[0]
             self.assertEqual(os.path.basename(cmd[1]), "run_mineru.py")
             self.assertEqual(cmd[2:], ["--pdf", "book.pdf", "--pages", str(self.pages), "--dst",
-                                      paths.ocr_dir(self.work, "ocr_mineru"), "--limit-pages", "3", "--force"])
+                                      paths.ocr_dir(self.work, "ocr_mineru"), "--tier", "standard",
+                                      "--limit-pages", "3", "--force"])
             fns["stage_repair"].assert_not_called()
             fns["stage_layout_guarded"].assert_not_called()
             for fn in ("stage_md", "stage_audit", "stage_decisions_guarded", "stage_epub"):
@@ -789,14 +802,48 @@ class TestMineruLayout(unittest.TestCase):
                 ))
             cmds = []
             args = bf.build_args(work=tmp, pdf="book.pdf", ocr_engine="mineru",
-                                 text_layer="verify", mineru_ocr_mode="terms")
+                                 text_layer="verify", mineru_ocr_mode="terms", mineru_tier="basic")
             with patch.object(bf, "sh", side_effect=lambda c: cmds.append(list(c))):
                 bf.stage_ocr(args)
             self.assertEqual(len(cmds), 2)
+            self.assertEqual(cmds[0][cmds[0].index("--tier") + 1], "basic")
             self.assertNotIn("--ocr-mode", cmds[0])
             self.assertIn("--pages-spec", cmds[1])
+            self.assertEqual(cmds[1][cmds[1].index("--tier") + 1], "basic")
             self.assertEqual(cmds[1][cmds[1].index("--pages-spec") + 1], "2")
             self.assertEqual(cmds[1][cmds[1].index("--ocr-mode") + 1], "ocr")
+            self.assertEqual(manifest.read_params(tmp)["mineru_tier"], "basic")
+
+    def test_mineru_tier_cli_defaults_and_passthrough(self):
+        """真实 CLI argparse 默认值为 standard，非法值拒绝，run_mineru --tier 透传且记录 engine.tier。"""
+        ap = bf.build_parser()
+        self.assertEqual(ap.parse_args(["all"]).mineru_tier, "standard")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            ap.parse_args(["all", "--mineru-tier", "ultra"])
+
+        doc = middle([block("text", "正文", .1, .2)])
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = paths.ocr_dir(tmp, "ocr_mineru")
+            for tier in ("flash", "basic", "standard", "advanced"):
+                seen_cmds = []
+
+                def _parse(cmd, check):
+                    seen_cmds.append(list(cmd))
+                    jsonio.write(os.path.join(cmd[cmd.index("-o") + 1], "book.json"), doc)
+
+                with patch.object(sys, "argv", [
+                    "run_mineru.py", "--pdf", "book.pdf", "--limit-pages", "1",
+                    "--mineru-kit", "kit", "--dst", dst, "--tier", tier, "--force"
+                ]), patch.object(mineru.subprocess, "run", side_effect=_parse), \
+                        patch.object(mineru, "pdf_page_count", return_value=1), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    mineru.main()
+                self.assertEqual(seen_cmds[0][seen_cmds[0].index("--tier") + 1], tier)
+                pd = pagedoc.read(Path(dst) / "p-001.png.json")
+                if tier != "standard":
+                    self.assertEqual(pd["engine"]["tier"], tier)
+                else:
+                    self.assertNotIn("engine", pd)
 
     def test_page_candidates_detects_foreign_term_and_mixed_diffs(self):
         """disagree._page_candidates() 同时检出外文/希腊/变音符学术术语差异与中文差异。"""
