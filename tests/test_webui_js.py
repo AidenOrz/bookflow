@@ -742,7 +742,9 @@ class TestGridSizePrefs(unittest.TestCase):
             self.assertNotIn("术语页视觉 OCR（推荐）", src, f"{rel} 不应再将术语页视觉 OCR 标为推荐")
         with open(os.path.join(ROOT, "webui", "static", "js", "new.js"), encoding="utf-8") as f:
             new_src = f.read()
-        self.assertIn('ocrEngine: "mineru"', new_src)
+        self.assertIn('ocrEngine: "auto"', new_src)
+        self.assertIn('out.ocr_engine = draft.adv.ocrEngine || "auto"', new_src)
+        self.assertLess(new_src.index('["auto",'), new_src.index('["mineru",'))
         self.assertIn('mineruTier: "standard"', new_src)
         self.assertIn('mineruOcrMode: "auto"', new_src)
 

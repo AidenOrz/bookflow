@@ -420,7 +420,9 @@ def resolve_ocr_engine(a):
         return "rapidocr"
     if getattr(a, "pdf", "") and not int(getattr(a, "limit_pages", 0) or 0):
         info = facade("detect_mineru", detect_mineru)()
-        if info["available"] and info["gpu_ok"]:
+        tier = getattr(a, "mineru_tier", "") or manifest.read(a.work)["params"].get("mineru_tier") or "standard"
+        need_vram = tier not in ("flash", "basic")
+        if info["available"] and (info["gpu_ok"] or not need_vram):
             return "mineru"
     return "rapidocr"
 

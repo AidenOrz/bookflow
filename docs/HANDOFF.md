@@ -12,6 +12,7 @@
   - 内置方案、自定义方案、参数校验、`resolve_params()`、`restore_params()` 与 `build_argv()` 全量支持 `mineru_tier`；
   - 「新建任务」第 2 步在「OCR 引擎」旁并排新增 **MinerU 档位** 下拉框与动态速度/显存/目录块提示（选 `rapidocr` 时自动禁用，选 `advanced` 时醒目提示风险），`mineruAvailabilityState(doctorData, tier)` 同步支持纯 ONNX 档位免 6 GB 显存判定。
 - **测试与文档**：扩充 `tests/test_mineru_pipeline.py`、`tests/test_webui.py`、`tests/test_webui_js.py`，同步 `webui/API.md`、`docs/AGENT_CONTRACT.md`、`AGENT_GUIDE.md`、`README.md`。
+- **默认引擎回调为自动选择**：新建任务页默认 `ocr_engine` 调整为 `auto`（MinerU 就绪时优先使用，未安装或显存不足时自动回退内置 RapidOCR 防报错）；后端 `resolve_ocr_engine()` 同步按 `mineru_tier` 判定显存要求（`standard`/`advanced` 需 ≥6 GB 显存，`flash`/`basic` 在 `mineru-kit` 可用时放行，缺失时统一回退 `rapidocr`）。
 
 ## 2026-12-24（续）：基于六本真书实测升级 `audit.py` 与 `fix.py` 错字审核规则
 

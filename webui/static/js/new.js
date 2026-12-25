@@ -11,7 +11,7 @@ const STAGE_ALL_TEXT = "全部 9 个阶段：渲染 → 文字层 → OCR → �
 
 
 const PARAM_DESC = {
-  ocr_engine: "选择主 OCR 引擎：mineru（默认，高精识别+自带版面）、auto（MinerU 就绪时优先，无则回退 RapidOCR）、rapidocr（内置引擎）。",
+  ocr_engine: "选择主 OCR 引擎：auto（默认，MinerU 就绪时优先，无则自动回退 RapidOCR）、mineru（高精识别+自带版面）、rapidocr（内置引擎）。",
   mineru_tier: "MinerU 解析档位：standard（推荐默认，1.2B VLM 帕累托最优，需 ≥6 GB 显存）；flash/basic（纯 ONNX 省显存）；advanced（两阶段 VLM，慢且丢原生目录块）。",
   mineru_ocr_mode: "控制 MinerU 对 PDF 页面的识别策略，默认使用 MinerU 自动模式。",
   dpi: "页面渲染分辨率。常规扫描书设为 300 即可，低清晰度扫描件可降到 200 以提升速度。",
@@ -133,7 +133,7 @@ export function mount(ctx) {
       noLayout: false
     },
     adv: {
-      ocrEngine: "mineru", mineruTier: "standard", mineruOcrMode: "auto", cleanTypography: true,
+      ocrEngine: "auto", mineruTier: "standard", mineruOcrMode: "auto", cleanTypography: true,
       dpi: "300", device: "auto", model: "small", limitPages: ""
     },
     // 书名与上传编号都没有可用字符时的兜底标识。
@@ -177,7 +177,7 @@ export function mount(ctx) {
     const dpiRaw = String(draft.adv.dpi === undefined || draft.adv.dpi === null ? "" : draft.adv.dpi).trim();
     const dpiOk = /^[0-9]+$/.test(dpiRaw) && Number(dpiRaw) >= 72 && Number(dpiRaw) <= 600;
     dpiAdjusted = dpiRaw !== "" && !dpiOk;
-    out.ocr_engine = draft.adv.ocrEngine || "mineru";
+    out.ocr_engine = draft.adv.ocrEngine || "auto";
     out.mineru_tier = draft.adv.mineruTier || (base.mineru_tier || "standard");
     out.mineru_ocr_mode = draft.adv.mineruOcrMode || (base.mineru_ocr_mode || "auto");
     out.clean_typography = draft.adv.cleanTypography !== false;
@@ -622,7 +622,7 @@ export function mount(ctx) {
   }
 
   function applyControlsFromDraft() {
-    ocrEngineSelect.value = draft.adv.ocrEngine || "mineru";
+    ocrEngineSelect.value = draft.adv.ocrEngine || "auto";
     mineruTierSelect.value = draft.adv.mineruTier || "standard";
     mineruModeSelect.value = draft.adv.mineruOcrMode || "auto";
     cleanTypoInput.checked = draft.adv.cleanTypography !== false;
@@ -791,7 +791,7 @@ export function mount(ctx) {
     renderMineruTierHint();
   }
 
-  // --- OCR 引擎与 MinerU 档位选择（默认推荐 MinerU standard；未安装时提供清晰提示与一键回退） ---
+  // --- OCR 引擎与 MinerU 档位选择（默认自动选择：MinerU 就绪时优先使用，未安装自动回退 RapidOCR） ---
   const ocrEngineSelect = el("select", {
     class: "select",
     onchange: (ev) => {
@@ -800,8 +800,8 @@ export function mount(ctx) {
       renderMineruTierHint();
     }
   }, [
-    ["mineru", "MinerU（默认 · 高精识别 + 自带版面分析）"],
-    ["auto", "自动选择（MinerU 就绪时优先，无则回退 RapidOCR）"],
+    ["auto", "自动选择（默认 · MinerU 就绪时优先，无则回退 RapidOCR）"],
+    ["mineru", "MinerU（高精识别 + 自带版面分析）"],
     ["rapidocr", "RapidOCR（内置引擎）"]
   ].map(([v, lbl]) => el("option", { value: v, selected: draft.adv.ocrEngine === v }, lbl)));
   const mineruHint = el("span", { class: "field-hint" });
@@ -823,7 +823,7 @@ export function mount(ctx) {
 
   function renderMineruTierHint() {
     clear(mineruTierHint);
-    const eng = draft.adv.ocrEngine || "mineru";
+    const eng = draft.adv.ocrEngine || "auto";
     const tier = draft.adv.mineruTier || "standard";
     const disabled = eng === "rapidocr";
     mineruTierSelect.disabled = disabled;
@@ -887,12 +887,16 @@ export function mount(ctx) {
             )
           )
         ));
+      } else if (draft.adv.ocrEngine === "rapidocr") {
+        mineruHint.appendChild(el("span", { text: "当前使用内置 RapidOCR 引擎，无需配置 MinerU。" }));
       } else {
-        mineruHint.appendChild(el("span", { text: ms.hint }));
+        mineruHint.appendChild(el("span", {
+          text: "未检测到可用 MinerU，将自动回退内置 RapidOCR 正常出书。" + (ms.hint ? "（" + ms.hint + "）" : "")
+        }));
       }
       return;
     }
-    mineruHint.appendChild(el("span", { text: "默认优先使用 MinerU；若本机未配置 BOOKFLOW_MINERU_KIT，启动时可自动回退 RapidOCR。" }));
+    mineruHint.appendChild(el("span", { text: "默认自动选择：MinerU 就绪时优先使用，未配置 BOOKFLOW_MINERU_KIT 时自动回退内置 RapidOCR。" }));
   }
   renderMineruHint();
   renderMineruTierHint();

@@ -400,7 +400,18 @@ class TestMinerU(unittest.TestCase):
             self.assertEqual(bf.resolve_ocr_engine(a), "mineru")
             info["gpu_ok"] = False
             self.assertEqual(bf.resolve_ocr_engine(a), "rapidocr")
+            for tier in ("standard", "advanced"):
+                a.mineru_tier = tier
+                self.assertEqual(bf.resolve_ocr_engine(a), "rapidocr")
+            for tier in ("flash", "basic"):
+                a.mineru_tier = tier
+                self.assertEqual(bf.resolve_ocr_engine(a), "mineru")
+            info["available"] = False
+            a.mineru_tier = "flash"
+            self.assertEqual(bf.resolve_ocr_engine(a), "rapidocr")
+            info["available"] = True
             info["gpu_ok"] = True
+            a.mineru_tier = "standard"
             a.limit_pages = 2
             self.assertEqual(bf.resolve_ocr_engine(a), "rapidocr")
             a.limit_pages = 0
