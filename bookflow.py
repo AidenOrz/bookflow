@@ -148,6 +148,10 @@ def build_parser():
     ap.add_argument("--toc-depth", type=int, default=3)
     ap.add_argument("--ocr-engine", choices=["auto", "mineru", "rapidocr"], default="auto",
                     help="auto 沿用原书引擎；新书全本在 MinerU standard 可用且显存足够时优先使用它")
+    ap.add_argument("--mineru-tier", dest="mineru_tier",
+                    choices=["flash", "basic", "standard", "advanced"], default="standard",
+                    help="MinerU 解析档位：standard=1.2B VLM 帕累托最优（推荐默认）；"
+                         "flash/basic=纯 ONNX 省显存（<6GB 可跑）；advanced=两阶段 VLM（慢且丢原生目录块）")
     ap.add_argument("--mineru-ocr-mode", dest="mineru_ocr_mode",
                     choices=["auto", "terms", "ocr"], default="terms",
                     help="MinerU 识别模式：terms=有文字层核对时仅对含外文/学术术语页强制视觉 OCR（默认）；"
@@ -312,6 +316,7 @@ def main():
                               no_layout=bool(a.no_layout),
                               conservative_fix=bool(a.conservative_fix),
                               clean_typography=bool(a.clean_typography),
+                              mineru_tier=a.mineru_tier,
                               mineru_ocr_mode=a.mineru_ocr_mode,
                               toc_depth=a.toc_depth,
                               limit_pages=a.limit_pages or None)
@@ -324,7 +329,7 @@ def main():
         check_pdftoppm()
     if a.stage in ("ocr", "all"):
         a.ocr_engine = resolve_ocr_engine(a)
-    check_env(a.stage, no_layout=a.no_layout, ocr_engine=a.ocr_engine)
+    check_env(a.stage, no_layout=a.no_layout, ocr_engine=a.ocr_engine, mineru_tier=a.mineru_tier)
     if a.stage == "all":
         stage_manifest.stage(a.work, "render", lambda: stage_render(a),
                              count_of=lambda _r: len(_rendered_pages(paths.pages_dir(a.work))))

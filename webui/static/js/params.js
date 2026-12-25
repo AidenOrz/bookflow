@@ -14,6 +14,7 @@
 
 export const PARAM_LABELS = {
   ocr_engine: "OCR 引擎",
+  mineru_tier: "MinerU 档位",
   mineru_ocr_mode: "MinerU 识别模式",
   md_src: "正文来源",
   dpi: "渲染 DPI",
@@ -35,6 +36,12 @@ const VALUE_LABELS = {
     auto: "自动选择",
     mineru: "MinerU（高精识别+版面）",
     rapidocr: "RapidOCR（内置引擎）"
+  },
+  mineru_tier: {
+    standard: "standard（推荐 · 1.2B VLM，帕累托最优）",
+    flash: "flash（纯 ONNX 极速，省显存）",
+    basic: "basic（纯 ONNX + 公式/表格）",
+    advanced: "advanced（两阶段 VLM，慢且丢目录块）"
   },
   mineru_ocr_mode: {
     auto: "自动（MinerU 默认）",
@@ -69,7 +76,7 @@ const VALUE_LABELS = {
 };
 
 // 参数在确认表格里的固定顺序：先界面可改的，再方案自带的。
-export const PARAM_ORDER = ["ocr_engine", "mineru_ocr_mode", "dpi", "device", "model", "limit_pages",
+export const PARAM_ORDER = ["ocr_engine", "mineru_tier", "mineru_ocr_mode", "dpi", "device", "model", "limit_pages",
                             "text_layer", "clean_typography", "conservative_fix", "no_layout",
                             "procs", "toc_depth", "force"];
 

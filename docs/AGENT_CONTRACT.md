@@ -183,6 +183,7 @@ GET /api/runs/{id}/page?page=p-021.png[&box=x0,y0,x1,y1]
 
 - `bookflow.py all|ocr --work <dir> --pdf <path> --ocr-engine auto|mineru|rapidocr`：
   优先级 **显式 `--ocr-engine` > `BOOKFLOW_OCR_ENGINE`（系统环境变量或 `bookflow.env`）> `manifest.params.ocr_engine` > `auto`**；`auto` 沿用原书引擎，新书全本在 `mineru-kit` 就绪且显存 ≥6000 MiB 时优先 `mineru`。
+- `--mineru-tier flash|basic|standard|advanced`（默认 `standard`，持久化至 `manifest.params.mineru_tier`）：实测 `standard` 为唯一高质量帕累托最优点（完整保留 `index` 目录块 + 1.2B VLM 语义识别）；`flash`/`basic` 纯 ONNX 档位在 `<6000 MiB` 显存下也放行；`advanced` 为两阶段 VLM 且会丢失原生 `index` 目录块。
 - `--mineru-ocr-mode terms|ocr|auto`（默认 `terms`）：`terms` 在 `text_layer=verify` 时先常规产出全书 MinerU 结果，再自动扫描 `ocr_text` 中含外文/学术术语的页面定向补跑 `--ocr-mode ocr`（写入 `engine.ocr_mode="ocr"`）；`ocr` 全本强制视觉 OCR；`auto` 沿用 MinerU 默认行为。
 - `--no-clean-typography`（默认开启 `clean_typography=True`）：关闭 `layout.to_markdown_with_pages()` 中的无损中文排版清洗（清理正文汉字间多余单空格、中文半角冒号/逗号/分号及混用括号；标题仅清标点保留空格，表格/图片块与 URL/时间/英文/千分位数字不受影响）。
 - `bookflow.py apply --work <dir> [--src <dir>] [--decisions <path>] [--apply] [--then layout,md,epub] [--json]`：默认 dry-run；带 `--apply --then ...` 回填后串联重跑下游并输出 `schema = "bookflow.apply"`。

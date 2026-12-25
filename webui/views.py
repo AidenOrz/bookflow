@@ -40,7 +40,7 @@ QA_LEVELS = {
 QA_LOWER_BOUND_KINDS = ("SHORT_PARA", "DUP_PARA", "NO_END_PUNCT",
                         "断句被切开", "疑似连读")
 
-RERUN_PARAM_KEYS = ("dpi", "procs", "device", "model", "ocr_engine", "mineru_ocr_mode", "toc_depth",
+RERUN_PARAM_KEYS = ("dpi", "procs", "device", "model", "ocr_engine", "mineru_tier", "mineru_ocr_mode", "toc_depth",
                     "text_layer", "conservative_fix", "clean_typography", "no_layout", "limit_pages")
 
 
@@ -1177,6 +1177,7 @@ def build_argv(run_root, stages, params, pdf="", title="", author="", publisher=
         base += ["--publisher", publisher]
     for k, flag in (("dpi", "--dpi"), ("procs", "--procs"), ("device", "--device"),
                     ("model", "--model"), ("ocr_engine", "--ocr-engine"),
+                    ("mineru_tier", "--mineru-tier"),
                     ("mineru_ocr_mode", "--mineru-ocr-mode"), ("toc_depth", "--toc-depth"),
                     ("text_layer", "--text-layer"), ("ocr_src", "--ocr-src"),
                     ("ocr_alt", "--ocr-alt"), ("only", "--only"), ("out", "--out"),
@@ -1229,6 +1230,10 @@ def resolve_params(preset_id, explicit):
     if eng not in (None, ""):
         if eng not in ("auto", "mineru", "rapidocr"):
             raise ValueError("不支持的 ocr_engine：%r（仅支持 auto / mineru / rapidocr）" % (eng,))
+    mtier = out.get("mineru_tier")
+    if mtier not in (None, ""):
+        if mtier not in ("flash", "basic", "standard", "advanced"):
+            raise ValueError("不支持的 mineru_tier：%r（仅支持 flash / basic / standard / advanced）" % (mtier,))
     mmode = out.get("mineru_ocr_mode")
     if mmode not in (None, ""):
         if mmode not in ("auto", "terms", "ocr"):
@@ -1253,6 +1258,10 @@ def restore_params(run_root, explicit=None):
     if eng not in (None, ""):
         if eng not in ("auto", "mineru", "rapidocr"):
             raise ValueError("不支持的 ocr_engine：%r（仅支持 auto / mineru / rapidocr）" % (eng,))
+    mtier = out.get("mineru_tier")
+    if mtier not in (None, ""):
+        if mtier not in ("flash", "basic", "standard", "advanced"):
+            raise ValueError("不支持的 mineru_tier：%r（仅支持 flash / basic / standard / advanced）" % (mtier,))
     mmode = out.get("mineru_ocr_mode")
     if mmode not in (None, ""):
         if mmode not in ("auto", "terms", "ocr"):

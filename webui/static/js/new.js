@@ -11,7 +11,8 @@ const STAGE_ALL_TEXT = "全部 9 个阶段：渲染 → 文字层 → OCR → �
 
 
 const PARAM_DESC = {
-  ocr_engine: "选择主 OCR 引擎：mineru（默认，高精识别+自带版面）、auto（MinerU 就绪时优先，无则回退 RapidOCR）、rapidocr（内置引擎）。",
+  ocr_engine: "选择主 OCR 引擎：auto（默认，MinerU 就绪时优先，无则自动回退 RapidOCR）、mineru（高精识别+自带版面）、rapidocr（内置引擎）。",
+  mineru_tier: "MinerU 解析档位：standard（推荐默认，1.2B VLM 帕累托最优，需 ≥6 GB 显存）；flash/basic（纯 ONNX 省显存）；advanced（两阶段 VLM，慢且丢原生目录块）。",
   mineru_ocr_mode: "控制 MinerU 对 PDF 页面的识别策略，默认使用 MinerU 自动模式。",
   dpi: "页面渲染分辨率。常规扫描书设为 300 即可，低清晰度扫描件可降到 200 以提升速度。",
   device: "OCR 推理使用的计算设备；默认 auto，由系统自动选择可用设备。",
@@ -27,11 +28,20 @@ const PARAM_DESC = {
 };
 
 // 纯函数：提取 MinerU 可用状态（无 DOM 依赖，便于 Node 单测）。
-export function mineruAvailabilityState(doctorData) {
+export function mineruAvailabilityState(doctorData, tier = "standard") {
   const items = (doctorData && Array.isArray(doctorData.items)) ? doctorData.items : [];
   const mu = items.filter((x) => x && x.name === "mineru")[0] || null;
   if (!mu) return { status: "unknown", ok: false, path: "", hint: "" };
   if (mu.ok) return { status: "ready", ok: true, path: mu.path || "", hint: "" };
+  const onnxOnly = tier === "flash" || tier === "basic";
+  if (onnxOnly && mu.path) {
+    return {
+      status: "ready",
+      ok: true,
+      path: mu.path,
+      hint: "纯 ONNX 档位（" + tier + "）无需 6 GB 显存即可运行。"
+    };
+  }
   return {
     status: "missing",
     ok: false,
@@ -48,7 +58,7 @@ export function normalizeCustomPresetPayload(name, description, params) {
   const cleanDesc = String(description || "").trim().slice(0, 200);
   const src = (params && typeof params === "object") ? params : {};
   const allow = [
-    "ocr_engine", "mineru_ocr_mode", "text_layer", "conservative_fix",
+    "ocr_engine", "mineru_tier", "mineru_ocr_mode", "text_layer", "conservative_fix",
     "clean_typography", "no_layout", "dpi", "device", "model",
     "limit_pages", "procs", "toc_depth"
   ];
@@ -123,7 +133,7 @@ export function mount(ctx) {
       noLayout: false
     },
     adv: {
-      ocrEngine: "mineru", mineruOcrMode: "auto", cleanTypography: true,
+      ocrEngine: "auto", mineruTier: "standard", mineruOcrMode: "auto", cleanTypography: true,
       dpi: "300", device: "auto", model: "small", limitPages: ""
     },
     // 书名与上传编号都没有可用字符时的兜底标识。
@@ -167,7 +177,8 @@ export function mount(ctx) {
     const dpiRaw = String(draft.adv.dpi === undefined || draft.adv.dpi === null ? "" : draft.adv.dpi).trim();
     const dpiOk = /^[0-9]+$/.test(dpiRaw) && Number(dpiRaw) >= 72 && Number(dpiRaw) <= 600;
     dpiAdjusted = dpiRaw !== "" && !dpiOk;
-    out.ocr_engine = draft.adv.ocrEngine || "mineru";
+    out.ocr_engine = draft.adv.ocrEngine || "auto";
+    out.mineru_tier = draft.adv.mineruTier || (base.mineru_tier || "standard");
     out.mineru_ocr_mode = draft.adv.mineruOcrMode || (base.mineru_ocr_mode || "auto");
     out.clean_typography = draft.adv.cleanTypography !== false;
     out.dpi = dpiOk ? Number(dpiRaw) : 300;
@@ -611,7 +622,8 @@ export function mount(ctx) {
   }
 
   function applyControlsFromDraft() {
-    ocrEngineSelect.value = draft.adv.ocrEngine || "mineru";
+    ocrEngineSelect.value = draft.adv.ocrEngine || "auto";
+    mineruTierSelect.value = draft.adv.mineruTier || "standard";
     mineruModeSelect.value = draft.adv.mineruOcrMode || "auto";
     cleanTypoInput.checked = draft.adv.cleanTypography !== false;
     dpiInput.value = draft.adv.dpi;
@@ -621,6 +633,7 @@ export function mount(ctx) {
     customTextLayerSelect.value = draft.custom.textLayer || "off";
     customConservativeInput.checked = !!draft.custom.conservativeFix;
     customNoLayoutInput.checked = !!draft.custom.noLayout;
+    renderMineruTierHint();
   }
 
   async function doDeletePreset(p) {
@@ -761,6 +774,7 @@ export function mount(ctx) {
     if (p && p.params && !p.isVirtualCustom) {
       const pp = p.params;
       if (pp.ocr_engine) draft.adv.ocrEngine = pp.ocr_engine;
+      if (pp.mineru_tier) draft.adv.mineruTier = pp.mineru_tier;
       if (pp.mineru_ocr_mode) draft.adv.mineruOcrMode = pp.mineru_ocr_mode;
       if (pp.clean_typography !== undefined) draft.adv.cleanTypography = pp.clean_typography !== false;
       if (pp.dpi !== undefined) draft.adv.dpi = String(pp.dpi);
@@ -774,24 +788,75 @@ export function mount(ctx) {
     applyControlsFromDraft();
     renderPresets();
     renderMineruHint();
+    renderMineruTierHint();
   }
 
-  // --- OCR 引擎选择（默认推荐 MinerU；未安装时提供清晰提示与一键回退） ---
+  // --- OCR 引擎与 MinerU 档位选择（默认自动选择：MinerU 就绪时优先使用，未安装自动回退 RapidOCR） ---
   const ocrEngineSelect = el("select", {
     class: "select",
-    onchange: (ev) => { draft.adv.ocrEngine = ev.target.value; renderMineruHint(); }
+    onchange: (ev) => {
+      draft.adv.ocrEngine = ev.target.value;
+      renderMineruHint();
+      renderMineruTierHint();
+    }
   }, [
-    ["mineru", "MinerU（默认 · 高精识别 + 自带版面分析）"],
-    ["auto", "自动选择（MinerU 就绪时优先，无则回退 RapidOCR）"],
+    ["auto", "自动选择（默认 · MinerU 就绪时优先，无则回退 RapidOCR）"],
+    ["mineru", "MinerU（高精识别 + 自带版面分析）"],
     ["rapidocr", "RapidOCR（内置引擎）"]
   ].map(([v, lbl]) => el("option", { value: v, selected: draft.adv.ocrEngine === v }, lbl)));
   const mineruHint = el("span", { class: "field-hint" });
 
+  const mineruTierSelect = el("select", {
+    class: "select",
+    onchange: (ev) => {
+      draft.adv.mineruTier = ev.target.value;
+      renderMineruHint();
+      renderMineruTierHint();
+    }
+  }, [
+    ["standard", "standard（推荐 · 1.2B VLM，帕累托最优）"],
+    ["flash", "flash（纯 ONNX 极速，省显存）"],
+    ["basic", "basic（纯 ONNX + 公式/表格）"],
+    ["advanced", "advanced（两阶段 VLM，慢且丢目录块）"]
+  ].map(([v, lbl]) => el("option", { value: v, selected: (draft.adv.mineruTier || "standard") === v }, lbl)));
+  const mineruTierHint = el("span", { class: "field-hint" });
+
+  function renderMineruTierHint() {
+    clear(mineruTierHint);
+    const eng = draft.adv.ocrEngine || "auto";
+    const tier = draft.adv.mineruTier || "standard";
+    const disabled = eng === "rapidocr";
+    mineruTierSelect.disabled = disabled;
+    if (disabled) {
+      mineruTierHint.appendChild(el("span", { text: "当前选择 RapidOCR，MinerU 档位不生效。" }));
+      return;
+    }
+    if (tier === "standard") {
+      mineruTierHint.appendChild(el("span", {
+        text: "推荐默认：ONNX 版面 + 1.2B VLM，字准与目录保留帕累托最优（需 ≥6 GB 显存，350 页约 20.7 分钟）。"
+      }));
+    } else if (tier === "flash") {
+      mineruTierHint.appendChild(el("span", {
+        text: "纯 ONNX 极速档（<6 GB 可跑，350 页约 3.7 分钟），字准略输 RapidOCR、复杂表易丢字。"
+      }));
+    } else if (tier === "basic") {
+      mineruTierHint.appendChild(el("span", {
+        text: "纯 ONNX + 公式/表格模型（<6 GB 可跑，350 页约 6.5 分钟），纯正文与 flash 一致。"
+      }));
+    } else {
+      mineruTierHint.appendChild(el("span", {
+        style: { color: "var(--warn, #b45309)" },
+        text: "⚠ 两阶段 VLM 慢 29%、多耗电 24%，净字准仅多 3 处且会丢失原生目录块（index），一般不推荐。"
+      }));
+    }
+  }
+
   function renderMineruHint() {
     clear(mineruHint);
-    const ms = mineruAvailabilityState(ctx.store.doctor);
+    const ms = mineruAvailabilityState(ctx.store.doctor, draft.adv.mineruTier || "standard");
     if (ms.status === "ready") {
-      mineruHint.appendChild(el("span", { text: "MinerU 已就绪" + (ms.path ? "：" + ms.path : "") + "。" }));
+      const extra = ms.hint ? "（" + ms.hint + "）" : "。";
+      mineruHint.appendChild(el("span", { text: "MinerU 已就绪" + (ms.path ? "：" + ms.path : "") + extra }));
       return;
     }
     if (ms.status === "missing") {
@@ -803,28 +868,44 @@ export function mount(ctx) {
             el("div", { class: "row-gap", style: { marginTop: "6px" } },
               el("button", {
                 class: "btn btn-sm", type: "button",
-                onclick: () => { draft.adv.ocrEngine = "rapidocr"; ocrEngineSelect.value = "rapidocr"; renderMineruHint(); }
+                onclick: () => {
+                  draft.adv.ocrEngine = "rapidocr";
+                  ocrEngineSelect.value = "rapidocr";
+                  renderMineruHint();
+                  renderMineruTierHint();
+                }
               }, "切回 RapidOCR"),
               el("button", {
                 class: "btn btn-sm btn-ghost", type: "button",
-                onclick: () => { draft.adv.ocrEngine = "auto"; ocrEngineSelect.value = "auto"; renderMineruHint(); }
+                onclick: () => {
+                  draft.adv.ocrEngine = "auto";
+                  ocrEngineSelect.value = "auto";
+                  renderMineruHint();
+                  renderMineruTierHint();
+                }
               }, "改为自动选择")
             )
           )
         ));
+      } else if (draft.adv.ocrEngine === "rapidocr") {
+        mineruHint.appendChild(el("span", { text: "当前使用内置 RapidOCR 引擎，无需配置 MinerU。" }));
       } else {
-        mineruHint.appendChild(el("span", { text: ms.hint }));
+        mineruHint.appendChild(el("span", {
+          text: "未检测到可用 MinerU，将自动回退内置 RapidOCR 正常出书。" + (ms.hint ? "（" + ms.hint + "）" : "")
+        }));
       }
       return;
     }
-    mineruHint.appendChild(el("span", { text: "默认优先使用 MinerU；若本机未配置 BOOKFLOW_MINERU_KIT，启动时可自动回退 RapidOCR。" }));
+    mineruHint.appendChild(el("span", { text: "默认自动选择：MinerU 就绪时优先使用，未配置 BOOKFLOW_MINERU_KIT 时自动回退内置 RapidOCR。" }));
   }
   renderMineruHint();
+  renderMineruTierHint();
   if (!ctx.store.doctor) {
     getDoctor().then((doc) => {
       if (!ctx.alive()) return;
       ctx.store.doctor = doc;
       renderMineruHint();
+      renderMineruTierHint();
     }).catch(() => { /* 忽略自检失败，保留中性提示 */ });
   }
 
@@ -917,10 +998,15 @@ export function mount(ctx) {
     customBox,
     presetError,
     el("div", { class: "nw-form", style: { marginTop: "12px" } },
-      el("label", { class: "field nw-field-wide" },
+      el("label", { class: "field" },
         el("span", { class: "field-label", text: "OCR 引擎" }),
         ocrEngineSelect,
         mineruHint
+      ),
+      el("label", { class: "field" },
+        el("span", { class: "field-label", text: "MinerU 档位" }),
+        mineruTierSelect,
+        mineruTierHint
       )
     ),
     el("div", { class: "nw-adv" }, advToggle, advBody),
@@ -1078,7 +1164,7 @@ export function mount(ctx) {
     if (!preset) { toast("没有可用的方案", "error"); return; }
 
     const params = effectiveParams();
-    const ms = mineruAvailabilityState(ctx.store.doctor);
+    const ms = mineruAvailabilityState(ctx.store.doctor, params.mineru_tier);
     if (params.ocr_engine === "mineru" && ms.status === "missing") {
       const fallbackOk = await confirmDialog({
         title: "未检测到 MinerU",
@@ -1142,7 +1228,7 @@ export function mount(ctx) {
     panel1.hidden = n !== 1;
     panel2.hidden = n !== 2;
     panel3.hidden = n !== 3;
-    if (n === 2) { renderPresets(); renderMineruHint(); }
+    if (n === 2) { renderPresets(); renderMineruHint(); renderMineruTierHint(); }
     if (n === 3) { renderStep3(); }
     renderStepper();
     const panel = n === 1 ? panel1 : n === 2 ? panel2 : panel3;

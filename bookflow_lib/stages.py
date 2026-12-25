@@ -420,7 +420,9 @@ def resolve_ocr_engine(a):
         return "rapidocr"
     if getattr(a, "pdf", "") and not int(getattr(a, "limit_pages", 0) or 0):
         info = facade("detect_mineru", detect_mineru)()
-        if info["available"] and info["gpu_ok"]:
+        tier = getattr(a, "mineru_tier", "") or manifest.read(a.work)["params"].get("mineru_tier") or "standard"
+        need_vram = tier not in ("flash", "basic")
+        if info["available"] and (info["gpu_ok"] or not need_vram):
             return "mineru"
     return "rapidocr"
 
@@ -433,8 +435,9 @@ def stage_ocr(a):
             sys.exit("MinerU OCR 阶段需要 --pdf")
         ocr = paths.ocr_dir(a.work, "ocr_mineru", create=True)
         mode = getattr(a, "mineru_ocr_mode", "") or manifest.read_params(a.work).get("mineru_ocr_mode") or "terms"
+        tier = getattr(a, "mineru_tier", "") or manifest.read_params(a.work).get("mineru_tier") or "standard"
         cmd = [PY, os.path.join(HERE, "run_mineru.py"),
-               "--pdf", a.pdf, "--pages", pages, "--dst", ocr]
+               "--pdf", a.pdf, "--pages", pages, "--dst", ocr, "--tier", tier]
         if getattr(a, "limit_pages", 0):
             cmd += ["--limit-pages", str(a.limit_pages)]
         if mode == "ocr":
@@ -460,9 +463,11 @@ def stage_ocr(a):
                     facade("sh", sh)([
                         PY, os.path.join(HERE, "run_mineru.py"),
                         "--pdf", a.pdf, "--pages", pages, "--dst", ocr,
+                        "--tier", tier,
                         "--pages-spec", spec, "--ocr-mode", "ocr", "--force",
                     ])
-        stage_manifest.params(a.work, ocr_engine=engine, mineru_ocr_mode=mode, md_src_explicit=False)
+        stage_manifest.params(a.work, ocr_engine=engine, mineru_tier=tier,
+                              mineru_ocr_mode=mode, md_src_explicit=False)
         return ocr
     else:
         ocr = paths.ocr_dir(a.work, "ocr", create=True)

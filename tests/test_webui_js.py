@@ -49,6 +49,7 @@ import { taskHash } from %(outputMod)s;
 import { stageMetaParts, computeHeadProgress, proofreadTimelineInfo, createLogBatcher } from %(progressMod)s;
 import { cssPropName } from %(uiMod)s;
 import { mineruAvailabilityState, normalizeCustomPresetPayload } from %(newMod)s;
+import { paramLabel, formatParamValue } from %(paramsMod)s;
 import { pruneSubmittedLocal } from %(mod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
@@ -124,9 +125,20 @@ const out = {
     muUnknown: mineruAvailabilityState(null),
     muReady: mineruAvailabilityState({ items: [{ name: "mineru", ok: true, path: "D:/mineru.exe" }] }),
     muMissing: mineruAvailabilityState({ items: [{ name: "mineru", ok: false, fix: "请配置 MinerU" }] }),
+    muLowVramStd: mineruAvailabilityState({ items: [{ name: "mineru", ok: false, path: "D:/mineru.exe", fix: "显存不足" }] }, "standard"),
+    muLowVramFlash: mineruAvailabilityState({ items: [{ name: "mineru", ok: false, path: "D:/mineru.exe", fix: "显存不足" }] }, "flash"),
+    muLowVramBasic: mineruAvailabilityState({ items: [{ name: "mineru", ok: false, path: "D:/mineru.exe", fix: "显存不足" }] }, "basic"),
+    muLowVramAdv: mineruAvailabilityState({ items: [{ name: "mineru", ok: false, path: "D:/mineru.exe", fix: "显存不足" }] }, "advanced"),
+    tierLabel: paramLabel("mineru_tier"),
+    tierValues: {
+      flash: formatParamValue("mineru_tier", "flash"),
+      basic: formatParamValue("mineru_tier", "basic"),
+      standard: formatParamValue("mineru_tier", "standard"),
+      advanced: formatParamValue("mineru_tier", "advanced"),
+    },
     normEmpty: normalizeCustomPresetPayload("   ", "", {}),
     normOk: normalizeCustomPresetPayload(" 我的方案 ", " 说明 ", {
-      ocr_engine: "mineru", mineru_ocr_mode: "auto", text_layer: "off", bad_key: 123, dpi: 300
+      ocr_engine: "mineru", mineru_tier: "basic", mineru_ocr_mode: "auto", text_layer: "off", bad_key: 123, dpi: 300
     }),
   }
 };
@@ -172,6 +184,7 @@ def _probe():
             "progressMod": _js_url(PROGRESS_JS),
             "uiMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "ui.js")),
             "newMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "new.js")),
+            "paramsMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "params.js")),
             "cssPropsJs": json.dumps(["paddingLeft", "marginTop", "--pr-grid-img-h", "minHeight"], ensure_ascii=False),
             "stripJs": json.dumps([
                 "小王", "agent:claude", "人:小王", "human:x", "人:agent:claude",
@@ -706,11 +719,21 @@ class TestGridSizePrefs(unittest.TestCase):
         self.assertEqual(got["muReady"], {"status": "ready", "ok": True, "path": "D:/mineru.exe", "hint": ""})
         self.assertEqual(got["muMissing"]["status"], "missing")
         self.assertFalse(got["muMissing"]["ok"])
+        self.assertEqual(got["muLowVramStd"]["status"], "missing")
+        self.assertEqual(got["muLowVramAdv"]["status"], "missing")
+        self.assertEqual(got["muLowVramFlash"]["status"], "ready")
+        self.assertEqual(got["muLowVramBasic"]["status"], "ready")
+        self.assertEqual(got["tierLabel"], "MinerU 档位")
+        self.assertIn("推荐", got["tierValues"]["standard"])
+        self.assertIn("ONNX", got["tierValues"]["flash"])
+        self.assertIn("ONNX", got["tierValues"]["basic"])
+        self.assertIn("丢目录块", got["tierValues"]["advanced"])
         self.assertFalse(got["normEmpty"]["ok"])
         self.assertTrue(got["normOk"]["ok"])
         self.assertEqual(got["normOk"]["payload"]["name"], "我的方案")
         self.assertNotIn("bad_key", got["normOk"]["payload"]["params"])
         self.assertEqual(got["normOk"]["payload"]["params"]["ocr_engine"], "mineru")
+        self.assertEqual(got["normOk"]["payload"]["params"]["mineru_tier"], "basic")
         self.assertEqual(got["normOk"]["payload"]["params"]["mineru_ocr_mode"], "auto")
 
         for rel in ("new.js", "params.js"):
@@ -719,7 +742,10 @@ class TestGridSizePrefs(unittest.TestCase):
             self.assertNotIn("术语页视觉 OCR（推荐）", src, f"{rel} 不应再将术语页视觉 OCR 标为推荐")
         with open(os.path.join(ROOT, "webui", "static", "js", "new.js"), encoding="utf-8") as f:
             new_src = f.read()
-        self.assertIn('ocrEngine: "mineru"', new_src)
+        self.assertIn('ocrEngine: "auto"', new_src)
+        self.assertIn('out.ocr_engine = draft.adv.ocrEngine || "auto"', new_src)
+        self.assertLess(new_src.index('["auto",'), new_src.index('["mineru",'))
+        self.assertIn('mineruTier: "standard"', new_src)
         self.assertIn('mineruOcrMode: "auto"', new_src)
 
 

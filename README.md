@@ -203,6 +203,7 @@ MinerU（v4.x，standard 档识别 + 版面分析）自带 `onnxruntime-directml
    BOOKFLOW_MINERU_KIT=E:\workspace\mineru\.venv\Scripts\mineru-kit.exe
    ```
 4. 在工作台顶栏点 **刷新**（或运行 `bookflow.py doctor`），`mineru` 状态即会变为就绪（无需重启服务）。
+5. **档位选择**：推荐默认 **`standard`**（ONNX 版面 + 1.2B VLM，帕累托最优，350 页约 20.7 分钟、需 ≥6 GB 显存）；可在 WebUI「新建任务」页的 **MinerU 档位** 下拉框或 CLI `--mineru-tier` 中切换（`flash` / `basic` 为纯 ONNX 省显存档但字准略低；`advanced` 耗时更长且会丢失原生目录块，一般不推荐）。
 
 ### 2. Poppler（`pdftoppm` / `pdftotext` / `pdfinfo`）
 

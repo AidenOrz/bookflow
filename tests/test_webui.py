@@ -166,10 +166,13 @@ class TestState(ServerCase):
         self.assertEqual(by["scan"]["text_layer"], "off")
         self.assertTrue(by["scan"]["conservative_fix"])
         self.assertTrue(by["scan"]["clean_typography"])
+        self.assertEqual(by["scan"]["mineru_tier"], "standard")
         self.assertEqual(by["scan"]["mineru_ocr_mode"], "auto")
         self.assertEqual(by["modern"]["text_layer"], "verify")
         self.assertTrue(by["modern"]["clean_typography"])
+        self.assertEqual(by["modern"]["mineru_tier"], "standard")
         self.assertEqual(by["modern"]["mineru_ocr_mode"], "auto")
+        self.assertEqual(by["sample"]["mineru_tier"], "standard")
         self.assertEqual(by["sample"]["mineru_ocr_mode"], "auto")
         self.assertEqual(by["sample"]["limit_pages"], 20)
 
@@ -184,6 +187,7 @@ class TestState(ServerCase):
         self.assertEqual(self.jreq("POST", "/api/presets", {"name": "   ", "params": {}})[0], 400)
         self.assertEqual(self.jreq("POST", "/api/presets", {"id": "scan", "name": "劫持内置", "params": {}})[0], 400)
         self.assertEqual(self.jreq("POST", "/api/presets", {"name": "坏模式", "params": {"mineru_ocr_mode": "bad"}})[0], 400)
+        self.assertEqual(self.jreq("POST", "/api/presets", {"name": "坏档位", "params": {"mineru_tier": "ultra"}})[0], 400)
         self.assertEqual(self.jreq("DELETE", "/api/presets/scan")[0], 400)
         self.assertEqual(self.jreq("DELETE", "/api/presets/no-such-preset")[0], 404)
 
@@ -193,6 +197,7 @@ class TestState(ServerCase):
             "description": "MinerU 全本识别",
             "params": {
                 "ocr_engine": "mineru",
+                "mineru_tier": "basic",
                 "mineru_ocr_mode": "ocr",
                 "text_layer": "off",
                 "conservative_fix": True,
@@ -212,6 +217,7 @@ class TestState(ServerCase):
         # 4) resolve_params 穿透加载自定义方案
         resolved = ws.resolve_params(pid, {"dpi": 400})
         self.assertEqual(resolved["ocr_engine"], "mineru")
+        self.assertEqual(resolved["mineru_tier"], "basic")
         self.assertEqual(resolved["mineru_ocr_mode"], "ocr")
         self.assertEqual(resolved["dpi"], 400)
 
@@ -221,22 +227,36 @@ class TestState(ServerCase):
         self.assertNotIn(pid, [p["id"] for p in deleted["presets"]])
 
     def test_resolve_params_merges_override(self):
-        p = ws.resolve_params("modern", {"dpi": 200, "text_layer": "off", "clean_typography": False, "mineru_ocr_mode": "ocr"})
+        p = ws.resolve_params("modern", {"dpi": 200, "text_layer": "off", "clean_typography": False,
+                                         "mineru_tier": "flash", "mineru_ocr_mode": "ocr"})
         self.assertEqual(p["dpi"], 200)
         self.assertEqual(p["text_layer"], "off")
         self.assertFalse(p["clean_typography"])
+        self.assertEqual(p["mineru_tier"], "flash")
         self.assertEqual(p["mineru_ocr_mode"], "ocr")
-        argv_on = ws.build_argv("runs/x", ["all"], {"clean_typography": True, "mineru_ocr_mode": "terms"})
+        argv_on = ws.build_argv("runs/x", ["all"], {"clean_typography": True, "mineru_tier": "basic",
+                                                    "mineru_ocr_mode": "terms"})
         self.assertNotIn("--no-clean-typography", argv_on)
+        self.assertIn("--mineru-tier", argv_on)
+        self.assertEqual(argv_on[argv_on.index("--mineru-tier") + 1], "basic")
         self.assertIn("--mineru-ocr-mode", argv_on)
         argv_off = ws.build_argv("runs/x", ["all"], {"clean_typography": False})
         self.assertIn("--no-clean-typography", argv_off)
+        with self.assertRaises(ValueError):
+            ws.resolve_params("modern", {"mineru_tier": "bogus"})
         with self.assertRaises(ValueError):
             ws.resolve_params("modern", {"mineru_ocr_mode": "bogus"})
         with self.assertRaises(ValueError):
             ws.resolve_params("modern", {"text_layer": "bogus"})
         with self.assertRaises(ValueError):
             ws.resolve_params("nope", {})
+        # restore_params 透传并拦截非法 mineru_tier
+        rroot = _mk_run(self.tmp, "run-tier")
+        import manifest as _mf
+        _mf.set_params(rroot, mineru_tier="flash")
+        self.assertEqual(ws.restore_params(rroot)["mineru_tier"], "flash")
+        with self.assertRaises(ValueError):
+            ws.restore_params(rroot, {"mineru_tier": "ultra"})
 
 
 class TestPathsSafety(ServerCase):

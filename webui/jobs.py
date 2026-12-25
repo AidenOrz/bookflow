@@ -27,15 +27,15 @@ PRESETS = [
     {"id": "scan", "name": "扫描本",
      "description": "没有可用文字层，全程 OCR；形近字只出候选不自动改",
      "params": {"text_layer": "off", "conservative_fix": True, "clean_typography": True,
-                "mineru_ocr_mode": "auto", "no_layout": False}},
+                "mineru_tier": "standard", "mineru_ocr_mode": "auto", "no_layout": False}},
     {"id": "modern", "name": "带文字层书籍",
      "description": "文字层可用：抽出来与 OCR 交叉验证，正文用文字层",
      "params": {"text_layer": "verify", "conservative_fix": False, "clean_typography": True,
-                "mineru_ocr_mode": "auto", "no_layout": False}},
+                "mineru_tier": "standard", "mineru_ocr_mode": "auto", "no_layout": False}},
     {"id": "sample", "name": "前 20 页极速打样",
      "description": "只渲染前 20 页，几分钟出一本样书给排版预览",
      "params": {"text_layer": "verify", "conservative_fix": False, "clean_typography": True,
-                "mineru_ocr_mode": "auto", "no_layout": False, "limit_pages": 20}},
+                "mineru_tier": "standard", "mineru_ocr_mode": "auto", "no_layout": False, "limit_pages": 20}},
 ]
 
 BUILTIN_PRESET_IDS = frozenset({"scan", "modern", "sample", "custom"})
@@ -48,6 +48,7 @@ _CUSTOM_PRESET_BASE = {
         "text_layer": "off",
         "conservative_fix": False,
         "clean_typography": True,
+        "mineru_tier": "standard",
         "mineru_ocr_mode": "auto",
         "no_layout": False,
     },
@@ -55,7 +56,7 @@ _CUSTOM_PRESET_BASE = {
 _PRESETS_LOCK = threading.Lock()
 _RE_PRESET_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _ALLOWED_PRESET_PARAM_KEYS = (
-    "ocr_engine", "mineru_ocr_mode", "text_layer", "conservative_fix",
+    "ocr_engine", "mineru_tier", "mineru_ocr_mode", "text_layer", "conservative_fix",
     "clean_typography", "no_layout", "dpi", "device", "model",
     "limit_pages", "procs", "toc_depth",
 )
@@ -344,6 +345,11 @@ def _normalize_preset_params(raw_params):
             sv = str(v).strip()
             if sv not in ("auto", "mineru", "rapidocr"):
                 raise ValueError("不支持的 ocr_engine：%r" % (sv,))
+            out[k] = sv
+        elif k == "mineru_tier":
+            sv = str(v).strip()
+            if sv not in ("flash", "basic", "standard", "advanced"):
+                raise ValueError("不支持的 mineru_tier：%r" % (sv,))
             out[k] = sv
         elif k == "mineru_ocr_mode":
             sv = str(v).strip()
