@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bookflow"
-version = "1.0.3"
+version = "1.0.4"
 description = "扫描版 PDF → 可跳转、可重排 EPUB 3.0 的本地化工作流与校对工作台"
 readme = "README.md"
 requires-python = ">=3.11"
