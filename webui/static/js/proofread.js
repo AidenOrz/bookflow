@@ -3,6 +3,7 @@
 // 前端不自己重算差异。设计规范见 docs/UI-DESIGN.md 第 5 节。
 import { el, clear, fmt, toast, errorBar, emptyState, confirmDialog,
          progressBar, skeleton } from "./ui.js";
+import { t, bi } from "./i18n.js";
 import { getDecisions, postDecisions, applyPreview, applyRun,
          acquireLease, releaseLease, rerunStage, describeError } from "./api.js";
 import { matchKey } from "./keys.js";
@@ -113,37 +114,34 @@ export function mount(ctx) {
   const progFill = progressBar(0);
   const progSub = el("span", { class: "faint", text: "" });
   const progMeta = el("div", { class: "pr-progress-meta" },
-    el("span", null, "已校对 ", progDone, el("span", { class: "faint", text: " / " }), progTotal, " 条"),
+    el("span", null, bi("已校对 ", "Reviewed "), progDone, el("span", { class: "faint", text: " / " }), progTotal, bi(" 条", "")),
     progSub
   );
-  const pendingBadge = el("span", { class: "badge badge-neutral", text: "0 条待提交" });
+  const pendingBadge = el("span", { class: "badge badge-neutral", text: t("{n} 条待提交", { n: 0 }) });
   const actorBtn = el("button", {
-    class: "btn btn-sm", type: "button", title: "选择、新建或修改当前校对者",
+    class: "btn btn-sm", type: "button", title: t("选择、新建或修改当前校对者"),
     onclick: () => openActorModal(subCtx)
   }, formatActorBtnLabel(activeProfile));
   const leaseBtn = el("button", {
     class: "btn btn-sm", type: "button", onclick: () => toggleLease()
-  }, "锁定编辑");
+  }, t("锁定编辑"));
   const ruleBtn = el("button", {
     class: "btn btn-sm", type: "button", onclick: () => openRuleModal(subCtx)
-  }, "批量规则");
+  }, t("批量规则"));
   const fastBtn = el("button", {
-    class: "btn btn-sm", type: "button", title: "按词频高置信度批量预填",
+    class: "btn btn-sm", type: "button", title: t("按词频高置信度批量预填"),
     onclick: () => openFastAcceptModal(subCtx)
-  }, "高置信快采");
+  }, t("高置信快采"));
   const submitBtn = el("button", {
     class: "btn btn-primary", type: "button", onclick: () => doSubmit()
-  }, "提交校对");
+  }, t("提交校对"));
 
-  // 分类过滤：默认只显示「含汉字」的差异（eyes），纯标点空白差异（noise）
-  // 数量往往是眼睛类的两倍，默认不显示以免淹没真问题；但**必须能切过去**，
-  // 否则界面上不存在的东西等于不存在。
   const onlySeg = el("div", { class: "segmented" });
   function wireOnlySeg() {
     clear(onlySeg);
     const counts = (data && data.kind_counts) || null;
     [["eyes", "字形差异"], ["noise", "标点空白"], ["all", "全部"]].forEach(([v, label]) => {
-      const text = counts ? (label + " (" + fmt.num(Number(counts[v] || 0)) + ")") : label;
+      const text = counts ? (t(label) + " (" + fmt.num(Number(counts[v] || 0)) + ")") : t(label);
       onlySeg.appendChild(el("button", {
         type: "button", class: only === v ? "active" : "",
         onclick: () => {
@@ -162,6 +160,10 @@ export function mount(ctx) {
   }
   wireOnlySeg();
 
+  const outputNotesLink = task && task.has_epub ? el("a", { class: "btn btn-sm btn-ghost",
+    href: taskHash(taskId, "output") + "?focus=notes" }, t("成品/脚注")) : null;
+  const backProgLink = el("a", { class: "btn", href: taskHash(taskId) }, t("返回进度"));
+
   const topBar = el("div", { class: "pr-bar" },
     el("div", { class: "pr-bar-title" }, barName, barSub),
     el("div", { class: "pr-progress" }, progMeta, progFill),
@@ -173,9 +175,8 @@ export function mount(ctx) {
       ruleBtn,
       pendingBadge,
       submitBtn,
-      task && task.has_epub ? el("a", { class: "btn btn-sm btn-ghost",
-        href: taskHash(taskId, "output") + "?focus=notes" }, "成品/脚注") : null,
-      el("a", { class: "btn", href: taskHash(taskId) }, "返回进度")
+      outputNotesLink,
+      backProgLink
     )
   );
 
@@ -212,7 +213,7 @@ export function mount(ctx) {
   // ---------- 左栏：分组 ----------
   const stagePills = el("div", { class: "pr-stage-pills" });
   const filterInput = el("input", {
-    class: "input input-sm", type: "search", placeholder: "过滤分组…",
+    class: "input input-sm", type: "search", placeholder: t("过滤分组…"),
     oninput: (ev) => { filterText = ev.target.value; renderGroups(); }
   });
   const groupsList = el("div", { class: "pr-groups" });
@@ -319,7 +320,7 @@ export function mount(ctx) {
           wireStagePills();
           renderAll();
         }
-      }, lbl + " " + fmt.num(counts[v] || 0)));
+      }, t(lbl) + " " + fmt.num(counts[v] || 0)));
     });
   }
 
@@ -370,30 +371,27 @@ export function mount(ctx) {
     const fill = progFill.querySelector(".progress-fill");
     if (fill) fill.style.width = pct + "%";
     const n = localCount();
-    pendingBadge.textContent = n > 0 ? fmt.num(n) + " 条待提交" : "无待提交";
+    pendingBadge.textContent = n > 0 ? t("{n} 条待提交", { n: fmt.num(n) }) : t("无待提交");
     pendingBadge.className = "badge " + (n > 0 ? "badge-warn" : "badge-neutral");
     const lockedOther = isLockedByOther();
     submitBtn.disabled = lockedOther || !data || data.missing;
-    submitBtn.textContent = n ? "提交校对" : "写回预览";
-    submitBtn.title = lockedOther ? "校对清单当前正由他人或 AI 锁定，请等待对方结束或点击「接管编辑」" : "";
+    submitBtn.textContent = n ? t("提交校对") : t("写回预览");
+    submitBtn.title = lockedOther ? t("校对清单当前正由他人或 AI 锁定，请等待对方结束或点击「接管编辑」") : "";
     const ls = (data && data.lease) || {};
     if (ls.active && iHoldLease()) {
-      leaseBtn.textContent = "解除锁定";
+      leaseBtn.textContent = t("解除锁定");
       leaseBtn.className = "btn btn-sm btn-warn";
     } else if (ls.active) {
-      leaseBtn.textContent = "接管编辑";
+      leaseBtn.textContent = t("接管编辑");
       leaseBtn.className = "btn btn-sm";
     } else {
-      leaseBtn.textContent = "锁定编辑";
+      leaseBtn.textContent = t("锁定编辑");
       leaseBtn.className = "btn btn-sm";
     }
-    // 0 / 0 不能说「全书已校对完」：那是「还没有清单」，两件事不能混。
-    // 实测《中国僧官制度史》没有核对阶段产物时，顶栏显示「已校对 0 / 0 条 ·
-    // 全书已校对完」——看着像干完了，其实是根本还没开始。
     const pend = Math.max(0, total - done);
-    if (!total) progSub.textContent = "还没有校对清单";
-    else if (pend > 0) progSub.textContent = "待校对 " + fmt.num(pend) + " 条";
-    else progSub.textContent = "全书已校对完";
+    if (!total) progSub.textContent = t("还没有校对清单");
+    else if (pend > 0) progSub.textContent = t("待校对 {n} 条", { n: fmt.num(pend) });
+    else progSub.textContent = t("全书已校对完");
   }
 
   // ---- 左栏分组 ----
@@ -425,32 +423,31 @@ export function mount(ctx) {
     const totalAll = flat.length;
     const needle = filterText.trim().toLowerCase();
 
-    groupsList.appendChild(el("div", { class: "pr-group-head", text: "分组" }));
+    groupsList.appendChild(el("div", { class: "pr-group-head", text: t("分组") }));
 
     const mkItem = (name, count, unlocated) => {
-      if (needle && name.toLowerCase().indexOf(needle) < 0) return;
+      const displayName = name === "全部" ? t("全部") : (name === "未定位" ? t("未定位") : name);
+      if (needle && name.toLowerCase().indexOf(needle) < 0 && displayName.toLowerCase().indexOf(needle) < 0) return;
       const isActive = currentGroup === name;
       const btn = el("button", {
         type: "button",
         class: "pr-group" + (isActive ? " active" : "") + (unlocated ? " is-unlocated" : ""),
         onclick: () => selectGroup(name)
       },
-        el("span", { class: "pr-group-label", text: name, title: name }),
+        el("span", { class: "pr-group-label", text: displayName, title: displayName }),
         el("span", { class: "pr-group-count", text: fmt.num(count) })
       );
       groupsList.appendChild(btn);
     };
 
-    // 「全部」在 viewFilter === "all" 时显示全书总数，筛选视图下显示筛选命中数
     const topTotal = viewFilter === "all" ? Number((data && data.total) || totalAll) : totalAll;
     mkItem("全部", topTotal, false);
     names.forEach((g) => mkItem(g.name, g.count, g.unlocated));
 
-    // 未定位说明
     if (currentGroup === "未定位") {
       groupsList.appendChild(el("div", { class: "pr-unloc-note" },
         el("span", { text: "⚠" }),
-        el("span", { text: "这些建议在原页找不到对应行，必须人工核对并补真实坐标，不能直接采纳。" })
+        el("span", { text: t("这些建议在原页找不到对应行，必须人工核对并补真实坐标，不能直接采纳。") })
       ));
     }
   }
@@ -582,19 +579,17 @@ export function mount(ctx) {
     // 否则先禁按钮、再用快捷键 A 仍然能把它标成「采用 A」。
     const it = current();
     if (it && it.need_line_confirm && (verdict === "A" || verdict === "B")) {
-      toast("这一条定位不可靠，请用「自行输入」提交整行", "warn");
+      toast(t("这一条定位不可靠，请用「自行输入」提交整行"), "warn");
       return;
     }
     const item = current();
     if (!item) return;
-    // 未定位条目没有 y0，后端 decisions.submit 会整份拒绝（不是跳过这一条），
-    // 所以键盘也不能判它 —— 否则一次按键就能让整次提交失败。
     if (item.unlocated) {
-      toast("请先在右侧选择原文行并绑定坐标", "warn");
+      toast(t("请先在右侧选择原文行并绑定坐标"), "warn");
       return;
     }
     if (verdict === "B" && !hasCandidateB(item)) {
-      toast("这一条没有 B 候选，请采用 A 保留原文或用「自行输入」修改", "warn");
+      toast(t("这一条没有 B 候选，请采用 A 保留原文或用「自行输入」修改"), "warn");
       return;
     }
     local.set(item.key, {
@@ -625,15 +620,17 @@ export function mount(ctx) {
       !it.need_line_confirm && !it.unlocated && !it.conflict_locked
       && (v !== "B" || hasCandidateB(it)));
     if (!items.length) {
-      toast("本组没有可批量标记的条目（需整行确认、未定位、已锁定或无 B 候选条目已跳过）", "warn");
+      toast(t("本组没有可批量标记的条目（需整行确认、未定位、已锁定或无 B 候选条目已跳过）"), "warn");
       return;
     }
-    const label = v === "A" ? "采用 A（保留原文）" : "采用 B";
+    const label = v === "A" ? t("采用 A（保留原文）") : t("采用 B");
+    const grpLabel = currentGroup === "全部" ? t("全部") : currentGroup;
     confirmDialog({
-      title: "整组" + label,
-      message: "把「" + currentGroup + "」中可批量处理的 " + fmt.num(items.length)
-        + " 条标为" + label + "。这是批量操作，之后仍可在提交前逐条改判。",
-      confirmText: "整组" + (v === "A" ? "采用 A" : "采用 B")
+      title: v === "A" ? t("整组采用 A（保留原文）") : t("整组采用 B"),
+      message: t("把「{group}」中可批量处理的 {n} 条标为{label}。这是批量操作，之后仍可在提交前逐条改判。", {
+        group: grpLabel, n: fmt.num(items.length), label
+      }),
+      confirmText: v === "A" ? t("整组采用 A") : t("整组采用 B")
     }).then((ok) => {
       if (!ok || !alive()) return;
       let n = 0;
@@ -645,7 +642,7 @@ export function mount(ctx) {
         }
       });
       groupDone.add(currentGroup);
-      toast("已标记 " + n + " 条为" + label, "success");
+      toast(t("已标记 {n} 条为{label}", { n, label }), "success");
       renderAll();
     });
   }
@@ -668,7 +665,7 @@ export function mount(ctx) {
       releaseLease(taskId, leaseToken).then(() => {
         leaseToken = "";
         saveLeaseToken(taskId, "");
-        toast("已解除编辑锁定", "success");
+        toast(t("已解除编辑锁定"), "success");
         return loadDecisions();
       }).catch((err) => {
         leaseToken = "";
@@ -687,7 +684,7 @@ export function mount(ctx) {
           leaseToken = res.token;
           saveLeaseToken(taskId, leaseToken);
         }
-        toast(force ? "已接管编辑权" : "已锁定编辑权（有效期 60 分钟）", "success");
+        toast(force ? t("已接管编辑权") : t("已锁定编辑权（有效期 60 分钟）"), "success");
         return loadDecisions();
       }).catch((err) => {
         toast(describeError(err), "error", 9000);
@@ -697,10 +694,11 @@ export function mount(ctx) {
     if (ls.active && !forceTakeover) {
       const expStr = ls.expires ? String(ls.expires).replace("T", " ").slice(0, 16) : "—";
       confirmDialog({
-        title: "接管编辑权",
-        message: "当前编辑权由「" + (ls.owner || "—") + "」锁定至 " + expStr
-          + "。接管后，对方未提交的修改将被拦截，无法覆盖你的进度。",
-        confirmText: "接管编辑"
+        title: t("接管编辑权"),
+        message: t("当前编辑权由「{owner}」锁定至 {exp}。接管后，对方未提交的修改将被拦截，无法覆盖你的进度。", {
+          owner: ls.owner || "—", exp: expStr
+        }),
+        confirmText: t("接管编辑")
       }).then((ok) => { if (ok && alive()) doAcquire(true); });
       return;
     }
@@ -710,7 +708,7 @@ export function mount(ctx) {
   function doSubmit() {
     cancelAdvance();
     if (isLockedByOther()) {
-      toast("校对清单当前正由他人或 AI 锁定，请等待对方结束或点击「接管编辑」", "warn", 7000);
+      toast(t("校对清单当前正由他人或 AI 锁定，请等待对方结束或点击「接管编辑」"), "warn", 7000);
       return;
     }
     const updates = [];
@@ -725,22 +723,20 @@ export function mount(ctx) {
       return refreshThenPreview().catch((err) => toast(describeError(err), "error", 9000));
     }
 
-    // 先把本地校对结果写进 decisions.json，再干跑预览——
-    // 顺序不能反：预览读的是盘上的校对清单，先预览只会看到旧状态。
     const btn = submitBtn;
     btn.disabled = true;
-    btn.textContent = "提交中…";
+    btn.textContent = t("提交中…");
     postDecisions(taskId, updates, baseRevision, { leaseToken: leaseToken, actor: actor }).then((res) => {
       const changed = (res && res.changed) || 0;
       const skipped = (res && res.skipped) || 0;
       const errs = (res && res.errors) || [];
       if (errs.length) {
-        toast("有 " + errs.length + " 条未能保存：" + String(errs[0]), "error", 9000);
+        toast(t("有 {n} 条未能保存：{msg}", { n: errs.length, msg: String(errs[0]) }), "error", 9000);
       }
       if (res && res.revision !== undefined) baseRevision = Number(res.revision) || 0;
-      let msg = "已提交 " + changed + " 条（跳过 " + skipped + " 条）";
+      let msg = t("已提交 {changed} 条（跳过 {skipped} 条）", { changed, skipped });
       if (res && Array.isArray(res.escalated_l3) && res.escalated_l3.length) {
-        msg += " · " + res.escalated_l3.length + " 条因多次修改已转交人工复核";
+        msg += t(" · {n} 条因多次修改已转交人工复核", { n: res.escalated_l3.length });
       }
       toast(msg, "success");
       if (res && Array.isArray(res.stop_hints) && res.stop_hints.length) {
@@ -750,13 +746,11 @@ export function mount(ctx) {
       if (localCount() > 0) {
         refreshProgress();
         return loadDecisions().then(() => {
-          if (alive()) toast("提交期间新增了 " + localCount() + " 条判定，已保留在待提交队列中", "info", 6000);
+          if (alive()) toast(t("提交期间新增了 {n} 条判定，已保留在待提交队列中", { n: localCount() }), "info", 6000);
         });
       }
       return refreshThenPreview();
     }).catch((err) => {
-      // 409 = 租约冲突或 revision 冲突。
-      // **不清空 local**：人刚敲的几十条判定不能因为一次冲突就消失。
       const st = err && err.status;
       if (st === 409) {
         const msg = String((err && err.message) || "");
@@ -764,10 +758,9 @@ export function mount(ctx) {
         if (isLease) {
           leaseToken = "";
           saveLeaseToken(taskId, "");
-          toast("提交失败：" + msg + "（你刚才选好的内容还保留着，等对方释放或点击「接管编辑」后可重试）", "error", 14000);
+          toast(t("提交失败：{msg}（你刚才选好的内容还保留着，等对方释放或点击「接管编辑」后可重试）", { msg }), "error", 14000);
         } else {
-          toast("校对清单刚被其他人或 AI 更新过，这一批尚未提交。你刚才选好的内容还保留在页面上，"
-            + "已刷新为最新清单，核对后可重新提交。", "error", 14000);
+          toast(t("校对清单刚被其他人或 AI 更新过，这一批尚未提交。你刚才选好的内容还保留在页面上，已刷新为最新清单，核对后可重新提交。"), "error", 14000);
         }
         return loadDecisions().then(() => { showBanner(); });
       }
@@ -775,7 +768,7 @@ export function mount(ctx) {
     }).then(() => {
       if (!alive()) return;
       btn.disabled = false;
-      btn.textContent = "提交校对";
+      btn.textContent = t("提交校对");
       refreshProgress();
     });
   }
@@ -797,7 +790,7 @@ export function mount(ctx) {
     applying = true;
     applyRun(taskId, undefined, { leaseToken: leaseToken }).then((res) => {
       const jobId = (res && res.job_id) || "";
-      toast("已开始写回并重建成品，正在跳转到处理进度查看日志", "success");
+      toast(t("已开始写回并重建成品，正在跳转到处理进度查看日志"), "success");
       ctx.navigate(taskHash(taskId) + (jobId ? "?job=" + encodeURIComponent(jobId) : ""));
     }).catch((err) => {
       toast(describeError(err), "error", 9000);
@@ -840,26 +833,26 @@ export function mount(ctx) {
     const ls = (data && data.lease) || {};
     if (ls.active) {
       const expStr = ls.expires ? String(ls.expires).replace("T", " ").slice(0, 16) : "—";
-      const roleLabel = ls.role === "agent" ? "AI 助手" : (ls.role === "human" ? "人工" : (ls.role || "其他"));
+      const roleLabel = ls.role === "agent" ? t("AI 助手") : (ls.role === "human" ? t("人工") : (ls.role || t("其他")));
       if (isLockedByOther()) {
         const takeBtn = el("button", { class: "btn btn-sm", type: "button",
-          onclick: () => toggleLease(false) }, "接管编辑");
+          onclick: () => toggleLease(false) }, t("接管编辑"));
         rows.push(el("div", { class: "pr-banner-row pr-banner-warn" },
           el("span", { text: "🔒" }),
-          el("span", null, "当前正由 ", el("b", { text: ls.owner || "—" }),
-            "（" + roleLabel + "）锁定处理（有效期至 " + expStr + "），暂不能提交。"),
+          el("span", null, t("当前正由 {owner}（{role}）锁定处理（有效期至 {exp}），暂不能提交。", {
+            owner: ls.owner || "—", role: roleLabel, exp: expStr
+          })),
           takeBtn
         ));
       } else {
         const relBtn = el("button", { class: "btn btn-sm", type: "button",
-          onclick: () => toggleLease(false) }, "解除锁定");
-        // 持锁期间改过名时要说清楚：后端写 by 时优先用**领锁那个署名**（API.md §4），
-        // 所以现在这批活还是记在旧名下。不说的话，改完名提交会发现归属没变。
+          onclick: () => toggleLease(false) }, t("解除锁定"));
         const renamed = ls.owner && ls.owner !== actor;
         rows.push(el("div", { class: "pr-banner-row pr-banner-info" },
           el("span", { text: "🔓" }),
-          el("span", null, "你已锁定编辑权（" + (ls.owner || actor) + "），有效期至 " + expStr + "。"
-            + (renamed ? "锁登记在旧署名下，提交会记到它名下；要改归属请先解除锁定再重新锁定。" : "")),
+          el("span", null, t("你已锁定编辑权（{owner}），有效期至 {exp}。", {
+            owner: ls.owner || actor, exp: expStr
+          }) + (renamed ? t("锁登记在旧署名下，提交会记到它名下；要改归属请先解除锁定再重新锁定。") : "")),
           relBtn
         ));
       }
@@ -867,18 +860,18 @@ export function mount(ctx) {
       const expStr = ls.expires ? String(ls.expires).replace("T", " ").slice(0, 16) : "—";
       rows.push(el("div", { class: "pr-banner-row pr-banner-info" },
         el("span", { text: "⏱" }),
-        el("span", null, "上一位编辑者 " + (ls.owner || "—") + " 的锁定已于 " + expStr + " 过期，现在可以正常提交。")
+        el("span", null, t("上一位编辑者 {owner} 的锁定已于 {exp} 过期，现在可以正常提交。", {
+          owner: ls.owner || "—", exp: expStr
+        }))
       ));
     }
     const unloc = (data && data.unlocated) || [];
     if (unloc.length) {
       rows.push(el("div", { class: "pr-banner-row pr-banner-warn" },
         el("span", { text: "⚠" }),
-        el("span", null,
-          el("b", { text: fmt.num(unloc.length) }),
-          " 条建议在原页找不到对应行（未定位），必须人工补真实坐标才能采纳。"),
+        el("span", null, t("{n} 条建议在原页找不到对应行（未定位），必须人工补真实坐标才能采纳。", { n: fmt.num(unloc.length) })),
         el("button", { class: "btn btn-sm", type: "button",
-          onclick: () => selectGroup("未定位") }, "立即去定位")));
+          onclick: () => selectGroup("未定位") }, t("立即去定位"))));
     }
     if (!rows.length) { banner.hidden = true; return; }
     banner.hidden = false;
@@ -924,19 +917,19 @@ export function mount(ctx) {
           onclick: async (ev) => {
             const b = ev.currentTarget;
             b.disabled = true;
-            b.textContent = "生成中…";
+            b.textContent = t("生成中…");
             try {
               const res = await rerunStage(taskId, "decisions", { params: { from_: "all", merge: true } });
               const jid = res && res.job_id ? String(res.job_id) : "";
-              toast("已开始生成校对清单，正在跳转到进度日志", "success");
+              toast(t("已开始生成校对清单，正在跳转到进度日志"), "success");
               ctx.navigate(taskHash(taskId) + (jid ? "?job=" + encodeURIComponent(jid) : ""));
             } catch (err) {
               b.disabled = false;
-              b.textContent = "生成校对清单 (audit/fix)";
-              toast("生成失败：" + describeError(err), "error", 9000);
+              b.textContent = t("生成校对清单 (audit/fix)");
+              toast(t("生成失败：{msg}", { msg: describeError(err) }), "error", 9000);
             }
           }
-        }, "生成校对清单 (audit/fix)");
+        }, t("生成校对清单 (audit/fix)"));
         const switchTo = (targetOnly) => {
           only = targetOnly;
           index = 0;
@@ -946,26 +939,27 @@ export function mount(ctx) {
         };
         showBodyEmpty(
           emptyState(
-            isMissing ? "这本书还没有校对清单" : ("「" + lbl + "」分类下没有条目"),
+            isMissing ? t("这本书还没有校对清单") : t("「{label}」分类下没有条目", { label: lbl }),
             isMissing
-              ? "纯扫描书没有 PDF 文字层，无需跑「核对」；点击下方按钮即可汇总形近字审核（audit）、修复候选（fix）与质检异常生成校对清单。"
-              : "当前「" + lbl + "」分类下没有条目（共 " + fmt.num(Number(data.total || 0))
-                + " 条其他校对项），可切换回有数据的分类查看或重新汇总校对清单。",
+              ? t("纯扫描书没有 PDF 文字层，无需跑「核对」；点击下方按钮即可汇总形近字审核（audit）、修复候选（fix）与质检异常生成校对清单。")
+              : t("当前「{label}」分类下没有条目（共 {n} 条其他校对项），可切换回有数据的分类查看或重新汇总校对清单。", {
+                  label: lbl, n: fmt.num(Number(data.total || 0))
+                }),
             el("div", { class: "pr-empty-actions" },
               !isMissing && reqOnly !== "eyes" && Number(counts.eyes || 0) > 0
                 ? el("button", {
                     class: "btn btn-primary", type: "button",
                     onclick: () => switchTo("eyes")
-                  }, "切回字形差异 (" + fmt.num(Number(counts.eyes || 0)) + ")")
+                  }, t("切回字形差异 ({n})", { n: fmt.num(Number(counts.eyes || 0)) }))
                 : null,
               !isMissing && reqOnly !== "all"
                 ? el("button", {
                     class: "btn", type: "button",
                     onclick: () => switchTo("all")
-                  }, "查看全部 (" + fmt.num(Number(counts.all || data.total || 0)) + ")")
+                  }, t("查看全部 ({n})", { n: fmt.num(Number(counts.all || data.total || 0)) }))
                 : null,
               genBtn,
-              el("a", { class: "btn btn-ghost", href: taskHash(taskId) }, "回到处理进度")
+              el("a", { class: "btn btn-ghost", href: taskHash(taskId) }, t("回到处理进度"))
             )
           )
         );
@@ -1029,6 +1023,36 @@ export function mount(ctx) {
     if (!alive()) return;
     renderDecideView(subCtx);
   }
+  function onActorsChanged() {
+    if (!alive()) return;
+    actorStore = loadActorStore();
+    activeProfile = getActiveProfile(actorStore);
+    actor = actorStringOf(activeProfile);
+    actorBtn.textContent = formatActorBtnLabel(activeProfile);
+    showBanner();
+    refreshProgress();
+  }
+  function onGridPrefsChanged() {
+    if (!alive()) return;
+    gridPrefs = loadGridPrefs();
+    if (viewMode === "grid") renderEvidence();
+  }
+  function onLangSoftRefresh() {
+    if (!alive()) return;
+    actorBtn.textContent = formatActorBtnLabel(activeProfile);
+    actorBtn.title = t("选择、新建或修改当前校对者");
+    ruleBtn.textContent = t("批量规则");
+    fastBtn.textContent = t("高置信快采");
+    fastBtn.title = t("按词频高置信度批量预填");
+    filterInput.placeholder = t("过滤分组…");
+    if (outputNotesLink) outputNotesLink.textContent = t("成品/脚注");
+    backProgLink.textContent = t("返回进度");
+    clear(progMeta).appendChild(el("span", null, bi("已校对 ", "Reviewed "), progDone, el("span", { class: "faint", text: " / " }), progTotal, bi(" 条", "")));
+    progMeta.appendChild(progSub);
+    wireOnlySeg();
+    renderAll();
+    showBanner();
+  }
   function onBeforeUnload(ev) {
     if (localCount() > 0) {
       ev.preventDefault();
@@ -1038,15 +1062,17 @@ export function mount(ctx) {
   if (typeof ctx.setDirtyCheck === "function") {
     ctx.setDirtyCheck(() => {
       const n = localCount();
-      return n > 0 ? ("当前有 " + fmt.num(n) + " 条未提交的校对判定，刷新将丢失这些修改。") : "";
+      return n > 0 ? t("当前有 {n} 条未提交的校对判定，刷新将丢失这些修改。", { n: fmt.num(n) }) : "";
     });
   }
 
   document.addEventListener("keydown", onKey);
   window.addEventListener("bookflow:keys-changed", onKeysChanged);
+  window.addEventListener("bookflow:actors-changed", onActorsChanged);
+  window.addEventListener("bookflow:grid-prefs-changed", onGridPrefsChanged);
+  window.addEventListener("bookflow:lang-soft-refresh", onLangSoftRefresh);
   window.addEventListener("beforeunload", onBeforeUnload);
 
-  // 首屏
   clear(stage);
   stage.appendChild(skeleton(5));
   loadDecisions().catch((err) => {
@@ -1056,15 +1082,17 @@ export function mount(ctx) {
       errorBar(describeError(err)),
       el("div", { class: "row-gap" },
         el("button", { class: "btn btn-primary", type: "button",
-          onclick: () => { location.reload(); } }, "重试"))
+          onclick: () => { location.reload(); } }, t("重试")))
     ));
   });
 
-  // cleanup：切走页面时必须解绑键盘，否则旧页面的快捷键会继续吃掉按键
   root.__cleanup = function () {
     cancelAdvance();
     document.removeEventListener("keydown", onKey);
     window.removeEventListener("bookflow:keys-changed", onKeysChanged);
+    window.removeEventListener("bookflow:actors-changed", onActorsChanged);
+    window.removeEventListener("bookflow:grid-prefs-changed", onGridPrefsChanged);
+    window.removeEventListener("bookflow:lang-soft-refresh", onLangSoftRefresh);
     window.removeEventListener("beforeunload", onBeforeUnload);
     if (typeof ctx.setDirtyCheck === "function") ctx.setDirtyCheck(null);
     if (es) { try { es.close(); } catch (e) { /* 忽略 */ } es = null; }

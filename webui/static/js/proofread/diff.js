@@ -1,9 +1,10 @@
 // 校对页字符差异高亮与引擎来源文案辅助函数。
 import { el } from "../ui.js";
+import { t, translatedMap } from "../i18n.js";
 
 // 本地未提交状态标签：key -> {verdict, replacement}
 // verdict: "" 未判定 / "A" / "B" / "C" / "?"
-export const VERDICT_LABEL = { A: "采用 A", B: "采用 B", C: "自行输入", "?": "跳过" };
+export const VERDICT_LABEL = translatedMap({ A: "采用 A", B: "采用 B", C: "自行输入", "?": "跳过" });
 
 export function opClass(op) {
   if (op === "replace") return "d-replace";
@@ -81,13 +82,13 @@ export function renderDiffSide(diff, side, fullText) {
     } else if (seg.kind === "missing") {
       frag.appendChild(el("span", {
         class: "d-missing",
-        title: "本侧缺少（另一侧为：" + seg.text + "）",
+        title: t("本侧缺少（另一侧为：{text}）", { text: seg.text }),
         "aria-hidden": "true"
       }, seg.text));
     } else {
       frag.appendChild(el("mark", {
         class: opClass(seg.op),
-        title: seg.op === "extra" ? "本侧多出" : "差异字"
+        title: seg.op === "extra" ? t("本侧多出") : t("差异字")
       }, seg.text));
     }
   }
@@ -129,6 +130,6 @@ export function engineCaption(data) {
   const eb = engineName(src.b_engine);
   const left = ea || a;
   const right = eb || b;
-  if (left && !right) return "来源 " + left;
-  return "A 侧 " + (left || "?") + " ｜ B 侧 " + (right || "?");
+  if (left && !right) return t("来源 {left}", { left });
+  return t("A 侧 {left} ｜ B 侧 {right}", { left: left || "?", right: right || "?" });
 }

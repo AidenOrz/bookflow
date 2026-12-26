@@ -4,15 +4,16 @@
 import { el, clear, fmt, toast, confirmDialog, emptyState, progressBar,
          STAGES, STAGE_LABELS, STAGE_HINTS, STATUS_LABELS, statusClass,
          stageOf } from "./ui.js";
+import { t, bi, translatedMap } from "./i18n.js";
 import { openJobStream, abortRun, rerunStage, jobStatus, getRunStatus, describeError } from "./api.js";
 
-const EXTRA_STAGE_LABELS = {
+const EXTRA_STAGE_LABELS = translatedMap({
   apply: "写回裁决",
   ocr2: "第二引擎 OCR",
   disagree: "双引擎交叉比对",
   decisions: "校对清单",
   proofread: "校对"
-};
+});
 
 const TIMELINE_STEPS = [
   "render", "textlayer", "ocr", "repair", "layout", "md", "verify", "audit", "proofread", "epub"
@@ -80,20 +81,20 @@ export function createLogBatcher(opts) {
 
 // 纯函数：计算「校对」时间线步骤的状态、元数据与入口按钮（不含 DOM 依赖，便于 Node 单测）。
 export function proofreadTimelineInfo(task, statusData, liveStages) {
-  const t = task || {};
+  const tk = task || {};
   const dec = (statusData && statusData.decisions) || null;
   const lv = liveStages || {};
   const liveApply = lv.apply || {};
   const liveDec = lv.decisions || {};
 
-  const hasTaskTotal = t.total_decisions !== undefined && t.total_decisions !== null;
-  const hasTaskPending = t.pending_decisions !== undefined && t.pending_decisions !== null;
+  const hasTaskTotal = tk.total_decisions !== undefined && tk.total_decisions !== null;
+  const hasTaskPending = tk.pending_decisions !== undefined && tk.pending_decisions !== null;
   const present = dec
     ? !!dec.present
-    : ((Number(t.total_decisions) || 0) > 0 || (Number(t.pending_decisions) || 0) > 0);
-  const total = dec ? (Number(dec.total) || 0) : (hasTaskTotal ? (Number(t.total_decisions) || 0) : 0);
+    : ((Number(tk.total_decisions) || 0) > 0 || (Number(tk.pending_decisions) || 0) > 0);
+  const total = dec ? (Number(dec.total) || 0) : (hasTaskTotal ? (Number(tk.total_decisions) || 0) : 0);
   const invalid = dec ? (Number(dec.invalid) || 0) : 0;
-  const pending = dec ? (Number(dec.pending) || 0) : (hasTaskPending ? (Number(t.pending_decisions) || 0) : 0);
+  const pending = dec ? (Number(dec.pending) || 0) : (hasTaskPending ? (Number(tk.pending_decisions) || 0) : 0);
   const applied = dec && dec.status ? (Number(dec.status.applied) || 0) : 0;
   const effectiveTotal = Math.max(0, total - invalid);
   const decided = Math.max(0, effectiveTotal - pending);
@@ -102,9 +103,9 @@ export function proofreadTimelineInfo(task, statusData, liveStages) {
     const isApply = liveApply.status === "running";
     return {
       status: "running",
-      statusLabel: isApply ? "写回中" : "生成中",
+      statusLabel: isApply ? t("写回中") : t("生成中"),
       metaParts: stageMetaParts({}, isApply ? liveApply : liveDec, "running"),
-      actionLabel: present ? "再次查看" : "进入",
+      actionLabel: present ? t("再次查看") : t("进入"),
       primary: false,
       canEnter: true
     };
@@ -112,14 +113,14 @@ export function proofreadTimelineInfo(task, statusData, liveStages) {
   if (present && pending > 0) {
     return {
       status: "degraded",
-      statusLabel: "待校对",
+      statusLabel: t("待校对"),
       metaParts: [
-        "待校对 " + fmt.num(pending) + " 条",
+        t("待校对 {n} 条", { n: fmt.num(pending) }),
         decided > 0
-          ? ("已处理 " + fmt.num(decided) + "/" + fmt.num(effectiveTotal))
-          : ("共 " + fmt.num(effectiveTotal) + " 条")
+          ? t("已处理 {done}/{total}", { done: fmt.num(decided), total: fmt.num(effectiveTotal) })
+          : t("共 {n} 条", { n: fmt.num(effectiveTotal) })
       ],
-      actionLabel: "去校对",
+      actionLabel: t("去校对"),
       primary: true,
       canEnter: true
     };
@@ -127,14 +128,14 @@ export function proofreadTimelineInfo(task, statusData, liveStages) {
   if (present && pending === 0 && effectiveTotal > 0) {
     return {
       status: "ok",
-      statusLabel: applied > 0 ? "已写回" : "已校对",
+      statusLabel: applied > 0 ? t("已写回") : t("已校对"),
       metaParts: [
         applied > 0
-          ? ("已写回 " + fmt.num(applied) + " 条")
-          : ("已校对 " + fmt.num(decided) + " 条"),
-        "共 " + fmt.num(effectiveTotal) + " 条"
+          ? t("已写回 {n} 条", { n: fmt.num(applied) })
+          : t("已校对 {n} 条", { n: fmt.num(decided) }),
+        t("共 {n} 条", { n: fmt.num(effectiveTotal) })
       ],
-      actionLabel: "再次查看",
+      actionLabel: t("再次查看"),
       primary: false,
       canEnter: true
     };
@@ -142,18 +143,18 @@ export function proofreadTimelineInfo(task, statusData, liveStages) {
   if (present && effectiveTotal === 0) {
     return {
       status: "ok",
-      statusLabel: "无需校对",
-      metaParts: ["共 0 条差异"],
-      actionLabel: "再次查看",
+      statusLabel: t("无需校对"),
+      metaParts: [t("共 0 条差异")],
+      actionLabel: t("再次查看"),
       primary: false,
       canEnter: true
     };
   }
   return {
     status: "missing",
-    statusLabel: "未生成",
+    statusLabel: t("未生成"),
     metaParts: [],
-    actionLabel: "进入",
+    actionLabel: t("进入"),
     primary: false,
     canEnter: true
   };
@@ -188,27 +189,27 @@ export function stageMetaParts(rec, live, status) {
     const lvPct = _hasVal(lv.percent) && !isNaN(Number(lv.percent)) ? Number(lv.percent) : null;
     if (lvTotal > 0) {
       if (lvPct !== null) parts.push(fmt.percent(lvPct));
-      parts.push("页 " + lvPage + "/" + lvTotal);
+      parts.push(t("页 {page}/{total}", { page: lvPage, total: lvTotal }));
     } else if (lvPage > 0) {
-      parts.push("已产出 " + fmt.num(lvPage) + " 页");
+      parts.push(t("已产出 {n} 页", { n: fmt.num(lvPage) }));
     } else if (lvPct !== null && lvPct > 0) {
       parts.push(fmt.percent(lvPct));
     }
     if (Number(lv.eta_seconds) > 0) {
-      parts.push("剩余约 " + fmt.dur(lv.eta_seconds));
+      parts.push(t("剩余约 {dur}", { dur: fmt.dur(lv.eta_seconds) }));
     }
     return parts;
   }
 
   if (_hasVal(r.elapsed) && !isNaN(Number(r.elapsed))) {
-    parts.push("耗时 " + fmt.dur(r.elapsed));
+    parts.push(t("耗时 {dur}", { dur: fmt.dur(r.elapsed) }));
   }
   const hasRecCount = _hasVal(r.count) && !isNaN(Number(r.count));
   if (st !== "missing" && st !== "skipped" && hasRecCount
       && (Number(r.count) > 0 || st === "degraded")) {
-    parts.push("数量 " + fmt.num(r.count));
+    parts.push(t("数量 {n}", { n: fmt.num(r.count) }));
   } else if (st === "ok" && ((Number(lv.page) || 0) > 0 || (Number(lv.total) || 0) > 0)) {
-    parts.push("数量 " + fmt.num(Number(lv.page) || Number(lv.total)));
+    parts.push(t("数量 {n}", { n: fmt.num(Number(lv.page) || Number(lv.total)) }));
   }
   if (r.at) parts.push(fmt.datetime(r.at));
   return parts;
@@ -216,9 +217,9 @@ export function stageMetaParts(rec, live, status) {
 
 // 纯函数：计算顶部进度条（执行中合并 liveStages 与当前阶段百分比，空闲态沿用 task.progress）。
 export function computeHeadProgress(task, liveStages, execActive) {
-  const t = task || {};
-  const p = t.progress || {};
-  const list = t.stages || [];
+  const tk = task || {};
+  const p = tk.progress || {};
+  const list = tk.stages || [];
   const total = typeof p.total === "number" && p.total ? p.total : STAGES.length;
   const doneSet = { ok: true, degraded: true, skipped: true };
 
@@ -231,7 +232,7 @@ export function computeHeadProgress(task, liveStages, execActive) {
     let runningFrac = 0;
     for (let i = 0; i < STAGES.length; i++) {
       const name = STAGES[i];
-      const rec = stageOf(t, name);
+      const rec = stageOf(tk, name);
       const lv = liveStages[name] || {};
       const st = lv.status || rec.status || "missing";
       if (doneSet[st]) {
@@ -247,7 +248,7 @@ export function computeHeadProgress(task, liveStages, execActive) {
 
   // 「当前阶段」只对能跑的阶段有意义（与 status.py 的 cur_ok 口径一致）。
   const cur = p.current || "";
-  const curRec = cur ? stageOf(t, cur) : null;
+  const curRec = cur ? stageOf(tk, cur) : null;
   const curOk = !!curRec && curRec.can_run !== false;
   return {
     done: done,
@@ -276,27 +277,25 @@ export function mount(ctx) {
   if (!task) {
     root.appendChild(el("section", { class: "card" },
       el("div", { class: "card-body" },
-        emptyState("找不到这个任务",
-          "任务 " + taskId + " 不在当前工作目录下。可能是目录被移动，或者状态还没刷新。",
+        emptyState(t("找不到这个任务"),
+          t("任务 {id} 不在当前工作目录下。可能是目录被移动，或者状态还没刷新。", { id: taskId }),
           el("button", {
             class: "btn btn-primary", type: "button",
-            // 这里不能复用页面内的 reloadState：它在页面结构建好之后才可用，
-            // 而这条分支根本没往下建。重新拉一次 state 再走一遍路由最干净。
             onclick: (ev) => {
               const btn = ev.currentTarget;
               btn.disabled = true;
-              btn.textContent = "拉取中…";
+              btn.textContent = t("拉取中…");
               ctx.loadState(true).then(() => {
                 ctx.navigate(location.hash, true);
               }).catch((err) => {
                 btn.disabled = false;
-                btn.textContent = "重新拉取状态";
-                toast("刷新状态失败：" + describeError(err), "error", 8000);
+                btn.textContent = t("重新拉取状态");
+                toast(t("刷新状态失败：{msg}", { msg: describeError(err) }), "error", 8000);
               });
             }
-          }, "重新拉取状态")),
+          }, t("重新拉取状态"))),
         el("div", { class: "pg-back" },
-          el("a", { class: "btn btn-ghost", href: "#/tasks" }, "回到任务列表"))
+          el("a", { class: "btn btn-ghost", href: "#/tasks" }, t("回到任务列表")))
       )));
     return root;
   }
@@ -351,21 +350,21 @@ export function mount(ctx) {
   const idChip = el("span", { class: "chip", text: taskId });
   const metaNode = el("div", { class: "page-sub pg-head-meta" });
   const headBar = progressBar(0);
-  const outLink = el("a", { class: "btn", href: taskHash(taskId, "output") }, "查看成品");
+  const outLink = el("a", { class: "btn", href: taskHash(taskId, "output") }, t("查看成品"));
   const resumeAllBtn = el("button", {
     class: "btn btn-primary", type: "button",
-    title: "从断点继续运行剩余全部阶段（自动跳过已完成的页与阶段）",
+    title: t("从断点继续运行剩余全部阶段（自动跳过已完成的页与阶段）"),
     onclick: (ev) => doRunAll(false, ev.currentTarget)
-  }, "继续跑完剩余阶段");
+  }, t("继续跑完剩余阶段"));
   const restartAllBtn = el("button", {
     class: "btn", type: "button",
-    title: "带 --force 从头重新运行全部阶段（会覆盖已有中间产物）",
+    title: t("带 --force 从头重新运行全部阶段（会覆盖已有中间产物）"),
     onclick: (ev) => doRunAll(true, ev.currentTarget)
-  }, "从头重跑全部");
+  }, t("从头重跑全部"));
   const abortBtn = el("button", {
-    class: "btn btn-danger", type: "button", title: "中断这个任务正在执行的阶段",
+    class: "btn btn-danger", type: "button", title: t("中断这个任务正在执行的阶段"),
     onclick: () => doAbort()
-  }, "中断执行");
+  }, t("中断执行"));
 
   root.appendChild(el("div", { class: "page-head pg-head" },
     el("div", { class: "pg-head-main" },
@@ -390,7 +389,7 @@ export function mount(ctx) {
     const e = elapsedOf();
     const p = progressOf();
     const curStage = e.running || (lastJobInfo && lastJobInfo.cur_stage) || "";
-    const curLabel = curStage ? stageLabel(curStage) : "准备中";
+    const curLabel = curStage ? stageLabel(curStage) : t("准备中");
 
     if (act) {
       activityBar.className = "card pg-activity is-running";
@@ -399,35 +398,35 @@ export function mount(ctx) {
       const lvPct = _hasVal(liveCur.percent) && !isNaN(Number(liveCur.percent)) ? Number(liveCur.percent) : 0;
       if (lvPct > 0) detailBits.push(fmt.percent(lvPct));
       if (Number(liveCur.total) > 0) {
-        detailBits.push("页 " + (Number(liveCur.page) || 0) + "/" + Number(liveCur.total));
+        detailBits.push(t("页 {page}/{total}", { page: Number(liveCur.page) || 0, total: Number(liveCur.total) }));
       } else if (Number(liveCur.page) > 0) {
-        detailBits.push("已产出 " + fmt.num(liveCur.page) + " 页");
+        detailBits.push(t("已产出 {n} 页", { n: fmt.num(liveCur.page) }));
       }
-      if (Number(liveCur.eta_seconds) > 0) detailBits.push("剩余约 " + fmt.dur(liveCur.eta_seconds));
-      if (e.total > 0) detailBits.push("已用 " + fmt.dur(e.total));
+      if (Number(liveCur.eta_seconds) > 0) detailBits.push(t("剩余约 {dur}", { dur: fmt.dur(liveCur.eta_seconds) }));
+      if (e.total > 0) detailBits.push(t("已用 {dur}", { dur: fmt.dur(e.total) }));
       activityBar.appendChild(el("div", { class: "pg-activity-row" },
         el("span", { class: "pg-activity-dot", "aria-hidden": "true" }),
-        el("span", { class: "pg-activity-title", text: "正在执行：" + curLabel + (detailBits.length ? "（" + detailBits.join(" · ") + "）" : "") }),
+        el("span", { class: "pg-activity-title", text: t("正在执行：{stage}", { stage: curLabel }) + (detailBits.length ? bi("（", " (") + detailBits.join(" · ") + bi("）", ")") : "") }),
         el("span", { class: "spacer" }),
-        el("span", { class: "xs faint mono", text: jobId ? ("作业 " + jobId) : "" })
+        el("span", { class: "xs faint mono", text: jobId ? t("作业 {id}", { id: jobId }) : "" })
       ));
       if (lastLogText) {
-        activityBar.appendChild(el("div", { class: "pg-activity-log mono xs", text: "最新日志：" + lastLogText }));
+        activityBar.appendChild(el("div", { class: "pg-activity-log mono xs", text: t("最新日志：{line}", { line: lastLogText }) }));
       }
       return;
     }
 
     if (lastJobInfo && (lastJobInfo.status === "failed" || lastJobInfo.status === "killed" || lastJobInfo.status === "aborted")) {
       activityBar.className = "card pg-activity is-warn";
-      const label = lastJobInfo.status === "killed" ? "已中断"
-        : (lastJobInfo.status === "aborted" ? "已中止" : "上次执行失败");
-      const rcTxt = (lastJobInfo.rc !== null && lastJobInfo.rc !== undefined) ? ("（退出码 " + lastJobInfo.rc + "）") : "";
+      const label = lastJobInfo.status === "killed" ? t("已中断")
+        : (lastJobInfo.status === "aborted" ? t("已中止") : t("上次执行失败"));
+      const rcTxt = (lastJobInfo.rc !== null && lastJobInfo.rc !== undefined) ? t("（退出码 {rc}）", { rc: lastJobInfo.rc }) : "";
       activityBar.appendChild(el("div", { class: "pg-activity-row" },
         el("span", { class: "badge badge-danger", text: label }),
-        el("span", { class: "pg-activity-title", text: (curStage ? curLabel + " · " : "") + label + rcTxt + "，请查看右侧日志" })
+        el("span", { class: "pg-activity-title", text: (curStage ? curLabel + " · " : "") + label + rcTxt + t("，请查看右侧日志") })
       ));
       if (lastLogText) {
-        activityBar.appendChild(el("div", { class: "pg-activity-log mono xs", text: "最后输出：" + lastLogText }));
+        activityBar.appendChild(el("div", { class: "pg-activity-log mono xs", text: t("最后输出：{line}", { line: lastLogText }) }));
       }
       return;
     }
@@ -435,16 +434,16 @@ export function mount(ctx) {
     if (p.total && p.done >= p.total && task.has_epub) {
       activityBar.className = "card pg-activity is-ok";
       activityBar.appendChild(el("div", { class: "pg-activity-row" },
-        el("span", { class: "badge badge-ok", text: "已完成" }),
-        el("span", { class: "pg-activity-title", text: "全部阶段已完成，可点击「查看成品」下载或检查 EPUB。" })
+        el("span", { class: "badge badge-ok", text: t("已完成") }),
+        el("span", { class: "pg-activity-title", text: t("全部阶段已完成，可点击「查看成品」下载或检查 EPUB。") })
       ));
       return;
     }
 
     activityBar.className = "card pg-activity";
     activityBar.appendChild(el("div", { class: "pg-activity-row" },
-      el("span", { class: "badge badge-neutral", text: "当前空闲" }),
-      el("span", { class: "pg-activity-title", text: "已完成 " + p.done + "/" + p.total + " 阶段；点击「继续跑完剩余阶段」即可断点续跑。" })
+      el("span", { class: "badge badge-neutral", text: t("当前空闲") }),
+      el("span", { class: "pg-activity-title", text: t("已完成 {done}/{total} 阶段；点击「继续跑完剩余阶段」即可断点续跑。", { done: p.done, total: p.total }) })
     ));
   }
 
@@ -473,10 +472,10 @@ export function mount(ctx) {
       if (decInfo.present === false) {
         actionNode = el("button", {
           class: "btn btn-primary", type: "button",
-          onclick: (ev) => runToolStage("decisions", "生成校对清单", { from_: "all", merge: true }, ev.currentTarget)
-        }, "一键生成校对清单");
+          onclick: (ev) => runToolStage("decisions", t("生成校对清单"), { from_: "all", merge: true }, ev.currentTarget)
+        }, t("一键生成校对清单"));
       } else {
-        actionNode = el("a", { class: "btn btn-primary", href: taskHash(taskId, "proofread") }, "前往校对");
+        actionNode = el("a", { class: "btn btn-primary", href: taskHash(taskId, "proofread") }, t("前往校对"));
       }
     } else if (nxt.stage && nxt.can_run) {
       const rec = stageOf(task, nxt.stage);
@@ -484,24 +483,24 @@ export function mount(ctx) {
       actionNode = el("button", {
         class: "btn btn-primary", type: "button",
         onclick: (ev) => doRerun(nxt.stage, ev.currentTarget, isMiss ? "run" : "rerun")
-      }, "一键运行「" + stageLabel(nxt.stage) + "」");
+      }, t("一键运行「{stage}」", { stage: stageLabel(nxt.stage) }));
     } else if (nxt.stage && !nxt.can_run) {
       actionNode = el("button", {
         class: "btn", type: "button", disabled: true,
-        title: nxt.why_not || "当前阶段前置条件未满足"
-      }, "暂不可运行");
+        title: nxt.why_not || t("当前阶段前置条件未满足")
+      }, t("暂不可运行"));
     } else if (!nxt.stage && task.has_epub) {
-      actionNode = el("a", { class: "btn btn-primary", href: taskHash(taskId, "output") }, "查看成品");
+      actionNode = el("a", { class: "btn btn-primary", href: taskHash(taskId, "output") }, t("查看成品"));
     }
 
     const headRow = el("div", { class: "pg-next-row" },
       el("div", { class: "pg-next-main" },
         el("div", { class: "pg-next-title" },
           el("span", { class: "badge " + (blocked ? "badge-danger" : (nxt.stage ? "badge-accent" : "badge-ok")),
-            text: "下一步建议" }),
+            text: t("下一步建议") }),
           nxt.stage ? el("span", { class: "mono xs faint", text: stageLabel(nxt.stage) }) : null
         ),
-        el("div", { class: "pg-next-say", text: nxt.say || "请查看各阶段状态。" })
+        el("div", { class: "pg-next-say", text: nxt.say || t("请查看各阶段状态。") })
       ),
       actionNode ? el("div", { class: "pg-next-action" }, actionNode) : null
     );
@@ -513,20 +512,20 @@ export function mount(ctx) {
       alerts.forEach((p) => {
         let action = null;
         if (task.has_epub && (p.kind === "note_broken" || p.kind === "note_anchor")) {
-          action = link(taskHash(taskId, "output") + "?focus=notes", "去定位脚注");
+          action = link(taskHash(taskId, "output") + "?focus=notes", t("去定位脚注"));
         } else if (p.kind === "stale_source") {
           action = el("button", { class: "btn btn-sm", type: "button",
-            onclick: ev => doRerun("layout", ev.currentTarget, "rerun") }, "重跑版面");
+            onclick: ev => doRerun("layout", ev.currentTarget, "rerun") }, t("重跑版面"));
         } else if (task.has_epub && (p.kind === "dash" || p.kind === "qa_truncated")) {
-          action = link(taskHash(taskId, "output") + "?focus=qa", "查看质检");
+          action = link(taskHash(taskId, "output") + "?focus=qa", t("查看质检"));
         }
         list.appendChild(el("li", { class: "is-" + p.level },
-          el("span", null, (p.level === "error" ? "[阻断] " : "[提示] ") + p.say), action));
+          el("span", null, (p.level === "error" ? t("[阻断] ") : t("[提示] ")) + p.say), action));
       });
       if (unlocated > 0) {
         list.appendChild(el("li", { class: "is-warn" },
-          el("span", null, `[提示] ${unlocated} 条校对建议在原页找不到对应行（未定位）`),
-          link(taskHash(taskId, "proofread") + "?group=" + encodeURIComponent("未定位"), "去补齐坐标")));
+          el("span", null, t("[提示] {n} 条校对建议在原页找不到对应行（未定位）", { n: unlocated })),
+          link(taskHash(taskId, "proofread") + "?group=" + encodeURIComponent("未定位"), t("去补齐坐标"))));
       }
       nextCard.appendChild(list);
     }
@@ -564,7 +563,7 @@ export function mount(ctx) {
   // ---------- 待校对提示卡 ----------
   const notice = el("section", { class: "pg-notice", hidden: true });
   const noticeText = el("div", { class: "pg-notice-text" });
-  const noticeBtn = el("a", { class: "btn btn-primary", href: taskHash(taskId, "proofread") }, "去校对");
+  const noticeBtn = el("a", { class: "btn btn-primary", href: taskHash(taskId, "proofread") }, t("去校对"));
   notice.appendChild(el("span", { class: "pg-notice-icon", text: "!" }));
   notice.appendChild(noticeText);
   notice.appendChild(noticeBtn);
@@ -575,9 +574,9 @@ export function mount(ctx) {
     clear(noticeText);
     if (n > 0) {
       noticeText.appendChild(el("div", { class: "pg-notice-title" },
-        "这本书还有 " + fmt.num(n) + " 条待校对内容，校对后再生成成品效果更好"));
+        t("这本书还有 {n} 条待校对内容，校对后再生成成品效果更好", { n: fmt.num(n) })));
       noticeText.appendChild(el("div", { class: "pg-notice-sub" },
-        "校对结果会在写回后重建版面与成品，早校对早受益。"));
+        t("校对结果会在写回后重建版面与成品，早校对早受益。")));
     }
   }
 
@@ -585,8 +584,8 @@ export function mount(ctx) {
   const timeline = el("div", { class: "pg-timeline" });
   const timelineCard = el("section", { class: "card pg-timeline-card" },
     el("div", { class: "card-head" },
-      el("h2", { class: "card-title", text: "阶段时间线" }),
-      el("span", { class: "card-sub", text: "共 10 个步骤" })
+      el("h2", { class: "card-title", text: t("阶段时间线") }),
+      el("span", { class: "card-sub", text: t("共 10 个步骤") })
     ),
     timeline
   );
@@ -611,48 +610,51 @@ export function mount(ctx) {
   async function runToolStage(stage, title, params, btn) {
     const p = params || {};
     const alt = findOcrAltInfo();
-    let msg = "确定运行「" + title + "」吗？";
+    let msg = t("确定运行「{title}」吗？", { title });
     if (stage === "ocr2") {
-      msg = "仅运行第二引擎 OCR（Windows 原生优先，无则自动退回 Tesseract），输出到 ocr_win/ 或 ocr_tess/；已识别页会自动跳过，不会执行比对或改动校对清单。确定开始吗？";
+      msg = t("仅运行第二引擎 OCR（Windows 原生优先，无则自动退回 Tesseract），输出到 ocr_win/ 或 ocr_tess/；已识别页会自动跳过，不会执行比对或改动校对清单。确定开始吗？");
     } else if (stage === "disagree") {
-      msg = "仅将主 OCR 与第二引擎 OCR（" + (p.ocr_alt || (alt ? alt.name : "ocr_win")) + "）做交叉比对并生成分歧明细，不会直接改动校对清单。确定开始吗？";
+      msg = t("仅将主 OCR 与第二引擎 OCR（{src}）做交叉比对并生成分歧明细，不会直接改动校对清单。确定开始吗？", {
+        src: p.ocr_alt || (alt ? alt.name : "ocr_win")
+      });
     } else if (stage === "decisions" && p.with_dual) {
-      msg = "将依次执行：① 补跑第二引擎 OCR（"
-        + (alt ? ("检测到已有 " + alt.name + " 共 " + fmt.num(alt.pages) + " 页，已识别页自动跳过") : "Windows 原生优先，自动跳过已识别页")
-        + "）→ ② 双引擎交叉比对 → ③ 汇总分歧/审核/修复/质检生成或合并校对清单（保留已有人工裁决与 L3 锁定）。确定开始吗？";
+      const dualHint = alt
+        ? t("检测到已有 {name} 共 {n} 页，已识别页自动跳过", { name: alt.name, n: fmt.num(alt.pages) })
+        : t("Windows 原生优先，自动跳过已识别页");
+      msg = t("将依次执行：① 补跑第二引擎 OCR（{hint}）→ ② 双引擎交叉比对 → ③ 汇总分歧/审核/修复/质检生成或合并校对清单（保留已有人工裁决与 L3 锁定）。确定开始吗？", { hint: dualHint });
     } else if (stage === "decisions") {
-      msg = "跳过第二引擎 OCR 与交叉比对，仅汇总当前磁盘上已有的分歧、审核（audit）、修复候选（fix）与质检结果到校对清单（保留已有人工裁决与 L3 锁定）。确定继续吗？";
+      msg = t("跳过第二引擎 OCR 与交叉比对，仅汇总当前磁盘上已有的分歧、审核（audit）、修复候选（fix）与质检结果到校对清单（保留已有人工裁决与 L3 锁定）。确定继续吗？");
     }
     const ok = await confirmDialog({
       title: title,
       message: msg,
-      confirmText: "开始运行",
-      cancelText: "取消"
+      confirmText: t("开始运行"),
+      cancelText: t("取消")
     });
     if (!ok || !ctx.alive()) return;
     const origText = btn ? btn.textContent : "";
-    if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
+    if (btn) { btn.disabled = true; btn.textContent = t("启动中…"); }
     try {
       const res = await rerunStage(taskId, stage, { params: p });
       const jid = res && res.job_id ? String(res.job_id) : "";
       if (!jid) {
         if (btn) { btn.disabled = false; btn.textContent = origText; }
-        toast("未获取到任务执行编号，暂时无法跟踪实时日志", "error", 8000);
+        toast(t("未获取到任务执行编号，暂时无法跟踪实时日志"), "error", 8000);
         return;
       }
-      toast("已启动「" + title + "」，正在进入日志面板", "success");
+      toast(t("已启动「{title}」，正在进入日志面板", { title }), "success");
       ctx.navigate(taskHash(taskId) + "?job=" + encodeURIComponent(jid));
     } catch (err) {
       if (btn && ctx.alive()) { btn.disabled = false; btn.textContent = origText; }
-      if (ctx.alive()) toast("启动失败：" + describeError(err), "error", 9000);
+      if (ctx.alive()) toast(t("启动失败：{msg}", { msg: describeError(err) }), "error", 9000);
     }
   }
 
   const toolsBody = el("div", { class: "card-body pg-tools-list" });
   const toolsCard = el("section", { class: "card pg-tools-card" },
     el("div", { class: "card-head" },
-      el("h2", { class: "card-title", text: "校对与质检工具" }),
-      el("span", { class: "card-sub", text: "一键串联或单步运行" })
+      el("h2", { class: "card-title", text: t("校对与质检工具") }),
+      el("span", { class: "card-sub", text: t("一键串联或单步运行") })
     ),
     toolsBody
   );
@@ -666,64 +668,62 @@ export function mount(ctx) {
       const statusBar = el("div", { class: "pg-tools-status" },
         el("span", {
           class: "badge " + (alt ? "badge-ok" : "badge-neutral"),
-          text: alt ? ("副 OCR：" + alt.name + "（" + fmt.num(alt.pages) + " 页）") : "副 OCR：未生成"
+          text: alt ? t("副 OCR：{name}（{n} 页）", { name: alt.name, n: fmt.num(alt.pages) }) : t("副 OCR：未生成")
         }),
         decInfo && decInfo.present
           ? el("span", {
               class: "badge badge-neutral",
-              text: "清单：待校 " + fmt.num(decInfo.pending || 0) + " / 共 " + fmt.num(decInfo.total || 0)
+              text: t("清单：待校 {pending} / 共 {total}", { pending: fmt.num(decInfo.pending || 0), total: fmt.num(decInfo.total || 0) })
             })
-          : el("span", { class: "badge badge-neutral", text: "清单：未生成" })
+          : el("span", { class: "badge badge-neutral", text: t("清单：未生成") })
       );
       toolsBody.appendChild(statusBar);
     }
 
-    // 主按钮：串联三步（补跑 ocr2 -> disagree -> decisions --from all --merge）
     toolsBody.appendChild(el("div", { class: "pg-tool-main" },
       el("button", {
         class: "btn btn-primary pg-tool-btn", type: "button",
-        title: "依次执行：第二引擎 OCR → 交叉比对 → 汇总并合并校对清单",
+        title: t("依次执行：第二引擎 OCR → 交叉比对 → 汇总并合并校对清单"),
         onclick: (ev) => runToolStage(
-          "decisions", "生成/合并校对清单",
+          "decisions", t("生成/合并校对清单"),
           { from_: "all", merge: true, with_dual: true },
           ev.currentTarget
         )
-      }, "生成/合并校对清单"),
+      }, t("生成/合并校对清单")),
       el("div", {
         class: "pg-tool-desc xs faint",
-        text: "依次执行：第二引擎 OCR → 交叉比对 → 汇总清单（已识别页自动跳过，保留人工裁决）"
+        text: t("依次执行：第二引擎 OCR → 交叉比对 → 汇总清单（已识别页自动跳过，保留人工裁决）")
       })
     ));
 
-    // 分隔区：单步工具统一以「仅…」命名，避免与主按钮混淆
     const noAlt = !!statusData && !alt;
-    toolsBody.appendChild(el("div", { class: "pg-tools-sep xs faint", text: "或仅执行单步" }));
+    toolsBody.appendChild(el("div", { class: "pg-tools-sep xs faint", text: t("或仅执行单步") }));
     toolsBody.appendChild(el("div", { class: "pg-tools-steps" },
       el("button", {
         class: "btn btn-sm pg-tool-btn", type: "button",
-        title: "只生成第二份 OCR（ocr_win/ 或 ocr_tess/），不比对、不改动校对清单",
-        onclick: (ev) => runToolStage("ocr2", "仅运行第二引擎 OCR", {}, ev.currentTarget)
-      }, "仅运行第二引擎 OCR"),
+        title: t("只生成第二份 OCR（ocr_win/ 或 ocr_tess/），不比对、不改动校对清单"),
+        onclick: (ev) => runToolStage("ocr2", t("仅运行第二引擎 OCR"), {}, ev.currentTarget)
+      }, t("仅运行第二引擎 OCR")),
       el("button", {
         class: "btn btn-sm pg-tool-btn" + (noAlt ? " is-disabled" : ""),
         type: "button",
         "aria-disabled": noAlt ? "true" : null,
         title: noAlt
-          ? "尚未生成第二引擎 OCR（ocr_win/ 或 ocr_tess/），请先运行「仅运行第二引擎 OCR」或直接点上方「生成/合并校对清单」"
-          : "只对比主 OCR 与第二引擎 OCR（" + (alt ? alt.name : "ocr_win") + "）产出分歧，不改动校对清单",
+          ? t("尚未生成第二引擎 OCR（ocr_win/ 或 ocr_tess/），请先运行「仅运行第二引擎 OCR」或直接点上方「生成/合并校对清单」")
+          : t("只对比主 OCR 与第二引擎 OCR（{src}）产出分歧，不改动校对清单", { src: alt ? alt.name : "ocr_win" }),
         onclick: (ev) => {
           if (noAlt) {
-            toast("尚未生成第二引擎 OCR，请先运行「仅运行第二引擎 OCR」或直接点击「生成/合并校对清单」", "warn", 6000);
+            toast(t("尚未生成第二引擎 OCR，请先运行「仅运行第二引擎 OCR」或直接点击「生成/合并校对清单」"), "warn", 6000);
             return;
           }
-          runToolStage("disagree", "仅双引擎交叉比对", { ocr_alt: alt ? alt.name : "ocr_win" }, ev.currentTarget);
+          runToolStage("disagree", t("仅双引擎交叉比对"), { ocr_alt: alt ? alt.name : "ocr_win" }, ev.currentTarget);
         }
-      }, noAlt ? "仅双引擎交叉比对（需先跑副 OCR）" : "仅双引擎交叉比对"),
+      }, noAlt ? t("仅双引擎交叉比对（需先跑副 OCR）") : t("仅双引擎交叉比对")),
       el("button", {
         class: "btn btn-sm btn-ghost pg-tool-btn", type: "button",
-        title: "跳过第二引擎 OCR 与比对，仅将当前已有的审核/修复/质检/分歧结果合并进校对清单",
-        onclick: (ev) => runToolStage("decisions", "仅汇总已有结果到清单", { from_: "all", merge: true }, ev.currentTarget)
-      }, "仅汇总已有结果到清单")
+        title: t("跳过第二引擎 OCR 与比对，仅将当前已有的审核/修复/质检/分歧结果合并进校对清单"),
+        onclick: (ev) => runToolStage("decisions", t("仅汇总已有结果到清单"), { from_: "all", merge: true }, ev.currentTarget)
+      }, t("仅汇总已有结果到清单"))
     ));
   }
   renderToolsCard();
@@ -734,14 +734,11 @@ export function mount(ctx) {
     const st = rec.status || "missing";
     if (st !== "missing" && st !== "skipped" && _hasVal(rec.count)
         && (Number(rec.count) > 0 || st === "degraded")) {
-      bits.push("数量 " + rec.count);
+      bits.push(t("数量 {n}", { n: rec.count }));
     }
-    if (rec.elapsed) bits.push("耗时 " + fmt.dur(rec.elapsed));
+    if (rec.elapsed) bits.push(t("耗时 {dur}", { dur: fmt.dur(rec.elapsed) }));
     if (rec.detail) bits.push(rec.detail);
-    // 跑不了时理由也要进 tooltip，不论跑过没有（跑过但现在跑不动的情况真实存在，
-    // 见 stageRow 里的说明）。状态不在这里重复算：原来这里自己算了一遍
-    // effective status，就为了判断要不要加这句——判据改掉之后它没有存在的理由了。
-    if (!rec.can_run && rec.why_not) bits.push("无法运行：" + rec.why_not);
+    if (!rec.can_run && rec.why_not) bits.push(t("无法运行：{why}", { why: rec.why_not }));
     return bits.join("\n");
   }
 
@@ -778,29 +775,25 @@ export function mount(ctx) {
     // 四本书的 render 都跑过，但源 PDF 已不在本机（input/<id>/source.pdf 没有），
     // 重跑必然 sys.exit；hegel 的 verify 状态是 ok，可 ocr_text 里一页 JSON 都没有，
     // 重跑同样必然失败。给一个点了就报错的按钮，比不给按钮更浪费时间。
-    const runLabel = isMissing ? "运行" : "重跑";
+    const runLabel = isMissing ? t("运行") : t("重跑");
     let actionBtn = null;
     if (canRun) {
       actionBtn = el("button", {
         class: "btn btn-sm btn-ghost pg-rerun pg-run", type: "button",
-        title: (isMissing ? "只跑" : "只重跑") + "「" + label + "」这一阶段",
+        title: isMissing ? t("只跑「{label}」这一阶段", { label }) : t("只重跑「{label}」这一阶段", { label }),
         onclick: (ev) => doRerun(name, ev.currentTarget, isMissing ? "run" : "rerun")
       }, runLabel);
     } else {
       actionBtn = el("button", {
         class: "btn btn-sm btn-ghost pg-rerun", type: "button", disabled: true,
-        title: whyNot || "这一阶段暂不可运行"
+        title: whyNot || t("这一阶段暂不可运行")
       }, runLabel);
     }
 
-    // 理由的强调程度要分两种，否则整页都是红字：
-    //   未跑 + 跑不了 = 这一阶段**永远**跑不出来，是要人处理的事，用 --warn；
-    //   已跑 + 跑不了 = 产物齐全，只是现在重跑不了（如源 PDF 已不在本机），
-    //   用 --fg-muted 就够了——那本书是好的，不需要人去修什么。
     const whyNode = (!canRun && whyNot)
       ? el("div", {
           class: "pg-stage-why" + (isMissing ? "" : " is-done"),
-          text: (isMissing ? "无法运行：" : "暂不可重跑：") + whyNot
+          text: (isMissing ? t("无法运行：") : t("暂不可重跑：")) + whyNot
         })
       : null;
 
@@ -815,7 +808,7 @@ export function mount(ctx) {
       el("div", { class: "pg-stage-body" },
         el("div", { class: "pg-stage-top" },
           el("span", { class: "pg-stage-name", title: STAGE_HINTS[name] || "", text: label }),
-          running ? el("span", { class: "pg-spin", title: "正在执行" }) : null,
+          running ? el("span", { class: "pg-spin", title: t("正在执行") }) : null,
           el("span", { class: "spacer" }),
           el("span", { class: "pg-stage-status is-" + status, text: STATUS_LABELS[status] || status }),
           actionBtn
@@ -830,7 +823,7 @@ export function mount(ctx) {
   function proofreadRow(idx) {
     const info = proofreadTimelineInfo(task, statusData, liveStages);
     const running = info.status === "running";
-    const tip = "校对与复查（即便校对完毕，也可随时进入查看与修改）";
+    const tip = t("校对与复查（即便校对完毕，也可随时进入查看与修改）");
     const metaNodeRow = el("div", { class: "pg-stage-meta" });
     info.metaParts.forEach((text, i) => {
       if (i > 0) metaNodeRow.appendChild(el("span", { class: "dot-sep", text: "·" }));
@@ -852,8 +845,8 @@ export function mount(ctx) {
       ),
       el("div", { class: "pg-stage-body" },
         el("div", { class: "pg-stage-top" },
-          el("span", { class: "pg-stage-name", title: tip, text: "校对" }),
-          running ? el("span", { class: "pg-spin", title: "正在执行" }) : null,
+          el("span", { class: "pg-stage-name", title: tip, text: t("校对") }),
+          running ? el("span", { class: "pg-spin", title: t("正在执行") }) : null,
           el("span", { class: "spacer" }),
           el("span", { class: "pg-stage-status is-" + info.status, text: info.statusLabel }),
           entryLink
@@ -902,16 +895,16 @@ export function mount(ctx) {
     setBar(headBar, p.percent, p.done >= p.total && p.total ? "is-ok" : "");
 
     clear(metaNode);
-    metaNode.appendChild(el("span", { text: "已完成 " + p.done + "/" + p.total + " 阶段" }));
+    metaNode.appendChild(el("span", { text: t("已完成 {done}/{total} 阶段", { done: p.done, total: p.total }) }));
     metaNode.appendChild(el("span", { class: "dot-sep", text: "·" }));
     metaNode.appendChild(el("span", {
-      text: "已用时间 " + (e.total > 0 ? fmt.dur(e.total) : "—")
+      text: t("已用时间 {dur}", { dur: e.total > 0 ? fmt.dur(e.total) : "—" })
     }));
     if (current) {
       metaNode.appendChild(el("span", { class: "dot-sep", text: "·" }));
       metaNode.appendChild(el("span", {
         class: "pg-head-current",
-        text: (e.running ? "正在执行 " : "当前阶段 ") + (STAGE_LABELS[current] || current)
+        text: (e.running ? t("正在执行 ") : t("当前阶段 ")) + (STAGE_LABELS[current] || current)
       }));
     }
     metaNode.appendChild(el("span", { class: "dot-sep", text: "·" }));
@@ -923,26 +916,26 @@ export function mount(ctx) {
     const okAll = canRunAll();
     resumeAllBtn.disabled = active || !okAll;
     resumeAllBtn.title = active
-      ? "当前已有作业正在运行，请等待结束或先中断"
-      : (okAll ? "从断点继续运行剩余全部阶段（自动跳过已完成页与阶段）" : "缺少源 PDF，无法续跑全流程");
+      ? t("当前已有作业正在运行，请等待结束或先中断")
+      : (okAll ? t("从断点继续运行剩余全部阶段（自动跳过已完成页与阶段）") : t("缺少源 PDF，无法续跑全流程"));
     restartAllBtn.disabled = active || !okAll;
     restartAllBtn.title = active
-      ? "当前已有作业正在运行，请等待结束或先中断"
-      : (okAll ? "带 --force 从头重新运行全部阶段（会覆盖已有产物）" : "缺少源 PDF，无法重跑全流程");
+      ? t("当前已有作业正在运行，请等待结束或先中断")
+      : (okAll ? t("带 --force 从头重新运行全部阶段（会覆盖已有产物）") : t("缺少源 PDF，无法重跑全流程"));
     abortBtn.disabled = !active;
     abortBtn.title = active
-      ? "中断这个任务正在执行的阶段"
-      : "当前没有正在执行的阶段";
+      ? t("中断这个任务正在执行的阶段")
+      : t("当前没有正在执行的阶段");
   }
 
   // ---------- 右栏：日志 ----------
   const logBody = el("div", { class: "pg-log-body" });
   const logScroll = el("div", { class: "pg-log-scroll" });
-  const logCount = el("span", { class: "pg-log-count faint", text: "0 行" });
+  const logCount = el("span", { class: "pg-log-count faint", text: t("{n} 行", { n: 0 }) });
   const jumpBtn = el("button", {
     class: "btn btn-ghost btn-sm", type: "button", hidden: true,
     onclick: () => scrollToEnd(true)
-  }, "↓ 回到底部");
+  }, t("↓ 回到底部"));
   const streamState = el("span", { class: "pg-stream-state", text: "" });
 
   let stick = true;
@@ -965,7 +958,7 @@ export function mount(ctx) {
 
   const logCard = el("section", { class: "card pg-log-card" },
     el("div", { class: "card-head" },
-      el("h2", { class: "card-title", text: "日志" }),
+      el("h2", { class: "card-title", text: t("日志") }),
       streamState,
       el("span", { class: "spacer" }),
       logCount,
@@ -982,12 +975,11 @@ export function mount(ctx) {
       for (let i = 0; i < batch.length; i++) frag.appendChild(batch[i]);
       logBody.appendChild(frag);
       while (logBody.childNodes.length > MAX_LOG_LINES) logBody.removeChild(logBody.firstChild);
-      logCount.textContent = total + " 行";
+      logCount.textContent = t("{n} 行", { n: total });
       if (activityDirty) {
         activityDirty = false;
         renderActivityBar();
       }
-      // 用户手动往上滚时不要抢滚动位置
       if (stick) scrollToEnd(false);
       else jumpBtn.hidden = false;
     }
@@ -1026,7 +1018,7 @@ export function mount(ctx) {
   function appendSys(text, kind) {
     appendRow(el("div", { class: "pg-log-line is-sys" + (kind ? " is-" + kind : "") },
       el("span", { class: "pg-log-t", text: nowClock() }),
-      el("span", { class: "pg-log-tag is-empty", text: "系统" }),
+      el("span", { class: "pg-log-tag is-empty", text: t("系统") }),
       el("span", { class: "pg-log-text", text: text })
     ));
   }
@@ -1035,23 +1027,23 @@ export function mount(ctx) {
     logBatcher.reset();
     activityDirty = false;
     clear(logBody);
-    logCount.textContent = "0 行";
+    logCount.textContent = t("{n} 行", { n: 0 });
     streamState.textContent = "";
     streamState.className = "pg-stream-state";
     logBody.appendChild(el("div", { class: "pg-log-note" },
-      el("div", { class: "pg-log-note-title", text: "这个任务当前没有正在执行的阶段" }),
+      el("div", { class: "pg-log-note-title", text: t("这个任务当前没有正在执行的阶段") }),
       el("div", { class: "pg-log-note-sub",
-        text: "从任务列表或校对页发起处理后会自动跳转到这里；你也可以点击下方按钮刷新最新进度。" }),
+        text: t("从任务列表或校对页发起处理后会自动跳转到这里；你也可以点击下方按钮刷新最新进度。") }),
       el("button", {
         class: "btn btn-primary", type: "button",
         onclick: (ev) => reloadState(ev.target)
-      }, "重新拉取状态")
+      }, t("重新拉取状态"))
     ));
   }
 
   // ---------- 动作 ----------
   async function reloadState(btn) {
-    if (btn) { btn.disabled = true; btn.textContent = "拉取中…"; }
+    if (btn) { btn.disabled = true; btn.textContent = t("拉取中…"); }
     try {
       await ctx.loadState(true);
       if (!ctx.alive()) return;
@@ -1059,11 +1051,11 @@ export function mount(ctx) {
       if (found) task = found;
       renderAll();
       loadStatusCard();
-      toast("状态已更新", "success");
+      toast(t("状态已更新"), "success");
     } catch (err) {
-      if (ctx.alive()) toast("刷新状态失败：" + describeError(err), "error", 8000);
+      if (ctx.alive()) toast(t("刷新状态失败：{msg}", { msg: describeError(err) }), "error", 8000);
     } finally {
-      if (btn && ctx.alive()) { btn.disabled = false; btn.textContent = "重新拉取状态"; }
+      if (btn && ctx.alive()) { btn.disabled = false; btn.textContent = t("重新拉取状态"); }
     }
   }
 
@@ -1103,7 +1095,7 @@ export function mount(ctx) {
       renderAll();
       loadStatusCard();
     }).catch((err) => {
-      if (!silent && ctx.alive()) toast("刷新状态失败：" + describeError(err), "error", 8000);
+      if (!silent && ctx.alive()) toast(t("刷新状态失败：{msg}", { msg: describeError(err) }), "error", 8000);
     }).finally(() => {
       refreshInFlight = false;
     });
@@ -1111,21 +1103,22 @@ export function mount(ctx) {
 
   async function doAbort() {
     if (!hasActiveJob() && !jobId) {
-      toast("当前没有正在执行的阶段", "warn");
+      toast(t("当前没有正在执行的阶段"), "warn");
       return;
     }
     const ok = await confirmDialog({
-      title: "中断执行",
-      message: "中断会杀掉这一阶段的后台进程树，未写完的产物保持现状。" +
-               "确定要中断「" + (task.title || taskId) + "」当前正在执行的阶段吗？",
-      confirmText: "中断执行",
-      cancelText: "继续运行",
+      title: t("中断执行"),
+      message: t("中断会杀掉这一阶段的后台进程树，未写完的产物保持现状。确定要中断「{title}」当前正在执行的阶段吗？", {
+        title: task.title || taskId
+      }),
+      confirmText: t("中断执行"),
+      cancelText: t("继续运行"),
       danger: true
     });
     if (!ok) return;
     if (!ctx.alive()) return;
     abortBtn.disabled = true;
-    abortBtn.textContent = "中断中…";
+    abortBtn.textContent = t("中断中…");
     try {
       await abortRun(taskId);
       if (!ctx.alive()) return;
@@ -1134,88 +1127,81 @@ export function mount(ctx) {
       task.active_job = null;
       lastJobInfo = Object.assign({}, lastJobInfo || {}, { status: "killed", rc: null });
       closeStream(true);
-      setStreamState("已中断", "warn");
-      appendSys("已发送中断请求，后台进程已停止", "warn");
+      setStreamState(t("已中断"), "warn");
+      appendSys(t("已发送中断请求，后台进程已停止"), "warn");
       logBatcher.flush();
-      toast("已中断执行", "success");
+      toast(t("已中断执行"), "success");
       renderAll();
       await refreshState();
     } catch (err) {
-      if (ctx.alive()) toast("中断失败：" + describeError(err), "error", 8000);
+      if (ctx.alive()) toast(t("中断失败：{msg}", { msg: describeError(err) }), "error", 8000);
     } finally {
       if (ctx.alive()) {
         abortBtn.disabled = !hasActiveJob();
-        abortBtn.textContent = "中断执行";
+        abortBtn.textContent = t("中断执行");
       }
     }
   }
 
   async function doRunAll(force, btn) {
-    const title = force ? "从头重跑全部阶段" : "继续跑完剩余阶段";
+    const title = force ? t("从头重跑全部阶段") : t("继续跑完剩余阶段");
     const msg = force
-      ? "将带 --force 从头重新运行全部阶段（会覆盖已有页图/OCR/报告），确定继续吗？"
-      : "将沿用当前任务参数从断点继续执行剩余全部阶段（自动跳过已完成的页与阶段），确定开始吗？";
+      ? t("将带 --force 从头重新运行全部阶段（会覆盖已有页图/OCR/报告），确定继续吗？")
+      : t("将沿用当前任务参数从断点继续执行剩余全部阶段（自动跳过已完成的页与阶段），确定开始吗？");
     const ok = await confirmDialog({
       title: title,
       message: msg,
-      confirmText: force ? "从头重跑" : "继续运行",
-      cancelText: "取消",
+      confirmText: force ? t("从头重跑") : t("继续运行"),
+      cancelText: t("取消"),
       danger: !!force
     });
     if (!ok || !ctx.alive()) return;
     const origText = btn ? btn.textContent : "";
-    if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
+    if (btn) { btn.disabled = true; btn.textContent = t("启动中…"); }
     try {
       const res = await rerunStage(taskId, "all", { params: { force: !!force } });
       const jid = res && res.job_id ? String(res.job_id) : "";
       if (!jid) {
         if (btn) { btn.disabled = false; btn.textContent = origText; }
-        toast("未获取到任务执行编号，暂时无法跟踪实时日志", "error", 8000);
+        toast(t("未获取到任务执行编号，暂时无法跟踪实时日志"), "error", 8000);
         return;
       }
-      toast("已启动「" + title + "」，正在连接日志", "success");
+      toast(t("已启动「{title}」，正在连接日志", { title }), "success");
       ctx.navigate(taskHash(taskId) + "?job=" + encodeURIComponent(jid));
     } catch (err) {
       if (btn && ctx.alive()) { btn.disabled = false; btn.textContent = origText; }
-      if (ctx.alive()) toast("启动失败：" + describeError(err), "error", 9000);
+      if (ctx.alive()) toast(t("启动失败：{msg}", { msg: describeError(err) }), "error", 9000);
     }
   }
 
-  // mode: "rerun"（已有产物，会被覆盖）| "run"（未跑过，不覆盖任何东西）
   async function doRerun(stage, btn, mode) {
     const label = STAGE_LABELS[stage] || stage;
     const isRerun = mode !== "run";
-    // 确认文案必须区分这两种：把「只跑这一阶段」说成「重跑」会让人以为
-    // 自己上一次的产物要没了——而那一次根本没跑过。
     const ok = await confirmDialog({
-      title: isRerun ? "重跑阶段" : "运行阶段",
+      title: isRerun ? t("重跑阶段") : t("运行阶段"),
       message: isRerun
-        ? "将重新运行「" + label + "」阶段，沿用当前任务的已有参数，并覆盖该阶段此前生成的文件。确定继续吗？"
-        : "将单独运行「" + label + "」阶段，沿用当前任务的已有参数；该阶段尚未生成过文件，不会覆盖已有结果。确定继续吗？",
-      confirmText: isRerun ? "重新运行" : "运行此阶段",
-      cancelText: "取消",
+        ? t("将重新运行「{label}」阶段，沿用当前任务的已有参数，并覆盖该阶段此前生成的文件。确定继续吗？", { label })
+        : t("将单独运行「{label}」阶段，沿用当前任务的已有参数；该阶段尚未生成过文件，不会覆盖已有结果。确定继续吗？", { label }),
+      confirmText: isRerun ? t("重新运行") : t("运行此阶段"),
+      cancelText: t("取消"),
       danger: isRerun
     });
     if (!ok || !ctx.alive()) return;
-    const restLabel = isRerun ? "重跑" : "运行";
-    if (btn) { btn.disabled = true; btn.textContent = "启动中…"; }
+    const restLabel = isRerun ? t("重跑") : t("运行");
+    if (btn) { btn.disabled = true; btn.textContent = t("启动中…"); }
     try {
-      // 参数**不在请求里**：界面重跑时没有参数表单，所以由后端按 manifest
-      // 恢复「这次任务当初是怎么跑的」（含 text_layer / dpi / model 与源 PDF）。
-      // 早先这里发空对象、后端直接用请求参数，于是任务用 text_layer=off 跑的
-      // 书重跑 md 会退回命令行默认值 verify，选源悄悄变成文字层（P2）。
       const res = await rerunStage(taskId, stage, {});
       const jid = res && res.job_id ? String(res.job_id) : "";
       if (!jid) {
         if (btn) { btn.disabled = false; btn.textContent = restLabel; }
-        toast("未获取到任务执行编号，暂时无法跟踪实时日志", "error", 8000);
+        toast(t("未获取到任务执行编号，暂时无法跟踪实时日志"), "error", 8000);
         return;
       }
-      toast("已启动「" + label + "」，正在进入日志面板", "success");
+      toast(t("已启动「{title}」，正在进入日志面板", { title: label }), "success");
       ctx.navigate(taskHash(taskId) + "?job=" + encodeURIComponent(jid));
     } catch (err) {
       if (btn) { btn.disabled = false; btn.textContent = restLabel; }
-      if (ctx.alive()) toast(restLabel + "失败：" + describeError(err), "error", 9000);
+      if (ctx.alive()) toast(t("启动失败：{msg}", { msg: describeError(err) }), "error", 9000);
     }
   }
 
@@ -1240,7 +1226,7 @@ export function mount(ctx) {
     sawTerminal = false;
     const knownFinished = lastJobInfo && lastJobInfo.job_id === id && lastJobInfo.status !== "running";
     execActive = !knownFinished;
-    setStreamState(knownFinished ? "回放上次执行日志" : "正在接收日志", knownFinished ? "ok" : "live");
+    setStreamState(knownFinished ? t("回放上次执行日志") : t("正在接收日志"), knownFinished ? "ok" : "live");
     liveFrom = Date.now();
     if (execActive && !tickTimer) {
       tickTimer = setInterval(() => { if (ctx.alive()) { renderHead(); renderActivityBar(); } }, 1000);
@@ -1250,10 +1236,10 @@ export function mount(ctx) {
         if (ctx.alive() && execActive) refreshState({ silent: true });
       }, 5000);
     }
-    appendSys(knownFinished ? ("加载上次执行日志 " + id) : ("连接执行流 " + id), "");
+    appendSys(knownFinished ? t("加载上次执行日志 {id}", { id }) : t("连接执行流 {id}", { id }), "");
 
     es = openJobStream(id, {
-      open: () => { if (!knownFinished) setStreamState("正在接收日志", "live"); },
+      open: () => { if (!knownFinished) setStreamState(t("正在接收日志"), "live"); },
       log: (data) => appendLog(data),
       stage: (data) => {
         if (!data || !ctx.alive()) return;
@@ -1272,7 +1258,7 @@ export function mount(ctx) {
         }
         if (prev.status !== "running" && data.status === "running") {
           liveFrom = Date.now();
-          appendSys("开始「" + stageLabel(data.stage) + "」", "");
+          appendSys(t("开始「{stage}」", { stage: stageLabel(data.stage) }), "");
         }
         if (prev.status !== data.status) {
           scheduleRefreshState(400);
@@ -1283,33 +1269,33 @@ export function mount(ctx) {
       },
       done: (data) => {
         const status = data && data.status ? data.status : "";
-        const label = data && data.stage ? stageLabel(data.stage) : "阶段";
+        const label = data && data.stage ? stageLabel(data.stage) : t("阶段");
         if (data && data.stage) liveStages[data.stage] = { status: status || "ok" };
         settleRunningStages(status);
         task.active_job = null;
-        appendSys(label + " 结束：" + (STATUS_LABELS[status] || status || "未知") +
-          (data && data.elapsed !== undefined && data.elapsed !== null ? "，用时 " + fmt.dur(data.elapsed) : "") +
-          (data && data.rc !== undefined ? "（退出码 " + data.rc + "）" : ""),
+        appendSys(t("{label} 结束：{status}", { label, status: STATUS_LABELS[status] || status || t("未知") }) +
+          (data && data.elapsed !== undefined && data.elapsed !== null ? t("，用时 {dur}", { dur: fmt.dur(data.elapsed) }) : "") +
+          (data && data.rc !== undefined ? t("（退出码 {rc}）", { rc: data.rc }) : ""),
           status === "ok" ? "ok" : "warn");
         logBatcher.flush();
-        setStreamState("本阶段已结束", status === "ok" ? "ok" : "warn");
+        setStreamState(t("本阶段已结束"), status === "ok" ? "ok" : "warn");
         closeStream(true);
         renderAll();
         refreshState();
       },
       job: (data) => {
         const status = data && data.status ? data.status : "unknown";
-        const jobLabel = { done: "已完成", failed: "失败", killed: "已中断", aborted: "已中止", running: "进行中" }[status]
-          || STATUS_LABELS[status] || status;
+        const jobLabelMap = { done: "已完成", failed: "失败", killed: "已中断", aborted: "已中止", running: "进行中" };
+        const jobLabel = jobLabelMap[status] ? t(jobLabelMap[status]) : (STATUS_LABELS[status] || status);
         settleRunningStages(status);
         task.active_job = null;
         lastJobInfo = Object.assign({}, lastJobInfo || {}, {
           job_id: id, status: status, rc: data ? data.rc : null
         });
-        appendSys("执行结束：" + jobLabel + (data && data.rc !== undefined && data.rc !== null ? "（退出码 " + data.rc + "）" : ""),
+        appendSys(t("执行结束：{status}", { status: jobLabel }) + (data && data.rc !== undefined && data.rc !== null ? t("（退出码 {rc}）", { rc: data.rc }) : ""),
           status === "done" ? "ok" : "warn");
         logBatcher.flush();
-        setStreamState("执行已结束：" + jobLabel, status === "done" ? "ok" : "warn");
+        setStreamState(t("执行已结束：{status}", { status: jobLabel }), status === "done" ? "ok" : "warn");
         closeStream(true);
         renderAll();
         refreshState();
@@ -1320,18 +1306,18 @@ export function mount(ctx) {
           es = null;
           return;
         }
-        setStreamState("日志流断开，正在确认执行状态", "warn");
-        appendSys("日志流断开，正在确认执行状态…", "warn");
+        setStreamState(t("日志流断开，正在确认执行状态"), "warn");
+        appendSys(t("日志流断开，正在确认执行状态…"), "warn");
         jobStatus(jobId).then((info) => {
           if (!ctx.alive()) return;
           if (!info || info.status === "running") {
-            setStreamState("正在接收日志", "live");
+            setStreamState(t("正在接收日志"), "live");
             return;
           }
-          const jobLabel = { done: "已完成", failed: "失败", killed: "已中断", running: "进行中" }[info.status]
-            || STATUS_LABELS[info.status] || info.status;
-          appendSys("当前执行状态：" + jobLabel + "，连接已关闭", "");
-          setStreamState("执行已结束", info.status === "done" ? "ok" : "warn");
+          const jobLabelMap = { done: "已完成", failed: "失败", killed: "已中断", running: "进行中" };
+          const jobLabel = jobLabelMap[info.status] ? t(jobLabelMap[info.status]) : (STATUS_LABELS[info.status] || info.status);
+          appendSys(t("当前执行状态：{status}，连接已关闭", { status: jobLabel }), "");
+          setStreamState(t("执行已结束"), info.status === "done" ? "ok" : "warn");
           closeStreamSafely();
           refreshState();
         }).catch(() => {
@@ -1340,8 +1326,8 @@ export function mount(ctx) {
           execActive = false;
           sawTerminal = true;
           closeStreamSafely();
-          setStreamState("这条执行已不存在", "warn");
-          appendSys("找不到这条执行记录，可能服务重启过；页面显示的是当前阶段状态", "warn");
+          setStreamState(t("这条执行已不存在"), "warn");
+          appendSys(t("找不到这条执行记录，可能服务重启过；页面显示的是当前阶段状态"), "warn");
           logBatcher.flush();
           renderHead();
         });
@@ -1381,12 +1367,17 @@ export function mount(ctx) {
   }
 
   // ---------- cleanup：切走页面必须关掉 EventSource ----------
+  if (typeof ctx.setDirtyCheck === "function") {
+    ctx.setDirtyCheck(() => execActive ? t("当前任务正在运行并输出实时日志，刷新将中断日志流。") : "");
+  }
+
   root.__cleanup = function () {
     closedByUs = true;
     logBatcher.reset();
     if (es) { try { es.close(); } catch (e) { /* 忽略 */ } }
     es = null;
     clearLiveTimers();
+    if (typeof ctx.setDirtyCheck === "function") ctx.setDirtyCheck(null);
   };
   return root;
 }

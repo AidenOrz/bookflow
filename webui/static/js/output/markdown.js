@@ -1,5 +1,6 @@
 // 成品页 · Markdown 预览子模块（纯 DOM 构建）。
 import { el, clear, fmt, errorBar, emptyState, skeleton } from "../ui.js";
+import { t } from "../i18n.js";
 import { getMarkdown, describeError } from "../api.js";
 
 export const MD_HEAD_LINES = 200;
@@ -106,7 +107,7 @@ export function renderSafeMarkdown(mdText, taskId) {
         i++;
       }
       const aside = el("aside", { class: "op-md-fndef" },
-        el("span", { class: "badge badge-neutral mono", text: "注 " + fnm[1] }),
+        el("span", { class: "badge badge-neutral mono", text: t("注 {id}", { id: fnm[1] }) }),
         " "
       );
       appendInlineMd(aside, parts.join(" "));
@@ -193,7 +194,7 @@ export function renderMarkdownPanel(mdHost, taskId, alive) {
   const rendered = el("article", { class: "op-md-rendered" });
   const info = el("span", { class: "card-sub", text: "" });
   const modeSeg = el("div", { class: "segmented" });
-  const toggle = el("button", { class: "btn btn-sm", type: "button", hidden: true }, "全部");
+  const toggle = el("button", { class: "btn btn-sm", type: "button", hidden: true }, t("全部"));
 
   function wireModeSeg() {
     clear(modeSeg);
@@ -206,13 +207,13 @@ export function renderMarkdownPanel(mdHost, taskId, alive) {
           wireModeSeg();
           if (text) paint();
         }
-      }, lbl));
+      }, t(lbl)));
     });
   }
   wireModeSeg();
 
   mdHost.appendChild(el("div", { class: "card-head" },
-    el("h2", { class: "card-title", text: "Markdown 预览" }),
+    el("h2", { class: "card-title", text: t("Markdown 预览") }),
     info,
     el("span", { class: "spacer" }),
     modeSeg,
@@ -225,10 +226,12 @@ export function renderMarkdownPanel(mdHost, taskId, alive) {
     const lines = text.split("\n");
     const shown = showAll ? lines : lines.slice(0, MD_HEAD_LINES);
     const snippet = shown.join("\n");
-    info.textContent = "book.md · 共 " + fmt.num(lines.length) + " 行，当前显示前 "
-      + fmt.num(shown.length) + " 行";
+    info.textContent = t("book.md · 共 {total} 行，当前显示前 {shown} 行", {
+      total: fmt.num(lines.length),
+      shown: fmt.num(shown.length)
+    });
     toggle.hidden = lines.length <= MD_HEAD_LINES;
-    toggle.textContent = showAll ? "只看前 200 行" : "全部（可能很慢）";
+    toggle.textContent = showAll ? t("只看前 200 行") : t("全部（可能很慢）");
     clear(scroll);
     if (viewMode === "source") {
       pre.textContent = snippet;
@@ -244,12 +247,12 @@ export function renderMarkdownPanel(mdHost, taskId, alive) {
 
   clear(scroll);
   scroll.appendChild(skeleton(6));
-  getMarkdown(taskId, "book.md").then((t) => {
+  getMarkdown(taskId, "book.md").then((raw) => {
     if (!alive()) return;
-    text = t === null || t === undefined ? "" : String(t);
+    text = raw === null || raw === undefined ? "" : String(raw);
     if (!text) {
       clear(scroll).appendChild(el("div", { class: "card-body" },
-        emptyState("没有 Markdown 正文", "book.md 是空的，或者还没有生成。")));
+        emptyState(t("没有 Markdown 正文"), t("book.md 是空的，或者还没有生成。"))));
       return;
     }
     paint();
@@ -257,8 +260,8 @@ export function renderMarkdownPanel(mdHost, taskId, alive) {
     if (!alive()) return;
     clear(scroll);
     scroll.appendChild(el("div", { class: "card-body" },
-      errorBar("Markdown 读取失败：" + describeError(err)),
+      errorBar(t("Markdown 读取失败：{msg}", { msg: describeError(err) })),
       el("div", { class: "row-gap", style: { marginTop: "12px" } },
-        el("button", { class: "btn", type: "button", onclick: () => renderMarkdownPanel(mdHost, taskId, alive) }, "重试"))));
+        el("button", { class: "btn", type: "button", onclick: () => renderMarkdownPanel(mdHost, taskId, alive) }, t("重试")))));
   });
 }

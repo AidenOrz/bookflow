@@ -2,6 +2,7 @@
 // 契约见 webui/API.md（POST /api/upload、POST /api/runs）；设计见 docs/UI-DESIGN.md §4.2。
 // 第三步是确认闸门：把方案与高级参数合并后的**最终生效参数**逐项摊开给人核对。
 import { el, clear, fmt, toast, errorBar, openModal, confirmDialog } from "./ui.js";
+import { t, bi, translatePreset } from "./i18n.js";
 import { uploadPdf, probeLocalPdf, createRun, getDoctor, savePreset, deletePreset, describeError } from "./api.js";
 import { PARAM_ORDER, paramLabel, formatParamValue } from "./params.js";
 
@@ -39,22 +40,30 @@ export function mineruAvailabilityState(doctorData, tier = "standard") {
       status: "ready",
       ok: true,
       path: mu.path,
-      hint: "纯 ONNX 档位（" + tier + "）无需 6 GB 显存即可运行。"
+      hint: t("纯 ONNX 档位（{tier}）无需 6 GB 显存即可运行。", { tier })
     };
   }
   return {
     status: "missing",
     ok: false,
     path: mu.path || "",
-    hint: mu.fix || "未检测到可用的 MinerU；如需启用请在根目录 bookflow.env 配置 BOOKFLOW_MINERU_KIT。"
+    hint: mu.fix ? (translateDoctorItemFix(mu.fix)) : t("未检测到可用的 MinerU；如需启用请在根目录 bookflow.env 配置 BOOKFLOW_MINERU_KIT。")
   };
+}
+
+function translateDoctorItemFix(fix) {
+  const s = String(fix || "");
+  if (s.indexOf("未安装可选引擎 MinerU") >= 0) {
+    return t("未安装可选引擎 MinerU（不影响默认 RapidOCR 正常出书）。如需启用：在独立 Python 3.12 环境安装 mineru-kit 后，在根目录 bookflow.env 配置 BOOKFLOW_MINERU_KIT，然后点击「刷新」。");
+  }
+  return s;
 }
 
 // 纯函数：校验并归一化自定义方案保存请求体（无 DOM 依赖，便于 Node 单测）。
 export function normalizeCustomPresetPayload(name, description, params) {
   const cleanName = String(name || "").trim();
-  if (!cleanName) return { ok: false, error: "请输入方案名称" };
-  if (cleanName.length > 40) return { ok: false, error: "方案名称不能超过 40 个字符" };
+  if (!cleanName) return { ok: false, error: t("请输入方案名称") };
+  if (cleanName.length > 40) return { ok: false, error: t("方案名称不能超过 40 个字符") };
   const cleanDesc = String(description || "").trim().slice(0, 200);
   const src = (params && typeof params === "object") ? params : {};
   const allow = [
@@ -202,11 +211,11 @@ export function mount(ctx) {
   // ================= 页头 =================
   root.appendChild(el("div", { class: "page-head" },
     el("div", null,
-      el("h1", { class: "page-title", text: "新建任务" }),
-      el("p", { class: "page-sub", text: "上传 PDF → 填书目、选方案 → 核对最终参数后开始处理。" })
+      el("h1", { class: "page-title", text: t("新建任务") }),
+      el("p", { class: "page-sub", text: t("上传 PDF → 填书目、选方案 → 核对最终参数后开始处理。") })
     ),
     el("div", { class: "page-head-actions" },
-      el("a", { class: "btn", href: "#/tasks" }, "返回任务列表")
+      el("a", { class: "btn", href: "#/tasks" }, t("返回任务列表"))
     )
   ));
 
@@ -217,7 +226,7 @@ export function mount(ctx) {
     const no = i + 1;
     const item = el("li", { class: "nw-step", dataset: { step: String(no) } },
       el("span", { class: "nw-step-no", text: String(no) }),
-      el("span", { class: "nw-step-label", text: label })
+      el("span", { class: "nw-step-label", text: t(label) })
     );
     item.addEventListener("click", () => {
       if (no <= draft.maxStep && no !== draft.step) goStep(no);
@@ -248,21 +257,21 @@ export function mount(ctx) {
     }
   });
 
-  const dropTitle = el("div", { class: "nw-drop-title", text: "把 PDF 拖到这里" });
-  const dropDesc = el("div", { class: "nw-drop-desc", text: "或者点击选择文件。仅支持 .pdf 格式，上传后会自动保存到工作目录中。" });
+  const dropTitle = el("div", { class: "nw-drop-title", text: t("把 PDF 拖到这里") });
+  const dropDesc = el("div", { class: "nw-drop-desc", text: t("或者点击选择文件。仅支持 .pdf 格式，上传后会自动保存到工作目录中。") });
 
   const progressBox = el("div", { class: "nw-progress", hidden: true },
     el("div", { class: "progress" },
       el("div", { class: "progress-fill", style: { width: "0%" } })
     ),
-    el("div", { class: "nw-progress-text", text: "上传中… 0%" })
+    el("div", { class: "nw-progress-text", text: t("上传中… 0%") })
   );
 
-  const dropZone = el("div", { class: "nw-drop", tabindex: "0", role: "button", "aria-label": "选择或拖入 PDF 文件" },
+  const dropZone = el("div", { class: "nw-drop", tabindex: "0", role: "button", "aria-label": t("选择或拖入 PDF 文件") },
     el("div", { class: "nw-drop-icon", text: "⇪" }),
     dropTitle,
     dropDesc,
-    el("button", { class: "btn btn-primary", type: "button", onclick: () => fileInput.click() }, "选择 PDF 文件"),
+    el("button", { class: "btn btn-primary", type: "button", onclick: () => fileInput.click() }, t("选择 PDF 文件")),
     fileInput,
     progressBox
   );
@@ -286,7 +295,7 @@ export function mount(ctx) {
     const f = ev.dataTransfer && ev.dataTransfer.files ? ev.dataTransfer.files[0] : null;
     if (!f) return;
     if (!/\.pdf$/i.test(f.name) && f.type !== "application/pdf") {
-      toast("只接受 .pdf 文件", "error");
+      toast(t("只接受 .pdf 文件"), "error");
       return;
     }
     doUpload(f);
@@ -295,7 +304,7 @@ export function mount(ctx) {
   // --- 1.1b 本机路径探测区 ---
   const localPathInput = el("input", {
     class: "input mono", type: "text",
-    placeholder: "例如：E:\\books\\sample.pdf 或 input/lacan/source.pdf",
+    placeholder: t("例如：E:\\books\\sample.pdf 或 input/lacan/source.pdf"),
     onkeydown: (ev) => {
       if (ev.key === "Enter") { ev.preventDefault(); doProbeLocal(); }
     }
@@ -303,12 +312,12 @@ export function mount(ctx) {
   const probeBtn = el("button", {
     class: "btn btn-primary", type: "button",
     onclick: () => doProbeLocal()
-  }, "读取文件信息");
+  }, t("读取文件信息"));
   const localBox = el("div", { class: "nw-local", hidden: true },
     el("label", { class: "field" },
-      el("span", { class: "field-label", text: "本机 PDF 路径（不上传复制，直接读取页数与元信息）" }),
+      el("span", { class: "field-label", text: t("本机 PDF 路径（不上传复制，直接读取页数与元信息）") }),
       el("div", { class: "nw-local-row" }, localPathInput, probeBtn),
-      el("span", { class: "field-hint", text: "支持完整本机路径（如 E:\\books\\xxx.pdf）或相对仓库根目录的路径。适合几百 MB 的大扫描 PDF。" })
+      el("span", { class: "field-hint", text: t("支持完整本机路径（如 E:\\books\\xxx.pdf）或相对仓库根目录的路径。适合几百 MB 的大扫描 PDF。") })
     )
   );
 
@@ -325,7 +334,7 @@ export function mount(ctx) {
           syncSourceTabs();
           if (id === "local") setTimeout(() => localPathInput.focus(), 0);
         }
-      }, lbl));
+      }, t(lbl)));
     });
     dropZone.hidden = sourceTab !== "upload";
     localBox.hidden = sourceTab !== "local";
@@ -337,11 +346,11 @@ export function mount(ctx) {
 
   const step1Error = el("div", { class: "nw-inline-error", hidden: true });
 
-  const next1 = el("button", { class: "btn btn-primary", type: "button", onclick: () => { if (validateStep1()) goStep(2); } }, "下一步");
+  const next1 = el("button", { class: "btn btn-primary", type: "button", onclick: () => { if (validateStep1()) goStep(2); } }, t("下一步"));
 
   panel1.appendChild(el("div", { class: "card-head" },
-    el("h2", { class: "card-title", text: "1 · 来源" }),
-    el("span", { class: "card-sub", text: "上传 PDF 或直接指定本机路径" })
+    el("h2", { class: "card-title", text: t("1 · 来源") }),
+    el("span", { class: "card-sub", text: t("上传 PDF 或直接指定本机路径") })
   ));
   panel1.appendChild(el("div", { class: "card-body" }, sourceSeg, dropZone, localBox, sourceCard, step1Error));
   panel1.appendChild(el("div", { class: "nw-foot" },
@@ -352,7 +361,7 @@ export function mount(ctx) {
   async function doProbeLocal() {
     const p = String(localPathInput.value || "").trim();
     if (!p) {
-      toast("请先输入本机 PDF 文件路径", "warn");
+      toast(t("请先输入本机 PDF 文件路径"), "warn");
       localPathInput.focus();
       return;
     }
@@ -360,7 +369,7 @@ export function mount(ctx) {
     draft.uploading = true;
     step1Error.hidden = true;
     probeBtn.disabled = true;
-    probeBtn.textContent = "读取中…";
+    probeBtn.textContent = t("读取中…");
     try {
       const res = await probeLocalPdf(p);
       if (!ctx.alive()) return;
@@ -385,7 +394,7 @@ export function mount(ctx) {
         draft.author = String(meta.author);
         authorInput.value = draft.author;
       }
-      toast("已读取本机 PDF：" + baseName, "success");
+      toast(t("已读取本机 PDF：{name}", { name: baseName }), "success");
       renderSource();
       renderStep2Gates();
     } catch (err) {
@@ -397,7 +406,7 @@ export function mount(ctx) {
     } finally {
       draft.uploading = false;
       probeBtn.disabled = false;
-      probeBtn.textContent = "读取文件信息";
+      probeBtn.textContent = t("读取文件信息");
       if (ctx.alive()) { renderSource(); renderStep2Gates(); }
     }
   }
@@ -411,15 +420,15 @@ export function mount(ctx) {
     step1Error.hidden = true;
     progressBox.hidden = false;
     pctFill.style.width = "0%";
-    pctText.textContent = "上传中… 0%";
+    pctText.textContent = t("上传中… 0%");
     dropZone.classList.add("is-busy");
-    dropTitle.textContent = "正在上传 " + file.name;
-    dropDesc.textContent = "文件正在写入工作目录，请不要关闭页面。";
+    dropTitle.textContent = t("正在上传 {name}", { name: file.name });
+    dropDesc.textContent = t("文件正在写入工作目录，请不要关闭页面。");
     try {
       const res = await uploadPdf(file, (ratio) => {
         const pct = Math.max(0, Math.min(100, Math.round(ratio * 100)));
         pctFill.style.width = pct + "%";
-        pctText.textContent = "上传中… " + pct + "%";
+        pctText.textContent = t("上传中… {pct}%", { pct });
       });
       if (!ctx.alive()) return;
       draft.source = {
@@ -446,10 +455,10 @@ export function mount(ctx) {
         refreshBookIdHint();
       }
       if (res.replaced) {
-        toast("该书籍编号此前对应过另一份 PDF，开始处理前会清理旧书页图与识别结果（校对清单会自动备份，不会丢失）",
+        toast(t("该书籍编号此前对应过另一份 PDF，开始处理前会清理旧书页图与识别结果（校对清单会自动备份，不会丢失）"),
           "warn", 12000);
       } else {
-        toast("上传完成：" + (res.path || file.name), "success");
+        toast(t("上传完成：{path}", { path: res.path || file.name }), "success");
       }
       renderSource();
       renderStep2Gates();
@@ -463,8 +472,8 @@ export function mount(ctx) {
       draft.uploading = false;
       progressBox.hidden = true;
       dropZone.classList.remove("is-busy");
-      dropTitle.textContent = "把 PDF 拖到这里";
-      dropDesc.textContent = "或者点击选择文件。仅支持 .pdf 格式，上传后会自动保存到工作目录中。";
+      dropTitle.textContent = t("把 PDF 拖到这里");
+      dropDesc.textContent = t("或者点击选择文件。仅支持 .pdf 格式，上传后会自动保存到工作目录中。");
       if (ctx.alive()) { renderSource(); renderStep2Gates(); }
     }
   }
@@ -477,7 +486,7 @@ export function mount(ctx) {
     const meta = s.meta || {};
     sourceCard.appendChild(el("div", { class: "nw-source-head" },
       el("span", { class: "badge " + (s.is_local ? "badge-accent" : "badge-ok"),
-        text: s.is_local ? "本机路径" : "已上传" }),
+        text: s.is_local ? t("本机路径") : t("已上传") }),
       el("span", { class: "nw-source-name", text: s.file_name || "source.pdf", title: s.file_name || "" }),
       el("span", { class: "spacer" }),
       el("button", {
@@ -495,16 +504,16 @@ export function mount(ctx) {
             fileInput.click();
           }
         }
-      }, "换一个文件")
+      }, t("换一个文件"))
     ));
     const rows = [
-      [s.is_local ? "本机路径" : "保存位置", s.path || "（空）"],
-      ["页数", s.pages === null || s.pages === undefined ? "无法读取（pdfinfo 未返回页数）" : fmt.num(s.pages) + " 页"]
+      [s.is_local ? t("本机路径") : t("保存位置"), s.path || t("（空）")],
+      [t("页数"), s.pages === null || s.pages === undefined ? t("无法读取（pdfinfo 未返回页数）") : t("{n} 页", { n: fmt.num(s.pages) })]
     ];
-    if (!s.is_local) rows.push(["书籍编号", s.upload_id || "（空）"]);
-    rows.push(["PDF 内书名", meta.title || "（空）"]);
-    rows.push(["PDF 内作者", meta.author || "（空）"]);
-    if (s.replaced) rows.push(["覆盖提示", "该书籍编号曾用于另一份文件，开始处理前会清理旧文件"]);
+    if (!s.is_local) rows.push([t("书籍编号"), s.upload_id || t("（空）")]);
+    rows.push([t("PDF 内书名"), meta.title || t("（空）")]);
+    rows.push([t("PDF 内作者"), meta.author || t("（空）")]);
+    if (s.replaced) rows.push([t("覆盖提示"), t("该书籍编号曾用于另一份文件，开始处理前会清理旧文件")]);
     const dl = el("dl", { class: "nw-kv" });
     rows.forEach((row) => {
       dl.appendChild(el("dt", { text: row[0] }));
@@ -514,9 +523,9 @@ export function mount(ctx) {
   }
 
   function validateStep1() {
-    if (draft.uploading) { toast("文件还在上传，请稍候", "warn"); return false; }
+    if (draft.uploading) { toast(t("文件还在上传，请稍候"), "warn"); return false; }
     if (!draft.source) {
-      clear(step1Error).appendChild(errorBar("还没有可用的 PDF。请先上传一个文件再进入下一步。"));
+      clear(step1Error).appendChild(errorBar(t("还没有可用的 PDF。请先上传一个文件再进入下一步。")));
       step1Error.hidden = false;
       return false;
     }
@@ -526,7 +535,7 @@ export function mount(ctx) {
 
   // ================= 步骤 2：书目与方案 =================
   const titleInput = el("input", {
-    class: "input", type: "text", placeholder: "例如：拉康式主体：在语言与享乐之间",
+    class: "input", type: "text", placeholder: t("例如：拉康式主体：在语言与享乐之间"),
     oninput: (ev) => {
       draft.title = ev.target.value;
       if (!draft.bookIdTouched) {
@@ -538,7 +547,7 @@ export function mount(ctx) {
     }
   });
   const bookIdInput = el("input", {
-    class: "input mono", type: "text", placeholder: "默认随书名自动生成（支持中文）",
+    class: "input mono", type: "text", placeholder: t("默认随书名自动生成（支持中文）"),
     oninput: (ev) => {
       draft.bookIdTouched = true;
       draft.bookId = ev.target.value;
@@ -546,11 +555,11 @@ export function mount(ctx) {
     }
   });
   const authorInput = el("input", {
-    class: "input", type: "text", placeholder: "可留空",
+    class: "input", type: "text", placeholder: t("可留空"),
     oninput: (ev) => { draft.author = ev.target.value; }
   });
   const publisherInput = el("input", {
-    class: "input", type: "text", placeholder: "可留空",
+    class: "input", type: "text", placeholder: t("可留空"),
     oninput: (ev) => { draft.publisher = ev.target.value; }
   });
   const bookIdHint = el("span", { class: "field-hint" });
@@ -566,10 +575,10 @@ export function mount(ctx) {
     clear(bookIdHint);
     const id = bookIdOf(draft.title);
     if (!id) {
-      bookIdHint.appendChild(el("span", { class: "err", text: "目录名不能为空，且不能使用 Windows 保留设备名或纯标点符号。" }));
+      bookIdHint.appendChild(el("span", { class: "err", text: t("目录名不能为空，且不能使用 Windows 保留设备名或纯标点符号。") }));
       return;
     }
-    bookIdHint.appendChild(el("span", { text: "任务将保存到：" }));
+    bookIdHint.appendChild(el("span", { text: t("任务将保存到：") }));
     bookIdHint.appendChild(el("span", { class: "mono tk-id", text: "runs/" + id }));
   }
   refreshBookIdHint();
@@ -585,7 +594,7 @@ export function mount(ctx) {
     ["off", "完全不用文字层（全程 OCR）"],
     ["verify", "优先用文字层核对"],
     ["only", "仅用文字层（不跑 OCR）"]
-  ].map(([v, lbl]) => el("option", { value: v, selected: draft.custom.textLayer === v }, lbl)));
+  ].map(([v, lbl]) => el("option", { value: v, selected: draft.custom.textLayer === v }, t(lbl))));
   const customConservativeInput = el("input", {
     type: "checkbox",
     checked: !!draft.custom.conservativeFix,
@@ -598,19 +607,19 @@ export function mount(ctx) {
   });
   const customBox = el("div", { class: "nw-custom-box", hidden: true },
     el("div", { class: "nw-adv-grid" },
-      field("文字层策略", customTextLayerSelect, "决定是否抽取并核对 PDF 自带文字层"),
+      field(t("文字层策略"), customTextLayerSelect, t("决定是否抽取并核对 PDF 自带文字层")),
       el("label", { class: "field" },
-        el("span", { class: "field-label", text: "保守修改" }),
+        el("span", { class: "field-label", text: t("保守修改") }),
         el("label", { class: "nw-check-row" },
           customConservativeInput,
-          el("span", { text: "形近字仅出候选，不自动改写正文" })
+          el("span", { text: t("形近字仅出候选，不自动改写正文") })
         )
       ),
       el("label", { class: "field" },
-        el("span", { class: "field-label", text: "跳过版面还原" }),
+        el("span", { class: "field-label", text: t("跳过版面还原") }),
         el("label", { class: "nw-check-row" },
           customNoLayoutInput,
-          el("span", { text: "跳过标题/段落/插图版面分析" })
+          el("span", { text: t("跳过标题/段落/插图版面分析") })
         )
       )
     )
@@ -638,10 +647,10 @@ export function mount(ctx) {
 
   async function doDeletePreset(p) {
     const ok = await confirmDialog({
-      title: "删除自定义方案",
-      message: "确定删除方案「" + (p.name || p.id) + "」吗？删除后无法恢复。",
-      confirmText: "删除",
-      cancelText: "取消",
+      title: t("删除自定义方案"),
+      message: t("确定删除方案「{name}」吗？删除后无法恢复。", { name: p.name || p.id }),
+      confirmText: t("删除"),
+      cancelText: t("取消"),
       danger: true
     });
     if (!ok || !ctx.alive()) return;
@@ -653,35 +662,35 @@ export function mount(ctx) {
         draft.presetId = presets.length ? presets[0].id : "custom";
       }
       renderPresets();
-      toast("已删除方案：" + (p.name || p.id), "success");
+      toast(t("已删除方案：{name}", { name: p.name || p.id }), "success");
     } catch (err) {
-      if (ctx.alive()) toast("删除失败：" + describeError(err), "error", 8000);
+      if (ctx.alive()) toast(t("删除失败：{msg}", { msg: describeError(err) }), "error", 8000);
     }
   }
 
   function openSavePresetModal() {
     const nameInput = el("input", {
       class: "input", type: "text", maxlength: "40",
-      placeholder: "例如：法文哲学扫描本"
+      placeholder: t("例如：法文哲学扫描本")
     });
     const descInput = el("input", {
       class: "input", type: "text", maxlength: "200",
-      placeholder: "可选：说明适用场景"
+      placeholder: t("可选：说明适用场景")
     });
     const errBox = el("div", { class: "nw-inline-error", hidden: true });
     const modalBody = el("div", { style: { display: "flex", flexDirection: "column", gap: "12px" } },
-      field("方案名称（必填）", nameInput, "保存当前已选方案、OCR 引擎与高级参数"),
-      field("说明", descInput, "可留空"),
+      field(t("方案名称（必填）"), nameInput, t("保存当前已选方案、OCR 引擎与高级参数")),
+      field(t("说明"), descInput, t("可留空")),
       errBox
     );
     const modal = openModal({
-      title: "保存为自定义方案",
+      title: t("保存为自定义方案"),
       body: modalBody,
       width: 480,
       actions: [
-        { label: "取消", kind: "ghost" },
+        { label: t("取消"), kind: "ghost" },
         {
-          label: "保存方案",
+          label: t("保存方案"),
           kind: "primary",
           onClick: async () => {
             const norm = normalizeCustomPresetPayload(nameInput.value, descInput.value, effectiveParams());
@@ -698,7 +707,7 @@ export function mount(ctx) {
               syncPresetsIntoStore(res.presets);
               if (res.preset && res.preset.id) draft.presetId = res.preset.id;
               renderPresets();
-              toast("已保存方案：" + norm.payload.name, "success");
+              toast(t("已保存方案：{name}", { name: norm.payload.name }), "success");
               return true;
             } catch (err) {
               if (!ctx.alive()) return true;
@@ -717,16 +726,17 @@ export function mount(ctx) {
     clear(presetGrid);
     const cards = presets.concat([CUSTOM_PRESET_CARD]);
     presetError.hidden = true;
-    cards.forEach((p) => {
+    cards.forEach((rawP) => {
+      const p = translatePreset(rawP);
       const active = p.id === draft.presetId;
       const isSavedCustom = !p.builtin && !p.isVirtualCustom;
       const params = p.params || {};
       const keys = Object.keys(params);
       const paramBox = el("div", { class: "nw-preset-params" });
       if (p.isVirtualCustom) {
-        paramBox.appendChild(el("span", { class: "faint xs", text: "选中后可自由设置文字层、保守修改与版面还原" }));
+        paramBox.appendChild(el("span", { class: "faint xs", text: t("选中后可自由设置文字层、保守修改与版面还原") }));
       } else if (!keys.length) {
-        paramBox.appendChild(el("span", { class: "faint xs", text: "（使用默认参数）" }));
+        paramBox.appendChild(el("span", { class: "faint xs", text: t("（使用默认参数）") }));
       } else {
         keys.forEach((k) => {
           paramBox.appendChild(el("span", { class: "nw-preset-param" },
@@ -738,12 +748,12 @@ export function mount(ctx) {
       const delBtn = isSavedCustom
         ? el("button", {
             class: "btn btn-sm btn-ghost nw-preset-del", type: "button",
-            title: "删除自定义方案",
+            title: t("删除自定义方案"),
             onclick: (ev) => {
               ev.stopPropagation();
-              doDeletePreset(p);
+              doDeletePreset(rawP);
             }
-          }, "删除")
+          }, t("删除"))
         : null;
       const card = el("div", {
         class: "nw-preset" + (active ? " is-active" : ""),
@@ -757,10 +767,10 @@ export function mount(ctx) {
         el("div", { class: "nw-preset-head" },
           el("span", { class: "nw-radio" + (active ? " is-on" : "") }),
           el("span", { class: "nw-preset-name", text: p.name || p.id }),
-          isSavedCustom ? el("span", { class: "badge badge-neutral", text: "自定义" }) : null,
+          isSavedCustom ? el("span", { class: "badge badge-neutral", text: t("自定义") }) : null,
           delBtn || el("span", { class: "nw-preset-id mono", text: p.id })
         ),
-        el("div", { class: "nw-preset-desc", text: p.description || "（无说明）" }),
+        el("div", { class: "nw-preset-desc", text: p.description || t("（无说明）") }),
         paramBox
       );
       presetGrid.appendChild(card);
@@ -803,7 +813,7 @@ export function mount(ctx) {
     ["auto", "自动选择（默认 · MinerU 就绪时优先，无则回退 RapidOCR）"],
     ["mineru", "MinerU（高精识别 + 自带版面分析）"],
     ["rapidocr", "RapidOCR（内置引擎）"]
-  ].map(([v, lbl]) => el("option", { value: v, selected: draft.adv.ocrEngine === v }, lbl)));
+  ].map(([v, lbl]) => el("option", { value: v, selected: draft.adv.ocrEngine === v }, t(lbl))));
   const mineruHint = el("span", { class: "field-hint" });
 
   const mineruTierSelect = el("select", {
@@ -818,7 +828,7 @@ export function mount(ctx) {
     ["flash", "flash（纯 ONNX 极速，省显存）"],
     ["basic", "basic（纯 ONNX + 公式/表格）"],
     ["advanced", "advanced（两阶段 VLM，慢且丢目录块）"]
-  ].map(([v, lbl]) => el("option", { value: v, selected: (draft.adv.mineruTier || "standard") === v }, lbl)));
+  ].map(([v, lbl]) => el("option", { value: v, selected: (draft.adv.mineruTier || "standard") === v }, t(lbl))));
   const mineruTierHint = el("span", { class: "field-hint" });
 
   function renderMineruTierHint() {
@@ -828,25 +838,25 @@ export function mount(ctx) {
     const disabled = eng === "rapidocr";
     mineruTierSelect.disabled = disabled;
     if (disabled) {
-      mineruTierHint.appendChild(el("span", { text: "当前选择 RapidOCR，MinerU 档位不生效。" }));
+      mineruTierHint.appendChild(el("span", { text: t("当前选择 RapidOCR，MinerU 档位不生效。") }));
       return;
     }
     if (tier === "standard") {
       mineruTierHint.appendChild(el("span", {
-        text: "推荐默认：ONNX 版面 + 1.2B VLM，字准与目录保留帕累托最优（需 ≥6 GB 显存，350 页约 20.7 分钟）。"
+        text: t("推荐默认：ONNX 版面 + 1.2B VLM，字准与目录保留帕累托最优（需 ≥6 GB 显存，350 页约 20.7 分钟）。")
       }));
     } else if (tier === "flash") {
       mineruTierHint.appendChild(el("span", {
-        text: "纯 ONNX 极速档（<6 GB 可跑，350 页约 3.7 分钟），字准略输 RapidOCR、复杂表易丢字。"
+        text: t("纯 ONNX 极速档（<6 GB 可跑，350 页约 3.7 分钟），字准略输 RapidOCR、复杂表易丢字。")
       }));
     } else if (tier === "basic") {
       mineruTierHint.appendChild(el("span", {
-        text: "纯 ONNX + 公式/表格模型（<6 GB 可跑，350 页约 6.5 分钟），纯正文与 flash 一致。"
+        text: t("纯 ONNX + 公式/表格模型（<6 GB 可跑，350 页约 6.5 分钟），纯正文与 flash 一致。")
       }));
     } else {
       mineruTierHint.appendChild(el("span", {
         style: { color: "var(--warn, #b45309)" },
-        text: "⚠ 两阶段 VLM 慢 29%、多耗电 24%，净字准仅多 3 处且会丢失原生目录块（index），一般不推荐。"
+        text: t("⚠ 两阶段 VLM 慢 29%、多耗电 24%，净字准仅多 3 处且会丢失原生目录块（index），一般不推荐。")
       }));
     }
   }
@@ -855,8 +865,8 @@ export function mount(ctx) {
     clear(mineruHint);
     const ms = mineruAvailabilityState(ctx.store.doctor, draft.adv.mineruTier || "standard");
     if (ms.status === "ready") {
-      const extra = ms.hint ? "（" + ms.hint + "）" : "。";
-      mineruHint.appendChild(el("span", { text: "MinerU 已就绪" + (ms.path ? "：" + ms.path : "") + extra }));
+      const extra = ms.hint ? bi("（", " (") + ms.hint + bi("）", ")") : bi("。", ".");
+      mineruHint.appendChild(el("span", { text: t("MinerU 已就绪") + (ms.path ? bi("：", ": ") + ms.path : "") + extra }));
       return;
     }
     if (ms.status === "missing") {
@@ -874,7 +884,7 @@ export function mount(ctx) {
                   renderMineruHint();
                   renderMineruTierHint();
                 }
-              }, "切回 RapidOCR"),
+              }, t("切回 RapidOCR")),
               el("button", {
                 class: "btn btn-sm btn-ghost", type: "button",
                 onclick: () => {
@@ -883,20 +893,20 @@ export function mount(ctx) {
                   renderMineruHint();
                   renderMineruTierHint();
                 }
-              }, "改为自动选择")
+              }, t("改为自动选择"))
             )
           )
         ));
       } else if (draft.adv.ocrEngine === "rapidocr") {
-        mineruHint.appendChild(el("span", { text: "当前使用内置 RapidOCR 引擎，无需配置 MinerU。" }));
+        mineruHint.appendChild(el("span", { text: t("当前使用内置 RapidOCR 引擎，无需配置 MinerU。") }));
       } else {
         mineruHint.appendChild(el("span", {
-          text: "未检测到可用 MinerU，将自动回退内置 RapidOCR 正常出书。" + (ms.hint ? "（" + ms.hint + "）" : "")
+          text: t("未检测到可用 MinerU，将自动回退内置 RapidOCR 正常出书。") + (ms.hint ? bi("（", " (") + ms.hint + bi("）", ")") : "")
         }));
       }
       return;
     }
-    mineruHint.appendChild(el("span", { text: "默认自动选择：MinerU 就绪时优先使用，未配置 BOOKFLOW_MINERU_KIT 时自动回退内置 RapidOCR。" }));
+    mineruHint.appendChild(el("span", { text: t("默认自动选择：MinerU 就绪时优先使用，未配置 BOOKFLOW_MINERU_KIT 时自动回退内置 RapidOCR。") }));
   }
   renderMineruHint();
   renderMineruTierHint();
@@ -930,32 +940,32 @@ export function mount(ctx) {
     ["auto", "自动（MinerU 默认）"],
     ["ocr", "全本视觉 OCR"],
     ["terms", "术语页视觉 OCR"]
-  ].map(([v, lbl]) => el("option", { value: v, selected: (draft.adv.mineruOcrMode || "auto") === v }, lbl)));
+  ].map(([v, lbl]) => el("option", { value: v, selected: (draft.adv.mineruOcrMode || "auto") === v }, t(lbl))));
   const cleanTypoInput = el("input", {
     type: "checkbox",
     checked: draft.adv.cleanTypography !== false,
     onchange: (ev) => { draft.adv.cleanTypography = !!ev.target.checked; }
   });
   const limitInput = el("input", {
-    class: "input", type: "number", min: "1", step: "1", placeholder: "留空 = 整本",
+    class: "input", type: "number", min: "1", step: "1", placeholder: t("留空 = 整本"),
     value: draft.adv.limitPages,
     oninput: (ev) => { limitTouched = true; draft.adv.limitPages = ev.target.value; }
   });
 
   const advBody = el("div", { class: "nw-adv-body", hidden: true },
     el("div", { class: "nw-adv-grid" },
-      field("DPI", dpiInput, "渲染分辨率，默认 300"),
-      field("OCR 设备", deviceSelect, "选 auto 时由系统自动选择"),
-      field("OCR 模型", modelSelect, "中文印刷书建议保持 small（更快且准确率更佳）"),
-      field("MinerU 识别模式", mineruModeSelect, "控制 MinerU 对 PDF 页面的识别策略，默认使用 MinerU 自动模式"),
+      field("DPI", dpiInput, t("渲染分辨率，默认 300")),
+      field(t("OCR 设备"), deviceSelect, t("选 auto 时由系统自动选择")),
+      field(t("OCR 模型"), modelSelect, t("中文印刷书建议保持 small（更快且准确率更佳）")),
+      field(t("MinerU 识别模式"), mineruModeSelect, t("控制 MinerU 对 PDF 页面的识别策略，默认使用 MinerU 自动模式")),
       el("label", { class: "field" },
-        el("span", { class: "field-label", text: "无损排版清洗" }),
+        el("span", { class: "field-label", text: t("无损排版清洗") }),
         el("label", { style: { display: "inline-flex", alignItems: "center", gap: "8px", minHeight: "34px", cursor: "pointer" } },
           cleanTypoInput,
-          el("span", { text: "默认开启（清正文汉字间多余空格、中文半角冒号/逗号/分号及混用括号）" })
+          el("span", { text: t("默认开启（清正文汉字间多余空格、中文半角冒号/逗号/分号及混用括号）") })
         )
       ),
-      field("只渲染前 N 页", limitInput, "留空表示全书，打样时可填 20~50 页")
+      field(t("只渲染前 N 页"), limitInput, t("留空表示全书，打样时可填 20~50 页"))
     )
   );
   const advToggle = el("button", { class: "nw-adv-toggle", type: "button", "aria-expanded": "false",
@@ -965,46 +975,46 @@ export function mount(ctx) {
       advToggle.setAttribute("aria-expanded", open ? "true" : "false");
       advToggle.classList.toggle("is-open", open);
     }
-  }, "高级参数");
+  }, t("高级参数"));
 
   const step2Error = el("div", { class: "nw-inline-error", hidden: true });
-  const back2 = el("button", { class: "btn", type: "button", onclick: () => goStep(1) }, "上一步");
-  const next2 = el("button", { class: "btn btn-primary", type: "button", onclick: () => { if (validateStep2()) goStep(3); } }, "下一步");
+  const back2 = el("button", { class: "btn", type: "button", onclick: () => goStep(1) }, t("上一步"));
+  const next2 = el("button", { class: "btn btn-primary", type: "button", onclick: () => { if (validateStep2()) goStep(3); } }, t("下一步"));
 
   panel2.appendChild(el("div", { class: "card-head" },
-    el("h2", { class: "card-title", text: "2 · 书目与方案" }),
-    el("span", { class: "card-sub", text: "书名会写进成品；方案决定处理策略" })
+    el("h2", { class: "card-title", text: t("2 · 书目与方案") }),
+    el("span", { class: "card-sub", text: t("书名会写进成品；方案决定处理策略") })
   ));
   panel2.appendChild(el("div", { class: "card-body" },
     el("div", { class: "nw-form" },
-      field("书名（必填）", titleInput, "将作为成书标题"),
+      field(t("书名（必填）"), titleInput, t("将作为成书标题")),
       el("label", { class: "field" },
-        el("span", { class: "field-label", text: "目录名（书籍编号）" }),
+        el("span", { class: "field-label", text: t("目录名（书籍编号）") }),
         bookIdInput,
         bookIdHint
       ),
-      field("作者", authorInput, "可留空"),
-      field("出版社", publisherInput, "可留空")
+      field(t("作者"), authorInput, t("可留空")),
+      field(t("出版社"), publisherInput, t("可留空"))
     ),
     el("div", { class: "nw-section-head" },
-      el("div", { class: "nw-section-title", text: "方案" }),
+      el("div", { class: "nw-section-title", text: t("方案") }),
       el("button", {
         class: "btn btn-sm btn-ghost", type: "button",
-        title: "把当前参数保存为可复用的命名方案",
+        title: t("把当前参数保存为可复用的命名方案"),
         onclick: () => openSavePresetModal()
-      }, "保存为方案")
+      }, t("保存为方案"))
     ),
     presetGrid,
     customBox,
     presetError,
     el("div", { class: "nw-form", style: { marginTop: "12px" } },
       el("label", { class: "field" },
-        el("span", { class: "field-label", text: "OCR 引擎" }),
+        el("span", { class: "field-label", text: t("OCR 引擎") }),
         ocrEngineSelect,
         mineruHint
       ),
       el("label", { class: "field" },
-        el("span", { class: "field-label", text: "MinerU 档位" }),
+        el("span", { class: "field-label", text: t("MinerU 档位") }),
         mineruTierSelect,
         mineruTierHint
       )
@@ -1039,19 +1049,19 @@ export function mount(ctx) {
   function validateStep2() {
     step2Touched = true;
     if (!currentPreset()) {
-      clear(step2Error).appendChild(errorBar("没有任何可用方案，无法开始处理。"));
+      clear(step2Error).appendChild(errorBar(t("没有任何可用方案，无法开始处理。")));
       step2Error.hidden = false;
       return false;
     }
     if (!String(draft.title).trim()) {
-      clear(step2Error).appendChild(errorBar("请填写书名，它将用于成书标题及书籍编号。"));
+      clear(step2Error).appendChild(errorBar(t("请填写书名，它将用于成书标题及书籍编号。")));
       step2Error.hidden = false;
       titleInput.classList.add("input-invalid");
       titleInput.focus();
       return false;
     }
     if (!bookIdOf(draft.title)) {
-      clear(step2Error).appendChild(errorBar("目录名（书籍编号）无效：请填写中文、字母、数字或连字符，勿用 Windows 保留设备名。"));
+      clear(step2Error).appendChild(errorBar(t("目录名（书籍编号）无效：请填写中文、字母、数字或连字符，勿用 Windows 保留设备名。")));
       step2Error.hidden = false;
       bookIdInput.classList.add("input-invalid");
       bookIdInput.focus();
@@ -1064,21 +1074,22 @@ export function mount(ctx) {
   }
 
   // ================= 步骤 3：确认 =================
-  const back3 = el("button", { class: "btn", type: "button", onclick: () => goStep(2) }, "上一步");
-  const startBtn = el("button", { class: "btn btn-primary btn-lg", type: "button", onclick: () => submit() }, "开始处理");
+  const back3 = el("button", { class: "btn", type: "button", onclick: () => goStep(2) }, t("上一步"));
+  const startBtn = el("button", { class: "btn btn-primary btn-lg", type: "button", onclick: () => submit() }, t("开始处理"));
   const step3Body = el("div", { class: "card-body" });
   const step3Error = el("div", { class: "nw-inline-error", hidden: true });
 
   panel3.appendChild(el("div", { class: "card-head" },
-    el("h2", { class: "card-title", text: "3 · 确认" }),
-    el("span", { class: "card-sub", text: "核对最终生效参数" })
+    el("h2", { class: "card-title", text: t("3 · 确认") }),
+    el("span", { class: "card-sub", text: t("核对最终生效参数") })
   ));
   panel3.appendChild(step3Body);
   panel3.appendChild(el("div", { class: "nw-foot" }, back3, el("span", { class: "spacer" }), startBtn));
 
   function renderStep3() {
     clear(step3Body);
-    const preset = currentPreset();
+    const rawPreset = currentPreset();
+    const preset = translatePreset(rawPreset);
     const eff = effectiveParams();
     const src = draft.source;
     const rid = bookIdOf(draft.title);
@@ -1086,21 +1097,21 @@ export function mount(ctx) {
     step3Body.appendChild(el("div", { class: "nw-gate" },
       el("div", { class: "nw-gate-icon", text: "▣" }),
       el("div", null,
-        el("div", { class: "nw-gate-title", text: "这些是本次执行的最终参数，请核对后开始" }),
-        el("div", { class: "nw-gate-sub", text: "点击「开始处理」后，系统将严格按以下参数执行完整流程。参数有误需要重新处理，请先逐项核对。" })
+        el("div", { class: "nw-gate-title", text: t("这些是本次执行的最终参数，请核对后开始") }),
+        el("div", { class: "nw-gate-sub", text: t("点击「开始处理」后，系统将严格按以下参数执行完整流程。参数有误需要重新处理，请先逐项核对。") })
       )
     ));
 
     const info = el("dl", { class: "nw-kv nw-kv-info" });
     const infoRows = [
-      ["书名", draft.title || "（空）"],
-      ["作者", draft.author || "（空）"],
-      ["出版社", draft.publisher || "（空）"],
-      ["方案", preset ? (preset.name || preset.id) + "（" + preset.id + "）" : "（未选择）"],
-      ["来源 PDF", src ? (src.path || "（空）") : "（未上传）"],
-      ["页数", src && src.pages !== null && src.pages !== undefined ? fmt.num(src.pages) + " 页" : "未知"],
-      ["书籍编号", rid],
-      ["将跑阶段", STAGE_ALL_TEXT]
+      [t("书名"), draft.title || t("（空）")],
+      [t("作者"), draft.author || t("（空）")],
+      [t("出版社"), draft.publisher || t("（空）")],
+      [t("方案"), preset ? (preset.name || preset.id) + " (" + preset.id + ")" : t("（未选择）")],
+      [t("来源 PDF"), src ? (src.path || t("（空）")) : t("（未上传）")],
+      [t("页数"), src && src.pages !== null && src.pages !== undefined ? t("{n} 页", { n: fmt.num(src.pages) }) : t("未知")],
+      [t("书籍编号"), rid],
+      [t("将跑阶段"), t(STAGE_ALL_TEXT)]
     ];
     infoRows.forEach((row) => {
       info.appendChild(el("dt", { text: row[0] }));
@@ -1108,13 +1119,13 @@ export function mount(ctx) {
     });
     step3Body.appendChild(info);
 
-    step3Body.appendChild(el("div", { class: "nw-section-title", text: "最终生效参数" }));
+    step3Body.appendChild(el("div", { class: "nw-section-title", text: t("最终生效参数") }));
     const table = el("table", { class: "table nw-param-table" });
     table.appendChild(el("thead", null,
       el("tr", null,
-        el("th", { text: "参数名" }),
-        el("th", { text: "值" }),
-        el("th", { text: "说明" })
+        el("th", { text: t("参数名") }),
+        el("th", { text: t("值") }),
+        el("th", { text: t("说明") })
       )
     ));
     const tbody = el("tbody");
@@ -1125,7 +1136,7 @@ export function mount(ctx) {
           el("span", { class: "nw-param-key mono", text: k })
         ),
         el("td", { class: "nw-param-value", text: formatParamValue(k, eff[k]) }),
-        el("td", { class: "nw-param-desc", text: PARAM_DESC[k] || "由所选方案提供，界面不单独调整。" })
+        el("td", { class: "nw-param-desc", text: PARAM_DESC[k] ? t(PARAM_DESC[k]) : t("由所选方案提供，界面不单独调整。") })
       ));
     });
     table.appendChild(tbody);
@@ -1134,13 +1145,13 @@ export function mount(ctx) {
     if (dpiAdjusted) {
       step3Body.appendChild(el("div", { class: "nw-warn" },
         el("span", { class: "nw-warn-mark", text: "!" }),
-        el("span", { text: "DPI 只接受 72-600 的整数，你填的值不在范围内，将按默认 300 执行。要改请回上一步。" })
+        el("span", { text: t("DPI 只接受 72-600 的整数，你填的值不在范围内，将按默认 300 执行。要改请回上一步。") })
       ));
     }
 
     step3Body.appendChild(el("div", { class: "nw-note" },
       el("span", { class: "nw-note-dot" }),
-      el("span", { text: "调整方案或高级参数后，上表会实时更新；这里显示的就是最终生效的配置。" })
+      el("span", { text: t("调整方案或高级参数后，上表会实时更新；这里显示的就是最终生效的配置。") })
     ));
     step3Body.appendChild(step3Error);
   }
@@ -1148,29 +1159,27 @@ export function mount(ctx) {
   let launching = false;
   async function submit() {
     if (launching) return;
-    // 校验放在这里再做一遍：确认页上的「开始处理」必须自己兜住，
-    // 不能假设用户一定是按顺序点过来的
     if (!draft.source) {
-      toast("还没有上传 PDF", "error");
+      toast(t("还没有上传 PDF"), "error");
       goStep(1);
       return;
     }
     if (!validateStep2()) {
-      toast("书名是必填项", "error");
+      toast(t("书名是必填项"), "error");
       goStep(2);
       return;
     }
     const preset = currentPreset();
-    if (!preset) { toast("没有可用的方案", "error"); return; }
+    if (!preset) { toast(t("没有可用的方案"), "error"); return; }
 
     const params = effectiveParams();
     const ms = mineruAvailabilityState(ctx.store.doctor, params.mineru_tier);
     if (params.ocr_engine === "mineru" && ms.status === "missing") {
       const fallbackOk = await confirmDialog({
-        title: "未检测到 MinerU",
-        message: (ms.hint || "本机未安装或未配置 MinerU。") + " 是否自动回退为「自动选择」（使用内置 RapidOCR）并立即开始处理？",
-        confirmText: "自动回退并开始",
-        cancelText: "返回修改"
+        title: t("未检测到 MinerU"),
+        message: (ms.hint || t("本机未安装或未配置 MinerU。")) + " " + t("是否自动回退为「自动选择」（使用内置 RapidOCR）并立即开始处理？"),
+        confirmText: t("自动回退并开始"),
+        cancelText: t("返回修改")
       });
       if (!fallbackOk || !ctx.alive()) return;
       draft.adv.ocrEngine = "auto";
@@ -1191,7 +1200,7 @@ export function mount(ctx) {
 
     launching = true;
     startBtn.disabled = true;
-    startBtn.textContent = "正在创建任务…";
+    startBtn.textContent = t("正在创建任务…");
     step3Error.hidden = true;
 
     try {
@@ -1201,7 +1210,7 @@ export function mount(ctx) {
       const jid = res && res.job_id ? String(res.job_id) : "";
       try { await ctx.loadState(true); } catch (e) { /* 刷新失败仍跳转，由进度页兜底 */ }
       if (!ctx.alive()) return;
-      toast("任务已创建，开始处理", "success");
+      toast(t("任务已创建，开始处理"), "success");
       const href = "#/task/" + String(runId).split("/").map(encodeURIComponent).join("/")
         + (jid ? "?job=" + encodeURIComponent(jid) : "");
       ctx.navigate(href);
@@ -1209,14 +1218,14 @@ export function mount(ctx) {
       if (!ctx.alive()) return;
       let msg = describeError(err);
       if (err && err.status === 409) {
-        msg += "（该书籍编号对应的任务正在运行中，请更换书名，或前往任务列表打开原任务）";
+        msg += t("（该书籍编号对应的任务正在运行中，请更换书名，或前往任务列表打开原任务）");
       }
       toast(msg, "error", 8000);
       clear(step3Error).appendChild(errorBar(msg));
       step3Error.hidden = false;
       launching = false;
       startBtn.disabled = false;
-      startBtn.textContent = "开始处理";
+      startBtn.textContent = t("开始处理");
     }
   }
 
@@ -1253,6 +1262,20 @@ export function mount(ctx) {
   root.appendChild(panel1);
   root.appendChild(panel2);
   root.appendChild(panel3);
+
+  if (typeof ctx.setDirtyCheck === "function") {
+    ctx.setDirtyCheck(() => {
+      if (draft.uploading) return t("文件正在上传中，请稍后再刷新。");
+      if (draft.source || String(draft.title || "").trim() || String(draft.author || "").trim()) {
+        return t("当前新建任务已有未提交草稿，刷新将丢失已填内容。");
+      }
+      return "";
+    });
+  }
+
+  root.__cleanup = () => {
+    if (typeof ctx.setDirtyCheck === "function") ctx.setDirtyCheck(null);
+  };
 
   renderPresets();
   renderSource();

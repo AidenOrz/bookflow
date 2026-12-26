@@ -294,6 +294,7 @@ class TestPyprojectAndDocsAlignment(unittest.TestCase):
 
         pkg_data = (ts.get("package-data") or {}).get("webui") or []
         self.assertTrue(any("static/js" in p for p in pkg_data))
+        self.assertIn("static/js/i18n/*.js", pkg_data)
 
         for rel in ("README.md", "bookflow.env.example", "AGENTS.md"):
             with open(os.path.join(ROOT, rel), encoding="utf-8") as f:

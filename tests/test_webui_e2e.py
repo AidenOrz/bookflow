@@ -272,6 +272,7 @@ class TestWebuiE2E(unittest.TestCase):
 
             # 捕获按键后直接点 × 关闭，不应吞掉筛选框按键
             page.locator("header").get_by_role("button", name="设置").click()
+            page.locator(".modal .st-nav-item", has_text="校对快捷键").click()
             page.wait_for_selector(".modal .keycap", timeout=5000)
             page.locator(".modal .keycap").first.click()
             page.locator(".modal .modal-x").click()
@@ -283,12 +284,13 @@ class TestWebuiE2E(unittest.TestCase):
 
             # 改键不自动关闭弹窗且不清空未提交判定
             page.locator("header").get_by_role("button", name="设置").click()
+            page.locator(".modal .st-nav-item", has_text="校对快捷键").click()
             page.wait_for_selector(".modal .keycap", timeout=5000)
-            page.locator(".modal .keys-row", has_text="跳过这一条").locator(".keycap").click()
+            page.locator(".modal .st-key-row", has_text="跳过这一条").locator(".keycap").click()
             page.keyboard.press("x")
             page.wait_for_timeout(200)
             self.assertEqual(page.locator(".modal").count(), 1, "改键不应自动关闭设置弹窗")
-            page.locator(".modal").get_by_role("button", name="恢复默认").click()
+            page.locator(".modal").get_by_role("button", name="恢复默认快捷键").click()
             page.locator(".modal").get_by_role("button", name="关闭").click()
             self.assertEqual(page.locator(".pr-bar-actions .badge").inner_text().strip(), "2 条待提交")
         self._visit("#/task/runs/sample_book/proofread", check)

@@ -12,7 +12,9 @@
 // **不认识的值原样显示**，不要兜成空白：后端加了新参数而前端没跟上时，
 // 看见 `foo` 比看见「（未知）」更容易定位。
 
-export const PARAM_LABELS = {
+import { t, bi, translatedMap } from "./i18n.js";
+
+export const PARAM_LABELS = translatedMap({
   ocr_engine: "OCR 引擎",
   mineru_tier: "MinerU 档位",
   mineru_ocr_mode: "MinerU 识别模式",
@@ -28,7 +30,7 @@ export const PARAM_LABELS = {
   procs: "并行进程数",
   toc_depth: "目录层级",
   force: "强制重跑"
-};
+});
 
 // 只翻**枚举型**取值。数字与自由文本走下面的 formatParamValue。
 const VALUE_LABELS = {
@@ -86,13 +88,13 @@ export function paramLabel(key) {
 
 // 一个参数值 -> 给人看的一句话。
 export function formatParamValue(key, value) {
-  if (value === null || value === undefined || value === "") return "（未设置）";
-  if (typeof value === "boolean") return value ? "开启" : "关闭";
-  if (key === "limit_pages") return String(value) + " 页";
+  if (value === null || value === undefined || value === "") return t("（未设置）");
+  if (typeof value === "boolean") return value ? bi("开启", "On") : bi("关闭", "Off");
+  if (key === "limit_pages") return t("{n} 页", { n: value });
   const map = VALUE_LABELS[key];
   if (map) {
     const hit = map[String(value)];
-    if (hit) return hit;
+    if (hit) return t(hit);
   }
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);

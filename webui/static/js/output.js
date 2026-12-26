@@ -1,6 +1,7 @@
 // 成品（#/task/:id/output）协调器：聚合 report / markdown / manifest / epub 子面板。
 // 契约见 webui/API.md §5；设计见 docs/UI-DESIGN.md §4.5。
 import { el, clear, errorBar, emptyState, skeleton, toast } from "./ui.js";
+import { t } from "./i18n.js";
 import { getReport, getManifest, getRunFigures, epubUrl, describeError,
          rerunStage, openJobStream } from "./api.js";
 import { renderMarkdownPanel } from "./output/markdown.js";
@@ -24,10 +25,10 @@ export function mount(ctx) {
   let alive = () => ctx.alive();
 
   const fileName = (task && task.epub_name) || "";
-  const headSub = el("div", { class: "page-sub", text: "成品是这本书的交付物。" });
+  const headSub = el("div", { class: "page-sub", text: t("成品是这本书的交付物。") });
   const downloadBtn = el("a", {
     class: "btn btn-primary btn-lg", href: epubUrl(taskId), download: fileName || "book.epub"
-  }, "下载 EPUB");
+  }, t("下载 EPUB"));
   const headTitle = el("h1", { class: "page-title", text: title });
 
   const head = el("div", { class: "page-head op-head" },
@@ -37,7 +38,7 @@ export function mount(ctx) {
       headSub
     ),
     el("div", { class: "page-head-actions op-head-actions" },
-      el("a", { class: "btn", href: backHash }, "回到处理进度"),
+      el("a", { class: "btn", href: backHash }, t("回到处理进度")),
       downloadBtn
     )
   );
@@ -48,35 +49,35 @@ export function mount(ctx) {
 
   if (!task || !task.has_epub) {
     downloadBtn.setAttribute("hidden", "");
-    headSub.textContent = task ? "这本书还没有成品。" : "找不到这个任务。";
+    headSub.textContent = task ? t("这本书还没有成品。") : t("找不到这个任务。");
     clear(body).appendChild(el("section", { class: "card" },
       el("div", { class: "card-body op-empty" },
         task
-          ? emptyState("这本书还没有成品，请先完成审核与成品阶段",
-              "成品阶段（EPUB）跑完后，这里会出现下载入口、目录树、质检问题与执行记录。",
+          ? emptyState(t("这本书还没有成品，请先完成审核与成品阶段"),
+              t("成品阶段（EPUB）跑完后，这里会出现下载入口、目录树、质检问题与执行记录。"),
               el("div", { class: "op-empty-actions" },
-                el("a", { class: "btn btn-primary", href: backHash }, "回到处理进度")))
-          : emptyState("找不到这个任务",
-              "任务 " + taskId + " 不在当前工作目录下。可能是目录被移动，或者状态还没刷新。",
+                el("a", { class: "btn btn-primary", href: backHash }, t("回到处理进度"))))
+          : emptyState(t("找不到这个任务"),
+              t("任务 {id} 不在当前工作目录下。可能是目录被移动，或者状态还没刷新。", { id: taskId }),
               el("div", { class: "op-empty-actions" },
-                el("a", { class: "btn btn-primary", href: "#/tasks" }, "回到任务列表")))
+                el("a", { class: "btn btn-primary", href: "#/tasks" }, t("回到任务列表"))))
       )));
     return root;
   }
 
-  const rebuild = el("button", { type: "button", class: "btn", onclick: rebuildOutput }, "重新生成成品");
+  const rebuild = el("button", { type: "button", class: "btn", onclick: rebuildOutput }, t("重新生成成品"));
   const epubBar = el("section", { class: "card op-epub" },
     el("div", { class: "op-epub-main" },
       el("span", { class: "op-epub-icon", text: "EPUB" }),
       el("div", { class: "op-epub-text" },
-        el("div", { class: "op-epub-name mono", text: fileName || "（未命名成品）" }),
-        el("div", { class: "op-epub-sub faint", text: "点击右侧按钮下载到本地" })
+        el("div", { class: "op-epub-name mono", text: fileName || t("（未命名成品）") }),
+        el("div", { class: "op-epub-sub faint", text: t("点击右侧按钮下载到本地") })
       )
     ),
     el("div", { class: "op-epub-actions" },
       rebuild,
       el("a", { class: "btn btn-primary", href: epubUrl(taskId), download: fileName || "book.epub" },
-        "下载 EPUB")
+        t("下载 EPUB"))
     )
   );
   body.appendChild(epubBar);
@@ -95,24 +96,24 @@ export function mount(ctx) {
     rebuild.disabled = true;
     try {
       for (const stage of ["md", "epub"]) {
-        rebuild.textContent = stage === "md" ? "正在生成正文…" : "正在生成 EPUB…";
+        rebuild.textContent = stage === "md" ? t("正在生成正文…") : t("正在生成 EPUB…");
         const { job_id } = await rerunStage(taskId, stage);
         await new Promise((resolve, reject) => {
           const stream = openJobStream(job_id, {
             job(result) {
               stream.close();
               if (result && result.status === "done" && result.rc === 0) resolve();
-              else reject(new Error(stage + " 生成失败"));
+              else reject(new Error(t("{stage} 生成失败", { stage })));
             },
             error() {
               stream.close();
-              reject(new Error("作业连接中断，请在处理进度中查看结果"));
+              reject(new Error(t("作业连接中断，请在处理进度中查看结果")));
             }
           });
         });
       }
       if (alive()) {
-        toast("成品已重新生成", "success");
+        toast(t("成品已重新生成"), "success");
         loadReport();
         renderMarkdownPanel(mdHost, taskId, alive);
         loadManifest();
@@ -120,7 +121,7 @@ export function mount(ctx) {
     } catch (err) {
       toast(describeError(err), "error");
     } finally {
-      rebuild.textContent = "重新生成成品";
+      rebuild.textContent = t("重新生成成品");
       rebuild.disabled = false;
     }
   }
@@ -162,9 +163,9 @@ export function mount(ctx) {
       if (!alive()) return;
       clear(statsHost).appendChild(el("section", { class: "card" },
         el("div", { class: "card-body" },
-          errorBar("读取报告失败：" + describeError(err)),
+          errorBar(t("读取报告失败：{msg}", { msg: describeError(err) })),
           el("div", { class: "row-gap", style: { marginTop: "12px" } },
-            el("button", { class: "btn btn-primary", type: "button", onclick: loadReport }, "重试")))));
+            el("button", { class: "btn btn-primary", type: "button", onclick: loadReport }, t("重试"))))));
       renderTocPanel(tocHost, {});
       renderNotesPanel(notesHost, taskId, {}, QA_KIND_LABELS);
       renderQaPanel(qaHost, taskId, {}, (opts) => openPageCompareModal(taskId, alive, opts));
@@ -178,9 +179,9 @@ export function mount(ctx) {
     } catch (err) {
       if (!alive()) return;
       clear(manifestHost).appendChild(el("div", { class: "card-head" },
-        el("h2", { class: "card-title", text: "执行记录" })));
+        el("h2", { class: "card-title", text: t("执行记录") })));
       manifestHost.appendChild(el("div", { class: "card-body" },
-        errorBar("读取执行记录失败：" + describeError(err))));
+        errorBar(t("读取执行记录失败：{msg}", { msg: describeError(err) }))));
     }
   }
 

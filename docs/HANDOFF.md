@@ -1,6 +1,18 @@
 # HANDOFF — 交接现状
 
-更新时间：2026-12-25
+更新时间：2026-12-26
+
+## 2026-12-26：WebUI 新增全量中英双语切换与双栏工作台设置面板
+
+- **轻量零依赖 i18n 架构（`webui/static/js/i18n.js`、`webui/static/js/i18n/en.js`）**：
+  - 采用中文源键 + `EN_DICT` 英文词典（983 条，全量覆盖 5 大视图、顶栏、弹窗、参数与状态、内置方案与 `doctor` 常见依赖说明）；缺失键自动回退中文，用户自定义书名/方案名/原始日志保持原样，`proofread/actors.js` 落盘署名仍保留 `人:` / `agent:` 前缀协议；
+  - 新增 `translatedMap()`（`Proxy` 动态包装既有导出标签表）、`translatePreset()`、`translateDoctorItem()`、`dataModeLabel()` 与 `localStorage` 持久化（`bookflow.lang.v1`）。
+- **双栏四分区设置面板重构（`webui/static/js/settings.js`、`webui/static/css/settings.css`）**：
+  - 720px 双栏弹窗（`< 640px` 自动切为顶部横向页签），统一使用单色 SVG 图标与 `base.css` 令牌，分为「通用与语言 / 校对快捷键 / 校对偏好 / 关于与环境」4 个分区；
+  - 快捷键重排为 3 组（判定 / 导航与过滤 / 原页视图与缩放），新增已改蓝点与单键恢复；校对偏好直连署名（`bookflow.actors.v1`）与网格默认布局（`bookflow.proofread.gridPrefs.v1`）并通过事件实时同步校对页；关于与环境首次接入 `GET /api/version`（版本、目录模式、路径一键复制与环境自检直达）。
+- **顶栏快捷切换与脏状态保护（`webui/static/js/main.js`、`webui/static/js/proofread.js`、`webui/static/js/new.js`、`webui/static/js/progress.js`）**：
+  - 顶栏新增轻量 `中 / EN` 一键切换按钮，同步更新 `<html lang>`、`document.title`、面包屑与设置弹窗；背景页无脏状态时静默重绘整页且不关闭设置弹窗，存在未提交校对/新建草稿/活跃 SSE 流时保留现场并温和提示。
+- **打包与测试**：`pyproject.toml` 补齐 `static/js/i18n/*.js`；`tests/test_webui_js.py` 新增双语纯函数、署名协议不变量、快捷键分组/单键重置与全仓 `en.js` 完备性静态扫描（零缺失、零死键、零空译文、占位符一致）。
 
 ## 2026-12-25：新增 MinerU 解析档位（`mineru_tier`）CLI 与 WebUI 选择器
 
