@@ -1,6 +1,8 @@
 // 校对者身份、租约校验与筛选标签纯函数模块。
 // 纯函数在顶层不访问 DOM / localStorage，供 proofread.js 与 tests/test_webui_js.py 共用。
 
+import { t, translatedMap } from "../i18n.js";
+
 const ACTOR_STORE_KEY = "bookflow.actors.v1";
 const LEGACY_ACTOR_KEY = "bookflow.actor";
 export const DEFAULT_ACTOR_PROFILE = { id: "default-human", name: "校对", kind: "human" };
@@ -70,13 +72,13 @@ export function holdsLease(lease, token, actor) {
 }
 
 export function actorKindLabel(kind) {
-  return kind === "agent" ? "AI 助手" : "人工";
+  return kind === "agent" ? t("AI 助手") : t("人工");
 }
 
 export function formatActorBtnLabel(profile) {
   const p = profile || DEFAULT_ACTOR_PROFILE;
-  const suffix = p.kind === "agent" ? "（AI）" : "";
-  return "校对者：" + p.name + suffix;
+  const suffix = p.kind === "agent" ? t("（AI）") : "";
+  return t("校对者：{name}", { name: p.name + suffix });
 }
 
 export function genActorId() {
@@ -145,9 +147,9 @@ export function saveLeaseToken(runId, tok) {
 }
 
 // 分类过滤标签：导出供测试和空态提示统一使用
-const ONLY_LABELS = { eyes: "字形差异", noise: "标点空白", all: "全部" };
+const ONLY_LABELS = translatedMap({ eyes: "字形差异", noise: "标点空白", all: "全部" });
 export function onlyLabel(only) {
-  return ONLY_LABELS[only] || String(only || "全部");
+  return ONLY_LABELS[only] || String(only || t("全部"));
 }
 
 // 任务 id 可能含斜杠，逐段编码

@@ -3,6 +3,8 @@
 // 注意：JSON 字段名保持英文原样（pending_decisions / verdict / preset），
 // 只有界面上显示的文字才换成新术语（任务 / 处理进度 / 校对 / 成品 / 方案）。
 
+import { t, bi } from "./i18n.js";
+
 export class ApiError extends Error {
   constructor(message, status, detail, payload) {
     super(message);
@@ -24,9 +26,10 @@ const STATUS_HINT = {
 
 function humanize(status, payload) {
   const err = payload && typeof payload === "object" ? payload.error : "";
-  const base = err ? String(err) : (STATUS_HINT[status] || ("请求失败（HTTP " + status + "）"));
+  const hint = STATUS_HINT[status] ? t(STATUS_HINT[status]) : t("请求失败（HTTP {status}）", { status });
+  const base = err ? String(err) : hint;
   const detail = payload && typeof payload === "object" && payload.detail ? String(payload.detail) : "";
-  return detail ? base + "：" + detail : base;
+  return detail ? base + bi("：", ": ") + detail : base;
 }
 
 async function readPayload(res) {
@@ -49,7 +52,7 @@ export async function request(path, opts) {
   try {
     res = await fetch(path, init);
   } catch (e) {
-    throw new ApiError("无法连接本地服务，请确认后端仍在运行（python bookflow.py ui）", 0,
+    throw new ApiError(t("无法连接本地服务，请确认后端仍在运行（python bookflow.py ui）"), 0,
       String(e && e.message ? e.message : e));
   }
   if (!res.ok) {
@@ -69,6 +72,10 @@ export function getState() {
 
 export function getDoctor() {
   return request("/api/doctor");
+}
+
+export function getVersion() {
+  return request("/api/version");
 }
 
 export function probeLocalPdf(pdfPath) {
@@ -111,8 +118,8 @@ export function uploadPdf(file, onProgress) {
           payload && payload.detail ? payload.detail : "", payload));
       }
     };
-    xhr.onerror = () => reject(new ApiError("上传失败：连接中断", 0, ""));
-    xhr.onabort = () => reject(new ApiError("上传已取消", 0, ""));
+    xhr.onerror = () => reject(new ApiError(t("上传失败：连接中断"), 0, ""));
+    xhr.onabort = () => reject(new ApiError(t("上传已取消"), 0, ""));
     const fd = new FormData();
     fd.append("file", file);
     xhr.send(fd);
@@ -292,7 +299,7 @@ export function fileUrl(runId, path) {
 
 // 把任意异常转成一句人话
 export function describeError(err) {
-  if (!err) return "未知错误";
+  if (!err) return t("未知错误");
   if (err instanceof ApiError) return err.message;
   if (err.message) return String(err.message);
   return String(err);

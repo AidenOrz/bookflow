@@ -1,5 +1,6 @@
 // 校对页中栏：原页证据图（单条精校与网格快扫）渲染。
 import { el, clear, fmt, toast } from "../ui.js";
+import { t, bi } from "../i18n.js";
 import { pageUrl, cropUrl } from "../api.js";
 import { VERDICT_LABEL, renderDiffSide, plainSide, engineCaption, hasCandidateB, shouldHighlightDiff } from "./diff.js";
 
@@ -142,7 +143,7 @@ function wireSegs(ctx) {
         ctx.setGridPage(0);
         renderEvidence(ctx);
       }
-    }, label));
+    }, t(label)));
   });
   const isGrid = viewMode === "grid";
   modeSeg.hidden = isGrid;
@@ -167,7 +168,7 @@ function wireSegs(ctx) {
         const btn = el("button", {
           type: "button",
           class: activePreset === pr.id ? "active" : "",
-          title: "卡片最小宽 " + pr.cardWidth + "px（自动分列）",
+          title: t("卡片最小宽 {w}px（自动分列）", { w: pr.cardWidth }),
           onclick: () => {
             const next = normalizeGridPrefs({
               cols: "auto",
@@ -180,15 +181,15 @@ function wireSegs(ctx) {
             applyGridStyle(gridEl, next);
             wireSegs(ctx);
           }
-        }, pr.label);
+        }, t(pr.label));
         presetBtns.set(pr.id, btn);
         presetSeg.appendChild(btn);
       });
 
       const colSelect = el("select", {
         class: "select input-sm pr-grid-cols",
-        title: "网格列数",
-        "aria-label": "网格列数",
+        title: t("网格列数"),
+        "aria-label": t("网格列数"),
         onchange: (ev) => {
           const v = ev.target.value;
           const next = normalizeGridPrefs({
@@ -203,9 +204,9 @@ function wireSegs(ctx) {
           wireSegs(ctx);
         }
       },
-        el("option", { value: "auto", selected: prefs.cols === "auto" }, "自动列"),
+        el("option", { value: "auto", selected: prefs.cols === "auto" }, t("自动列")),
         [1, 2, 3, 4, 5, 6].map((n) =>
-          el("option", { value: String(n), selected: prefs.cols === n }, n + " 列")
+          el("option", { value: String(n), selected: prefs.cols === n }, t("{n} 列", { n }))
         )
       );
 
@@ -221,8 +222,8 @@ function wireSegs(ctx) {
         max: isAuto ? "560" : "280",
         step: isAuto ? "10" : "8",
         value: String(isAuto ? prefs.cardWidth : prefs.imgHeight),
-        title: isAuto ? "调节卡片最小宽度" : "调节卡片截图高度",
-        "aria-label": isAuto ? "卡片宽度" : "截图高度",
+        title: isAuto ? t("调节卡片最小宽度") : t("调节卡片截图高度"),
+        "aria-label": isAuto ? t("卡片宽度") : t("截图高度"),
         oninput: (ev) => {
           const cur = normalizeGridPrefs(ctx.getGridPrefs ? ctx.getGridPrefs() : prefs);
           const num = Number(ev.target.value);
@@ -253,7 +254,7 @@ function wireSegs(ctx) {
       gridSizeCtrl.appendChild(presetSeg);
       gridSizeCtrl.appendChild(colSelect);
       gridSizeCtrl.appendChild(el("label", { class: "pr-grid-slider-wrap" },
-        el("span", { class: "xs faint", text: isAuto ? "宽" : "高" }),
+        el("span", { class: "xs faint", text: isAuto ? t("宽") : t("高") }),
         rangeInput,
         valSpan
       ));
@@ -270,9 +271,9 @@ function wireSegs(ctx) {
       type: "button",
       class: (ev.mode === m ? "active" : "") + (dis ? " is-disabled" : ""),
       "aria-disabled": dis ? "true" : null,
-      title: dis ? "当前条目未定位到具体行坐标，已自动显示整页" : "",
+      title: dis ? t("当前条目未定位到具体行坐标，已自动显示整页") : "",
       onclick: () => { if (dis) return; ctx.setMode(m); renderEvidence(ctx); }
-    }, label));
+    }, t(label)));
   });
   clear(zoomSeg);
   [[1, "100%"], [1.5, "150%"], [2, "200%"], [3, "300%"]].forEach(([z, label]) => {
@@ -292,11 +293,12 @@ export function renderGridEvidence(ctx) {
 
   stage.className = "pr-stage mode-grid";
   const items = ctx.groupItems();
+  const groupLabel = currentGroup === "全部" ? t("全部") : (currentGroup === "未定位" ? t("未定位") : currentGroup);
   if (!items.length) {
-    evMeta.textContent = currentGroup + " · 0 条";
+    evMeta.textContent = groupLabel + " · " + t("{n} 条", { n: 0 });
     stage.appendChild(el("div", { class: "pr-noitem" },
-      el("div", { class: "empty-title", text: "没有可快扫的条目" }),
-      el("div", { class: "empty-desc", text: "左侧切换分组或调整筛选条件。" })
+      el("div", { class: "empty-title", text: t("没有可快扫的条目") }),
+      el("div", { class: "empty-desc", text: t("左侧切换分组或调整筛选条件。") })
     ));
     return;
   }
@@ -309,14 +311,15 @@ export function renderGridEvidence(ctx) {
 
   const start = gridPage * pageSize;
   const slice = items.slice(start, start + pageSize);
-  evMeta.textContent = currentGroup + " · 第 " + (start + 1) + "-" + (start + slice.length)
-    + " 条 / 共 " + fmt.num(items.length) + " 条";
+  evMeta.textContent = groupLabel + " · " + t("第 {a}-{b} 条 / 共 {total} 条", {
+    a: start + 1, b: start + slice.length, total: fmt.num(items.length)
+  });
 
   const gridWrap = el("div", { class: "pr-grid-wrap" });
   const psSelect = el("select", {
     class: "select input-sm pr-grid-pagesize",
-    title: "每页显示条数",
-    "aria-label": "每页显示条数",
+    title: t("每页显示条数"),
+    "aria-label": t("每页显示条数"),
     onchange: (ev) => {
       const nextPs = Number(ev.target.value);
       const nextPrefs = normalizeGridPrefs({
@@ -336,18 +339,18 @@ export function renderGridEvidence(ctx) {
 
   gridWrap.appendChild(el("div", { class: "pr-grid-pager" },
     el("label", { class: "pr-grid-pagesize-wrap xs muted" },
-      "每页 ", psSelect, " 条"
+      bi("每页 ", "Per page "), psSelect, bi(" 条", "")
     ),
     el("div", { class: "pr-grid-pager-nav" },
       el("button", {
         class: "btn btn-sm", type: "button", disabled: gridPage <= 0,
         onclick: () => { ctx.setGridPage(gridPage - 1); renderEvidence(ctx); }
-      }, "上一页"),
-      el("span", { class: "mono xs muted", text: "第 " + (gridPage + 1) + " / " + totalPages + " 页" }),
+      }, t("上一页")),
+      el("span", { class: "mono xs muted", text: t("第 {p} / {total} 页", { p: gridPage + 1, total: totalPages }) }),
       el("button", {
         class: "btn btn-sm", type: "button", disabled: gridPage >= totalPages - 1,
         onclick: () => { ctx.setGridPage(gridPage + 1); renderEvidence(ctx); }
-      }, "下一页")
+      }, t("下一页"))
     )
   ));
 
@@ -366,7 +369,7 @@ export function renderGridEvidence(ctx) {
           text: VERDICT_LABEL[vv] || vv
         }));
       } else {
-        badgeHost.appendChild(el("span", { class: "badge badge-warn", text: "待定" }));
+        badgeHost.appendChild(el("span", { class: "badge badge-warn", text: t("待定") }));
       }
       card.className = "pr-grid-card" + (vv ? " is-judged" : "");
     }
@@ -374,7 +377,7 @@ export function renderGridEvidence(ctx) {
 
     const locBtn = el("button", {
       class: "pr-grid-loc mono", type: "button",
-      title: "切换到单条精校查看此条目",
+      title: t("切换到单条精校查看此条目"),
       onclick: () => {
         const idx = flat.findIndex((x) => x.key === it.key);
         if (idx >= 0) ctx.setIndex(idx);
@@ -385,8 +388,8 @@ export function renderGridEvidence(ctx) {
 
     const head = el("div", { class: "pr-grid-head" },
       locBtn,
-      it.need_line_confirm ? el("span", { class: "badge badge-warn", text: "整行" }) : null,
-      it.conflict_locked ? el("span", { class: "badge badge-danger", text: "L3锁定" }) : null,
+      it.need_line_confirm ? el("span", { class: "badge badge-warn", text: t("整行") }) : null,
+      it.conflict_locked ? el("span", { class: "badge badge-danger", text: t("L3锁定") }) : null,
       el("span", { class: "spacer" }),
       badgeHost
     );
@@ -396,7 +399,7 @@ export function renderGridEvidence(ctx) {
       imgBox = el("div", { class: "pr-grid-img" },
         el("img", {
           src: cropUrl(taskId, it.page, it.y0, null, 1),
-          alt: it.page + " 切片", loading: "lazy"
+          alt: t("{page} 切片", { page: it.page }), loading: "lazy"
         })
       );
     }
@@ -407,12 +410,12 @@ export function renderGridEvidence(ctx) {
     if (it.unlocated) {
       bodyLines = [
         el("div", { class: "pr-grid-line" },
-          el("span", { class: "pr-grid-side", text: "建议" }),
-          el("span", { class: "pr-grid-text", text: it.suggestion || "（未定位）" })
+          el("span", { class: "pr-grid-side", text: t("建议") }),
+          el("span", { class: "pr-grid-text", text: it.suggestion || t("（未定位）") })
         ),
         it.why
           ? el("div", { class: "pr-grid-line" },
-              el("span", { class: "pr-grid-side", text: "说明" }),
+              el("span", { class: "pr-grid-side", text: t("说明") }),
               el("span", { class: "pr-grid-text muted", text: it.why })
             )
           : null
@@ -437,8 +440,8 @@ export function renderGridEvidence(ctx) {
           el("span", { class: "pr-grid-text" }, plainSide(it.A))
         ),
         el("div", { class: "pr-grid-line" },
-          el("span", { class: "pr-grid-side", text: "注" }),
-          el("span", { class: "pr-grid-text muted", text: it.note || "无 B 候选，请核对 A 或点「精校」改写" })
+          el("span", { class: "pr-grid-side", text: t("注") }),
+          el("span", { class: "pr-grid-text muted", text: it.note || t("无 B 候选，请核对 A 或点「精校」改写") })
         )
       ];
     }
@@ -446,15 +449,15 @@ export function renderGridEvidence(ctx) {
     const lockAB = !!it.need_line_confirm || !!it.unlocated;
     const quickSet = (v) => {
       if (it.unlocated) {
-        toast("未定位条目缺少行坐标，请点「精校」对照整页处理", "warn");
+        toast(t("未定位条目缺少行坐标，请点「精校」对照整页处理"), "warn");
         return;
       }
       if (it.need_line_confirm && (v === "A" || v === "B")) {
-        toast("该条目需在单条精校中整行确认", "warn");
+        toast(t("该条目需在单条精校中整行确认"), "warn");
         return;
       }
       if (v === "B" && !hasB) {
-        toast("这一条没有 B 候选，请选 A 保留原文或点「精校」改写", "warn");
+        toast(t("这一条没有 B 候选，请选 A 保留原文或点「精校」改写"), "warn");
         return;
       }
       local.set(it.key, { verdict: v, replacement: null });
@@ -468,8 +471,8 @@ export function renderGridEvidence(ctx) {
 
     const actRow = el("div", { class: "pr-grid-actions" },
       el("button", { class: "btn btn-sm", type: "button", disabled: lockAB, onclick: () => quickSet("A") }, "A"),
-      el("button", { class: "btn btn-sm", type: "button", disabled: lockAB || !hasB, title: !hasB ? "本条无 B 候选" : "", onclick: () => quickSet("B") }, "B"),
-      el("button", { class: "btn btn-sm btn-ghost", type: "button", disabled: !!it.unlocated, onclick: () => quickSet("?") }, "跳过"),
+      el("button", { class: "btn btn-sm", type: "button", disabled: lockAB || !hasB, title: !hasB ? t("本条无 B 候选") : "", onclick: () => quickSet("B") }, "B"),
+      el("button", { class: "btn btn-sm btn-ghost", type: "button", disabled: !!it.unlocated, onclick: () => quickSet("?") }, t("跳过")),
       el("span", { class: "spacer" }),
       el("button", {
         class: "btn btn-sm btn-ghost", type: "button",
@@ -479,7 +482,7 @@ export function renderGridEvidence(ctx) {
           ctx.setViewMode("single");
           ctx.renderAll();
         }
-      }, it.unlocated ? "看整页" : "精校")
+      }, it.unlocated ? t("看整页") : t("精校"))
     );
 
     card.appendChild(head);
@@ -510,8 +513,8 @@ export function renderEvidence(ctx) {
   if (!item) {
     evMeta.textContent = "—";
     stage.appendChild(el("div", { class: "pr-noitem" },
-      el("div", { class: "empty-title", text: "没有选中的条目" }),
-      el("div", { class: "empty-desc", text: "左侧选一个分组，或点「全部」从头开始。" })
+      el("div", { class: "empty-title", text: t("没有选中的条目") }),
+      el("div", { class: "empty-desc", text: t("左侧选一个分组，或点「全部」从头开始。") })
     ));
     return;
   }
@@ -519,16 +522,16 @@ export function renderEvidence(ctx) {
   const page = item.page || "";
   const y0 = item.y0;
   evMeta.textContent = page
-    ? (page + (ev.hasY0 ? " · y=" + y0 : " · 未定位行（自动整页）"))
-    : "缺少页码";
+    ? (page + (ev.hasY0 ? " · y=" + y0 : t(" · 未定位行（自动整页）")))
+    : t("缺少页码");
 
   const wrap = el("div", { class: "pr-shot-wrap" });
   const holder = el("div", { class: "pr-shot-holder" });
 
   if (!page) {
     holder.appendChild(el("div", { class: "pr-shot-fail" },
-      el("div", { class: "empty-title", text: "证据图不可用" }),
-      el("div", { class: "empty-desc", text: "该条目缺少页码，无法加载原页图。" })
+      el("div", { class: "empty-title", text: t("证据图不可用") }),
+      el("div", { class: "empty-desc", text: t("该条目缺少页码，无法加载原页图。") })
     ));
     wrap.appendChild(holder);
     stage.appendChild(wrap);
@@ -537,12 +540,10 @@ export function renderEvidence(ctx) {
 
   const url = effectiveMode === "crop" ? cropUrl(taskId, page, y0) : pageUrl(taskId, page);
 
-  // 缩放：100% 就是「铺满证据区」。切片图本来就窄，再按自然尺寸显示会看不清，
-  // 所以 crop 模式 100% = 容器宽度；page 模式 100% = 原始像素宽度（放大后才滚动）。
   const img = el("img", {
     class: "pr-shot" + (zoom > 1 ? " is-zoomed" : ""),
     src: url,
-    alt: page + " 证据图",
+    alt: t("{page} 证据图", { page }),
     style: { width: Math.round(zoom * 100) + "%" }
   });
   img.addEventListener("error", () => {
@@ -553,35 +554,32 @@ export function renderEvidence(ctx) {
       acts.appendChild(el("button", {
         class: "btn btn-sm btn-primary", type: "button",
         onclick: () => { ctx.setMode("page"); renderEvidence(ctx); }
-      }, "查看整页原图"));
+      }, t("查看整页原图")));
     }
     acts.appendChild(el("button", {
       class: "btn btn-sm", type: "button",
       onclick: () => { renderEvidence(ctx); }
-    }, "重试"));
+    }, t("重试")));
     holder.appendChild(el("div", { class: "pr-shot-fail" },
-      el("div", { class: "empty-title", text: "证据图不可用" }),
+      el("div", { class: "empty-title", text: t("证据图不可用") }),
       el("div", {
         class: "empty-desc",
         text: effectiveMode === "crop"
-          ? "无法裁出该行切片（页图可能未渲染，或该行坐标与当前 OCR 不一致）。"
-          : "这一页的原图可能尚未渲染，或页码文件不存在。"
+          ? t("无法裁出该行切片（页图可能未渲染，或该行坐标与当前 OCR 不一致）。")
+          : t("这一页的原图可能尚未渲染，或页码文件不存在。")
       }),
       acts
     ));
   });
   holder.appendChild(img);
   wrap.appendChild(holder);
-  // 图注必须点明这是**原页图**：裁决的唯一依据是原书页面，不是 A/B 文本。
-  // 同时把两侧引擎名带上——人判之前要知道「这两个候选是谁读出来的」，
-  // 拿「文字层 vs OCR」当独立 OCR 分歧看，正是上一轮栽过的坑。
   const engines = engineCaption(ctx.getData());
   wrap.appendChild(el("div", { class: "pr-shot-hint" },
     el("span", { text: ev.fallback
-      ? "未定位到具体行坐标，已自动显示整页原图 · 请以原图字形为准"
+      ? t("未定位到具体行坐标，已自动显示整页原图 · 请以原图字形为准")
       : (effectiveMode === "crop"
-        ? "原页局部截图 · 请以原图字形为准"
-        : "原页整页（可拖动查看）· 请以原图字形为准") }),
+        ? t("原页局部截图 · 请以原图字形为准")
+        : t("原页整页（可拖动查看）· 请以原图字形为准")) }),
     engines ? el("span", { class: "faint", text: " ｜ " + engines }) : null
   ));
   stage.appendChild(wrap);

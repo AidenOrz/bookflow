@@ -74,6 +74,7 @@ webui = [
     "static/*.html",
     "static/css/*.css",
     "static/js/*.js",
+    "static/js/i18n/*.js",
     "static/js/proofread/*.js",
     "static/js/output/*.js",
 ]

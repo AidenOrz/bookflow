@@ -2,6 +2,8 @@
 // 全部原生 DOM，不依赖第三方库。样式类名与 css/base.css 对应。
 // 术语约定见 docs/UI-DESIGN.md：任务 / 处理进度 / 校对 / 成品 / 方案 / 确认。
 
+import { t, isEn, translatedMap } from "./i18n.js";
+
 // CSS 属性名转换：自定义属性（--*）原样保留，camelCase 转为 kebab-case 以兼容 style.setProperty
 export function cssPropName(key) {
   const s = String(key || "");
@@ -83,7 +85,7 @@ export function toast(message, kind, ms) {
   const node = el("div", { class: "toast toast-" + k, role: "status" },
     el("span", { class: "toast-dot" }),
     el("span", { class: "toast-text", text: String(message) }),
-    el("button", { class: "toast-close", title: "关闭", type: "button", onclick: () => remove() }, "×")
+    el("button", { class: "toast-close", title: t("关闭"), type: "button", onclick: () => remove() }, "×")
   );
   root.appendChild(node);
   while (root.childNodes.length > 4) root.removeChild(root.firstChild);
@@ -124,7 +126,7 @@ export function openModal(opts) {
   }
 
   const foot = el("div", { class: "modal-foot" });
-  const actions = o.actions || [{ label: "关闭", kind: "ghost" }];
+  const actions = o.actions || [{ label: t("关闭"), kind: "ghost" }];
   for (let i = 0; i < actions.length; i++) {
     const a = actions[i];
     foot.appendChild(el("button", {
@@ -145,8 +147,8 @@ export function openModal(opts) {
   const panel = el("div", { class: "modal", role: "dialog", "aria-modal": "true",
       style: o.width ? { width: o.width + "px" } : null },
     el("div", { class: "modal-head" },
-      el("h2", { class: "modal-title", text: o.title || "提示" }),
-      el("button", { type: "button", class: "modal-x", title: "关闭 (Esc)",
+      el("h2", { class: "modal-title", text: o.title || t("提示") }),
+      el("button", { type: "button", class: "modal-x", title: t("关闭 (Esc)"),
         onclick: () => handle.close() }, "×")
     ),
     bodyNode,
@@ -201,12 +203,12 @@ export function confirmDialog(opts) {
     if (o.message) body.push(el("p", { class: "modal-text", text: o.message }));
     if (o.extra) body.push(o.extra);
     openModal({
-      title: o.title || "请确认",
+      title: o.title || t("请确认"),
       body: body,
       width: o.width || 520,
       actions: [
-        { label: o.cancelText || "取消", kind: "ghost", onClick: () => finish(false) },
-        { label: o.confirmText || "确认", kind: o.danger ? "danger" : "primary",
+        { label: o.cancelText || t("取消"), kind: "ghost", onClick: () => finish(false) },
+        { label: o.confirmText || t("确认"), kind: o.danger ? "danger" : "primary",
           onClick: () => finish(true) }
       ],
       onClose: () => finish(false)
@@ -245,6 +247,13 @@ export const fmt = {
   dur(sec) {
     if (sec === null || sec === undefined || isNaN(Number(sec))) return "-";
     let s = Math.max(0, Math.round(Number(sec)));
+    if (isEn()) {
+      if (s < 60) return s + "s";
+      const m = Math.floor(s / 60);
+      s = s % 60;
+      if (m < 60) return m + "m " + pad2(s) + "s";
+      return Math.floor(m / 60) + "h " + pad2(m % 60) + "m";
+    }
     if (s < 60) return s + " 秒";
     const m = Math.floor(s / 60);
     s = s % 60;
@@ -300,7 +309,7 @@ export function kbd(key) { return el("kbd", { text: key }); }
 // ---- 阶段定义（顺序固定，见 webui/API.md 第 2 节）----
 export const STAGES = ["render", "textlayer", "ocr", "repair", "layout", "md", "verify", "audit", "epub"];
 
-export const STAGE_LABELS = {
+export const STAGE_LABELS = translatedMap({
   render: "渲染",
   textlayer: "文字层",
   ocr: "OCR",
@@ -310,9 +319,9 @@ export const STAGE_LABELS = {
   verify: "核对",
   audit: "审核",
   epub: "成品"
-};
+});
 
-export const STAGE_HINTS = {
+export const STAGE_HINTS = translatedMap({
   render: "把 PDF 逐页渲染成图片，后续 OCR 都基于它",
   textlayer: "抽取 PDF 自带文字层，用于与 OCR 结果核对",
   ocr: "识别每页图像中的文字，生成文本初稿",
@@ -322,9 +331,9 @@ export const STAGE_HINTS = {
   verify: "与 PDF 自带文字层逐行核对，列出差异供校对",
   audit: "按词表找出形近字误识，生成待校对清单",
   epub: "打包成 EPUB 交付物"
-};
+});
 
-export const STATUS_LABELS = {
+export const STATUS_LABELS = translatedMap({
   ok: "正常",
   degraded: "降级",
   failed: "失败",
@@ -332,7 +341,7 @@ export const STATUS_LABELS = {
   missing: "未跑",
   running: "进行中",
   pending: "排队中"
-};
+});
 
 export function statusClass(status) {
   const s = String(status || "missing");

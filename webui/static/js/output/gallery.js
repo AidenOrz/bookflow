@@ -1,12 +1,13 @@
 // 成品页 · 图示与表格画廊及原页/EPUB 上下文三栏对照弹窗（纯 DOM 构建）。
 import { el, clear, fmt, errorBar, emptyState, skeleton, openModal } from "../ui.js";
+import { t, translatedMap } from "../i18n.js";
 import { getEpubContext, pageUrl, describeError } from "../api.js";
 
-export const FIG_KIND_LABELS = {
+export const FIG_KIND_LABELS = translatedMap({
   fig: "插图",
   tbl_img: "表格图片",
   tbl_text: "文本表格"
-};
+});
 
 export function padPageName(page) {
   const n = Number(page);
@@ -19,25 +20,25 @@ export function renderEpubInlines(parent, inlines, onFnClick) {
   const list = Array.isArray(inlines) ? inlines : [];
   list.forEach((tok) => {
     if (!tok) return;
-    const t = tok.t || "text";
+    const kind = tok.t || "text";
     const txt = tok.text === undefined || tok.text === null ? "" : String(tok.text);
-    if (t === "fnref") {
+    if (kind === "fnref") {
       parent.appendChild(el("button", {
         type: "button",
         class: "op-epub-fnref",
-        title: "查看脚注",
-        text: "[" + (txt || "注") + "]",
+        title: t("查看脚注"),
+        text: "[" + (txt || t("注")) + "]",
         onclick: () => { if (typeof onFnClick === "function") onFnClick(tok.id || ""); }
       }));
-    } else if (t === "strong") {
+    } else if (kind === "strong") {
       parent.appendChild(el("strong", { text: txt }));
-    } else if (t === "em") {
+    } else if (kind === "em") {
       parent.appendChild(el("em", { text: txt }));
-    } else if (t === "code") {
+    } else if (kind === "code") {
       parent.appendChild(el("code", { class: "op-md-inline-code", text: txt }));
-    } else if (t === "sup") {
+    } else if (kind === "sup") {
       parent.appendChild(el("sup", { text: txt }));
-    } else if (t === "sub") {
+    } else if (kind === "sub") {
       parent.appendChild(el("sub", { text: txt }));
     } else {
       parent.appendChild(document.createTextNode(txt));
@@ -58,42 +59,42 @@ export function openPageCompareModal(taskId, alive, opts) {
     if (o.imgUrl && pUrl) {
       modalBody.push(el("div", { class: "op-compare-grid" },
         el("div", { class: "op-compare-col" },
-          el("div", { class: "op-compare-head", text: "提取区域" + (o.caption ? " · " + o.caption : "") }),
+          el("div", { class: "op-compare-head", text: t("提取区域") + (o.caption ? " · " + o.caption : "") }),
           el("div", { class: "op-compare-imgbox" },
-            el("img", { src: o.imgUrl, alt: o.caption || "提取图像" })
+            el("img", { src: o.imgUrl, alt: o.caption || t("提取图像") })
           )
         ),
         el("div", { class: "op-compare-col" },
           el("div", { class: "op-compare-head" },
-            el("span", { text: o.page ? ("第 " + o.page + " 页原图") : "原页" }),
+            el("span", { text: o.page ? t("第 {p} 页原图", { p: o.page }) : t("原页") }),
             el("span", { class: "spacer" }),
-            el("a", { class: "xs", href: pUrl, target: "_blank", rel: "noopener" }, "新窗口打开")
+            el("a", { class: "xs", href: pUrl, target: "_blank", rel: "noopener" }, t("新窗口打开"))
           ),
           el("div", { class: "op-compare-imgbox" },
-            el("img", { src: pUrl, alt: "原页图" })
+            el("img", { src: pUrl, alt: t("原页图") })
           )
         )
       ));
     } else if (pUrl) {
       modalBody.push(el("div", { class: "op-compare-col" },
         el("div", { class: "op-compare-head" },
-          el("span", { text: o.page ? ("第 " + o.page + " 页原图") : "原页" }),
+          el("span", { text: o.page ? t("第 {p} 页原图", { p: o.page }) : t("原页") }),
           el("span", { class: "spacer" }),
-          el("a", { class: "xs", href: pUrl, target: "_blank", rel: "noopener" }, "新窗口打开")
+          el("a", { class: "xs", href: pUrl, target: "_blank", rel: "noopener" }, t("新窗口打开"))
         ),
         el("div", { class: "op-compare-imgbox" },
-          el("img", { src: pUrl, alt: "原页图" })
+          el("img", { src: pUrl, alt: t("原页图") })
         )
       ));
     } else {
-      modalBody.push(el("p", { class: "modal-text", text: "该条目没有对应的原页图像。" }));
+      modalBody.push(el("p", { class: "modal-text", text: t("该条目没有对应的原页图像。") }));
     }
 
     openModal({
-      title: o.title || (o.page ? ("第 " + o.page + " 页对照") : "原页查看"),
+      title: o.title || (o.page ? t("第 {p} 页对照", { p: o.page }) : t("原页查看")),
       width: o.imgUrl ? 1040 : 760,
       body: modalBody,
-      actions: [{ label: "关闭", kind: "primary" }]
+      actions: [{ label: t("关闭"), kind: "primary" }]
     });
     return;
   }
@@ -118,7 +119,7 @@ export function openPageCompareModal(taskId, alive, opts) {
           viewMode = m;
           applyModalMode();
         }
-      }, lbl));
+      }, t(lbl)));
     });
     grid.className = "op-compare-grid has-epub"
       + (viewMode === "epub" ? " mode-epub" : viewMode === "compare" ? " mode-compare" : "");
@@ -126,27 +127,27 @@ export function openPageCompareModal(taskId, alive, opts) {
   applyModalMode();
 
   modalBody.push(el("div", { class: "op-compare-bar" },
-    el("div", { class: "op-compare-info", text: o.info || ("图片：" + o.imageName) }),
+    el("div", { class: "op-compare-info", text: o.info || t("图片：{name}", { name: o.imageName }) }),
     modeSeg
   ));
 
   if (o.imgUrl) {
     grid.appendChild(el("div", { class: "op-compare-col is-crop" },
-      el("div", { class: "op-compare-head", text: "提取区域" + (o.caption ? " · " + o.caption : "") }),
+      el("div", { class: "op-compare-head", text: t("提取区域") + (o.caption ? " · " + o.caption : "") }),
       el("div", { class: "op-compare-imgbox" },
-        el("img", { src: o.imgUrl, alt: o.caption || "提取图像" })
+        el("img", { src: o.imgUrl, alt: o.caption || t("提取图像") })
       )
     ));
   }
   if (pUrl) {
     grid.appendChild(el("div", { class: "op-compare-col is-page" },
       el("div", { class: "op-compare-head" },
-        el("span", { text: o.page ? ("第 " + o.page + " 页原图") : "原页" }),
+        el("span", { text: o.page ? t("第 {p} 页原图", { p: o.page }) : t("原页") }),
         el("span", { class: "spacer" }),
-        el("a", { class: "xs", href: pUrl, target: "_blank", rel: "noopener" }, "新窗口打开")
+        el("a", { class: "xs", href: pUrl, target: "_blank", rel: "noopener" }, t("新窗口打开"))
       ),
       el("div", { class: "op-compare-imgbox" },
-        el("img", { src: pUrl, alt: "原页图" })
+        el("img", { src: pUrl, alt: t("原页图") })
       )
     ));
   }
@@ -156,7 +157,7 @@ export function openPageCompareModal(taskId, alive, opts) {
   const epubBox = el("div", { class: "op-epub-box" });
   grid.appendChild(el("div", { class: "op-compare-col is-epub" },
     el("div", { class: "op-compare-head" },
-      el("span", { text: "EPUB 上下文" }),
+      el("span", { text: t("EPUB 上下文") }),
       chapterChip,
       el("span", { class: "spacer" }),
       matchNav
@@ -190,19 +191,19 @@ export function openPageCompareModal(taskId, alive, opts) {
       matchNav.appendChild(el("button", {
         type: "button", class: "btn btn-sm btn-ghost", disabled: curM <= 0,
         onclick: () => { match = Math.max(0, curM - 1); fetchContext({ autoScroll: true }); }
-      }, "上一处"));
+      }, t("上一处")));
       matchNav.appendChild(el("span", { class: "mono xs faint", text: (curM + 1) + "/" + totalM }));
       matchNav.appendChild(el("button", {
         type: "button", class: "btn btn-sm btn-ghost", disabled: curM >= totalM - 1,
         onclick: () => { match = Math.min(totalM - 1, curM + 1); fetchContext({ autoScroll: true }); }
-      }, "下一处"));
+      }, t("下一处")));
     } else {
       matchNav.hidden = true;
     }
 
     if (!res || !res.found) {
-      epubBox.appendChild(emptyState("未能定位 EPUB 上下文",
-        (res && res.reason) || "当前 EPUB 正文中未引用该图片。"));
+      epubBox.appendChild(emptyState(t("未能定位 EPUB 上下文"),
+        (res && res.reason) || t("当前 EPUB 正文中未引用该图片。")));
       return;
     }
 
@@ -215,11 +216,11 @@ export function openPageCompareModal(taskId, alive, opts) {
           before = Math.min(maxWin, before + 6);
           fetchContext({ autoScroll: false, keepPos: "before", triggerBtn: ev.currentTarget });
         }
-      }, "↑ 展开前文"));
+      }, t("↑ 展开前文")));
     } else if (Number(res.remaining_before) > 0) {
       reader.appendChild(el("div", {
         class: "op-epub-limit xs faint",
-        text: "前文仍有 " + fmt.num(res.remaining_before) + " 段（已达单次预览上限，完整阅读请下载 EPUB）"
+        text: t("前文仍有 {n} 段（已达单次预览上限，完整阅读请下载 EPUB）", { n: fmt.num(res.remaining_before) })
       }));
     }
 
@@ -245,10 +246,10 @@ export function openPageCompareModal(taskId, alive, opts) {
       } else if (kind === "figure") {
         const fig = el("figure", { class: "op-epub-fig" + (b.is_target ? " is-target" : "") },
           b.is_target ? el("div", { class: "op-epub-fig-tag" },
-            el("span", { class: "badge badge-accent", text: "当前图片" })) : null,
+            el("span", { class: "badge badge-accent", text: t("当前图片") })) : null,
           b.url
-            ? el("img", { src: b.url, alt: b.alt || b.caption || b.name || "插图" })
-            : el("div", { class: "xs faint", text: "（EPUB 图片资源缺失：" + (b.src || b.name || "") + "）" }),
+            ? el("img", { src: b.url, alt: b.alt || b.caption || b.name || t("插图") })
+            : el("div", { class: "xs faint", text: t("（EPUB 图片资源缺失：{src}）", { src: b.src || b.name || "" }) }),
           b.caption ? el("figcaption", { text: b.caption }) : null
         );
         if (b.is_target && !targetEl) targetEl = fig;
@@ -293,23 +294,23 @@ export function openPageCompareModal(taskId, alive, opts) {
           after = Math.min(maxWin, after + 6);
           fetchContext({ autoScroll: false, keepPos: "after", triggerBtn: ev.currentTarget });
         }
-      }, "↓ 展开后文"));
+      }, t("↓ 展开后文")));
     } else if (Number(res.remaining_after) > 0) {
       reader.appendChild(el("div", {
         class: "op-epub-limit xs faint",
-        text: "后文仍有 " + fmt.num(res.remaining_after) + " 段（已达单次预览上限，完整阅读请下载 EPUB）"
+        text: t("后文仍有 {n} 段（已达单次预览上限，完整阅读请下载 EPUB）", { n: fmt.num(res.remaining_after) })
       }));
     }
 
     const fns = Array.isArray(res.footnotes) ? res.footnotes : [];
     if (fns.length) {
       const fnSec = el("section", { class: "op-epub-footnotes" },
-        el("div", { class: "op-epub-fn-head xs faint", text: "本段脚注" })
+        el("div", { class: "op-epub-fn-head xs faint", text: t("本段脚注") })
       );
       fns.forEach((fn) => {
         if (!fn) return;
         const row = el("div", { class: "op-epub-fn" },
-          el("span", { class: "badge badge-neutral mono", text: fn.num || fn.id || "注" }),
+          el("span", { class: "badge badge-neutral mono", text: fn.num || fn.id || t("注") }),
           el("span", { text: fn.text || "" })
         );
         if (fn.id) fnNodes.set(fn.id, row);
@@ -337,7 +338,7 @@ export function openPageCompareModal(taskId, alive, opts) {
     const seq = ++reqSeq;
     if (nOpts.triggerBtn) {
       nOpts.triggerBtn.disabled = true;
-      nOpts.triggerBtn.textContent = "加载中…";
+      nOpts.triggerBtn.textContent = t("加载中…");
     } else {
       clear(epubBox).appendChild(skeleton(4));
     }
@@ -352,16 +353,16 @@ export function openPageCompareModal(taskId, alive, opts) {
         el("button", {
           type: "button", class: "btn btn-sm",
           onclick: () => fetchContext({ autoScroll: !!nOpts.autoScroll })
-        }, "重试")
+        }, t("重试"))
       ));
     });
   }
 
   openModal({
-    title: o.title || (o.page ? ("第 " + o.page + " 页对照") : "原页与 EPUB 上下文"),
+    title: o.title || (o.page ? t("第 {p} 页对照", { p: o.page }) : t("原页与 EPUB 上下文")),
     width: 1280,
     body: modalBody,
-    actions: [{ label: "关闭", kind: "primary" }],
+    actions: [{ label: t("关闭"), kind: "primary" }],
     onClose: () => { closed = true; }
   });
   fetchContext({ autoScroll: true });
@@ -377,18 +378,22 @@ export function renderFiguresPanel(figuresHost, taskId, alive, res) {
   });
 
   const head = el("div", { class: "card-head" },
-    el("h2", { class: "card-title", text: "图示与表格画廊" }),
+    el("h2", { class: "card-title", text: t("图示与表格画廊") }),
     el("span", { class: "card-sub",
       text: items.length
-        ? "共 " + fmt.num(items.length) + " 项（插图 " + fmt.num(counts.fig)
-          + " · 表格图片 " + fmt.num(counts.tbl_img) + " · 文本表格 " + fmt.num(counts.tbl_text) + "）"
-        : "暂无插图或表格" })
+        ? t("共 {total} 项（插图 {fig} · 表格图片 {tblImg} · 文本表格 {tblText}）", {
+            total: fmt.num(items.length),
+            fig: fmt.num(counts.fig),
+            tblImg: fmt.num(counts.tbl_img),
+            tblText: fmt.num(counts.tbl_text)
+          })
+        : t("暂无插图或表格") })
   );
   figuresHost.appendChild(head);
 
   if (!items.length) {
     figuresHost.appendChild(el("div", { class: "card-body" },
-      emptyState("本书暂无插图或表格", "版面阶段未识别出插图或表格区域，或尚未生成 images/ 裁图。")));
+      emptyState(t("本书暂无插图或表格"), t("版面阶段未识别出插图或表格区域，或尚未生成 images/ 裁图。"))));
     return;
   }
 
@@ -403,7 +408,7 @@ export function renderFiguresPanel(figuresHost, taskId, alive, res) {
       filterSeg.appendChild(el("button", {
         type: "button", class: kindFilter === k ? "active" : "",
         onclick: () => { kindFilter = k; paintGrid(); }
-      }, lbl + (k === "all" ? "" : " " + counts[k])));
+      }, t(lbl) + (k === "all" ? "" : " " + counts[k])));
     });
 
     clear(grid);
@@ -411,8 +416,8 @@ export function renderFiguresPanel(figuresHost, taskId, alive, res) {
     shown.forEach((it) => {
       const k = (it && it.kind) || "fig";
       const kindLabel = FIG_KIND_LABELS[k] || k;
-      const pageLbl = it && it.page ? ("第 " + it.page + " 页") : "页码未知";
-      const cap = (it && it.caption) || (it && it.name) || "（无图注）";
+      const pageLbl = it && it.page ? t("第 {p} 页", { p: it.page }) : t("页码未知");
+      const cap = (it && it.caption) || (it && it.name) || t("（无图注）");
       const open = () => openPageCompareModal(taskId, alive, {
         title: kindLabel + " · " + pageLbl,
         page: it && it.page,
@@ -420,17 +425,17 @@ export function renderFiguresPanel(figuresHost, taskId, alive, res) {
         imgUrl: (it && it.url) || "",
         pageUrl: (it && it.page_url) || "",
         caption: (it && it.caption) || (it && it.name) || "",
-        info: it && it.caption ? ("图注：" + it.caption) : ""
+        info: it && it.caption ? t("图注：{cap}", { cap: it.caption }) : ""
       });
       const thumb = (it && it.url)
         ? el("div", { class: "op-fig-thumb" },
             el("img", { src: it.url, alt: cap, loading: "lazy" }))
         : el("div", { class: "op-fig-thumb is-text" },
-            el("span", { class: "badge badge-accent", text: "文本表格" }),
-            el("span", { class: "xs faint", text: "已在正文渲染为结构化表格" }));
+            el("span", { class: "badge badge-accent", text: t("文本表格") }),
+            el("span", { class: "xs faint", text: t("已在正文渲染为结构化表格") }));
       const card = el("article", {
         class: "op-fig-card", tabindex: "0", role: "button",
-        title: (it && it.name) ? "点击对照原页与 EPUB 上下文" : "点击对照原页图",
+        title: (it && it.name) ? t("点击对照原页与 EPUB 上下文") : t("点击对照原页图"),
         onclick: open,
         onkeydown: (ev) => {
           if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); }

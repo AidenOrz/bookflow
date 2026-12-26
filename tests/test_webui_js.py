@@ -50,6 +50,10 @@ import { stageMetaParts, computeHeadProgress, proofreadTimelineInfo, createLogBa
 import { cssPropName } from %(uiMod)s;
 import { mineruAvailabilityState, normalizeCustomPresetPayload } from %(newMod)s;
 import { paramLabel, formatParamValue } from %(paramsMod)s;
+import { normalizeLang, setLang, getLang, t, translatePreset, translateDoctorItem, dataModeLabel } from %(i18nMod)s;
+import { STAGE_LABELS, fmt as uiFmt } from %(uiMod)s;
+import { ACTIONS, groupedActions, setKey, resetKey, resetKeys, customizedKeyCount, keys as getKeys } from %(keysMod)s;
+import { SETTINGS_TABS } from %(settingsMod)s;
 import { pruneSubmittedLocal } from %(mod)s;
 
 // 往返：姓名 + 类别 -> 署名串 -> 再按前缀解析回身份
@@ -140,7 +144,65 @@ const out = {
     normOk: normalizeCustomPresetPayload(" 我的方案 ", " 说明 ", {
       ocr_engine: "mineru", mineru_tier: "basic", mineru_ocr_mode: "auto", text_layer: "off", bad_key: 123, dpi: 300
     }),
-  }
+  },
+  i18nCheck: (() => {
+    const norm = ["en", "en-US", "EN_GB", "", null, "fr", "zh-CN"].map((x) => normalizeLang(x));
+    const zhStage = STAGE_LABELS.render;
+    const zhDur = uiFmt.dur(125);
+    setLang("en", { silent: true });
+    const enCheck = {
+      lang: getLang(),
+      stageRender: STAGE_LABELS.render,
+      dur: uiFmt.dur(125),
+      paramLabel: paramLabel("text_layer"),
+      paramVal: formatParamValue("text_layer", "verify"),
+      paramPages: formatParamValue("limit_pages", 20),
+      onlyAll: onlyLabel("all"),
+      onlyEyes: onlyLabel("eyes"),
+      tInterp: t("共 {n} 位校对者", { n: 3 }),
+      tFallback: t("不存在的占位键_xyz"),
+      builtinPreset: translatePreset({ id: "scan", name: "扫描本", description: "原说明" }),
+      customPreset: translatePreset({ id: "custom-abc", name: "我的法文书", description: "个人配置" }),
+      doctorPil: translateDoctorItem({ name: "PIL", why: "裁图 / 封面 / 对照图", fix: "pip install PIL" }),
+      doctorMineru: translateDoctorItem({ name: "mineru", why: "MinerU standard 识别与版面（6144 MiB）", fix: "未安装可选引擎 MinerU..." }),
+      modePortable: dataModeLabel("portable"),
+      actorHuman: actorStringOf({ name: "Alex", kind: "human" }),
+      actorAgent: actorStringOf({ name: "Claude", kind: "agent" }),
+    };
+    setLang("zh-CN", { silent: true });
+    const restoredLang = getLang();
+    return {
+      norm: norm,
+      zhStage: zhStage,
+      zhDur: zhDur,
+      enCheck: enCheck,
+      restoredLang: restoredLang,
+      tabs: SETTINGS_TABS,
+    };
+  })(),
+  keysCheck: (() => {
+    resetKeys();
+    const groups = groupedActions();
+    const gIds = groups.reduce((acc, g) => acc.concat(g.items.map((x) => x.id)), []);
+    const allIds = ACTIONS.map((x) => x.id);
+    setKey("useA", "q");
+    setKey("skip", "w");
+    const c2 = customizedKeyCount();
+    resetKey("useA");
+    const c1 = customizedKeyCount();
+    const curAfter = getKeys();
+    resetKeys();
+    return {
+      groupCount: groups.length,
+      gIds: gIds,
+      allIds: allIds,
+      c2: c2,
+      c1: c1,
+      useA: curAfter.useA,
+      skip: curAfter.skip,
+      c0: customizedKeyCount(),
+    };
+  })()
 };
 process.stdout.write(JSON.stringify(out));
 """
@@ -185,6 +247,9 @@ def _probe():
             "uiMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "ui.js")),
             "newMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "new.js")),
             "paramsMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "params.js")),
+            "i18nMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "i18n.js")),
+            "keysMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "keys.js")),
+            "settingsMod": _js_url(os.path.join(ROOT, "webui", "static", "js", "settings.js")),
             "cssPropsJs": json.dumps(["paddingLeft", "marginTop", "--pr-grid-img-h", "minHeight"], ensure_ascii=False),
             "stripJs": json.dumps([
                 "小王", "agent:claude", "人:小王", "human:x", "人:agent:claude",
@@ -747,6 +812,140 @@ class TestGridSizePrefs(unittest.TestCase):
         self.assertLess(new_src.index('["auto",'), new_src.index('["mineru",'))
         self.assertIn('mineruTier: "standard"', new_src)
         self.assertIn('mineruOcrMode: "auto"', new_src)
+
+    def test_i18n_runtime_and_protocol_invariants(self):
+        """校验双语切换、缺失键回退、内置/自定义方案区分、以及英文模式下署名底层前缀不变量。"""
+        got = _probe()["i18nCheck"]
+        self.assertEqual(got["norm"], ["en", "en", "en", "zh-CN", "zh-CN", "zh-CN", "zh-CN"])
+        self.assertEqual(got["zhStage"], "渲染")
+        self.assertEqual(got["zhDur"], "2 分 05 秒")
+        self.assertEqual(got["restoredLang"], "zh-CN")
+        self.assertEqual(got["tabs"], ["general", "shortcuts", "proofread", "about"])
+
+        en = got["enCheck"]
+        self.assertEqual(en["lang"], "en")
+        self.assertEqual(en["stageRender"], "Render")
+        self.assertEqual(en["dur"], "2m 05s")
+        self.assertEqual(en["paramLabel"], "Text Layer Mode")
+        self.assertEqual(en["paramVal"], "Verify with text layer")
+        self.assertEqual(en["paramPages"], "20 pages")
+        self.assertEqual(en["onlyAll"], "All")
+        self.assertEqual(en["onlyEyes"], "Glyph Diffs")
+        self.assertEqual(en["tInterp"], "3 reviewers")
+        self.assertEqual(en["tFallback"], "不存在的占位键_xyz")
+        self.assertEqual(en["builtinPreset"]["name"], "Scanned Book")
+        self.assertEqual(en["customPreset"]["name"], "我的法文书")
+        self.assertEqual(en["customPreset"]["description"], "个人配置")
+        self.assertEqual(en["doctorPil"]["why"], "Crops / covers / comparison images")
+        self.assertIn("6144 MiB", en["doctorMineru"]["why"])
+        self.assertEqual(en["modePortable"], "Portable")
+        # 协议不变量：英文模式下落盘署名必须保留 人: / agent: 前缀
+        self.assertEqual(en["actorHuman"], "人:Alex")
+        self.assertEqual(en["actorAgent"], "agent:Claude")
+
+    def test_settings_key_groups_and_single_reset(self):
+        """校验快捷键分组完整无遗漏，且单键恢复不影响其余自定义绑定。"""
+        got = _probe()["keysCheck"]
+        self.assertEqual(got["groupCount"], 3)
+        self.assertEqual(sorted(got["gIds"]), sorted(got["allIds"]))
+        self.assertEqual(len(got["gIds"]), len(set(got["gIds"])))
+        self.assertEqual(got["c2"], 2)
+        self.assertEqual(got["c1"], 1)
+        self.assertEqual(got["useA"], "a")
+        self.assertEqual(got["skip"], "w")
+        self.assertEqual(got["c0"], 0)
+
+    def test_i18n_en_dict_completeness(self):
+        """静态扫描 webui/static/js 全部 t() 与字典源键，断言零缺失、零死键、零空译文、占位符一致。"""
+        import re
+        js_root = os.path.join(ROOT, "webui", "static", "js")
+        raw = subprocess.check_output(
+            [NODE, "--input-type=module", "-e",
+             "import { EN_DICT } from './webui/static/js/i18n/en.js'; console.log(JSON.stringify(EN_DICT));"],
+            cwd=ROOT, text=True, encoding="utf-8", timeout=30
+        )
+        en_dict = json.loads(raw)
+
+        t_call_re = re.compile(r'\bt\(\s*"((?:\\.|[^"\\])*)"|\bt\(\s*\'((?:\\.|[^\'\\])*)\'')
+        cjk_lit_re = re.compile(r'"((?:\\.|[^"\\])*[\u4e00-\u9fff](?:\\.|[^"\\])*)"')
+        ph_re = re.compile(r'\{([a-zA-Z0-9_]+)\}')
+
+        def unesc(s):
+            return s.replace('\\"', '"').replace("\\'", "'").replace('\\\\', '\\').replace('\\n', '\n')
+
+        used = set()
+
+        def collect_obj(src, marker):
+            idx = src.find(marker)
+            if idx < 0:
+                return
+            brace = src.find('{', idx)
+            if brace < 0:
+                return
+            depth = 0
+            end = brace
+            for i in range(brace, len(src)):
+                if src[i] == '{':
+                    depth += 1
+                elif src[i] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        end = i + 1
+                        break
+            for m in cjk_lit_re.finditer(src[brace:end]):
+                used.add(unesc(m.group(1)))
+
+        for dp, _dn, fn in os.walk(js_root):
+            for name in sorted(fn):
+                if not name.endswith(".js"):
+                    continue
+                fp = os.path.join(dp, name)
+                rel = os.path.relpath(fp, js_root).replace("\\", "/")
+                if rel in ("i18n.js", "i18n/en.js"):
+                    continue
+                with open(fp, encoding="utf-8") as f:
+                    src = f.read()
+                for m in t_call_re.finditer(src):
+                    used.add(unesc(m.group(1) if m.group(1) is not None else m.group(2)))
+                for marker in (
+                    "const STATUS_HINT =", "const RESERVED =", "const VALUE_LABELS =",
+                    "const PARAM_DESC =", "const TAB_DEFS =", "const NAV =", "const VIEWS =",
+                    "const KEY_GROUPS =", "const ACTIONS =", "const GRID_SIZE_PRESETS =",
+                    "const QA_LEVEL =", "const EXTRA_STAGE_LABELS =", "const ONLY_LABELS =",
+                    "const VERDICT_LABEL =", "const STAGE_LABELS =", "const STAGE_HINTS =",
+                    "const STATUS_LABELS =", "const PARAM_LABELS =", "const QA_KIND_LABELS =",
+                    "const FIG_KIND_LABELS =", "const NOTE_REASONS =",
+                ):
+                    collect_obj(src, marker)
+                for arr_marker in ("const STEP_TITLES =", "const STAGE_ALL_TEXT =", "const jobLabelMap ="):
+                    idx = src.find(arr_marker)
+                    if idx >= 0:
+                        line = src[idx:src.find(";", idx) + 1]
+                        for m in cjk_lit_re.finditer(line):
+                            used.add(unesc(m.group(1)))
+                for m in re.finditer(r'\[\s*"[a-z0-9_]+"\s*,\s*"([^"]*[\u4e00-\u9fff][^"]*)"\s*\]', src):
+                    used.add(unesc(m.group(1)))
+                for arr_marker in ("export const KEY_GROUPS =", "export const ACTIONS =",
+                                   "export const GRID_SIZE_PRESETS =", "const TAB_DEFS =", "const NAV ="):
+                    idx = src.find(arr_marker)
+                    if idx >= 0:
+                        end_br = src.find("];", idx)
+                        if end_br > idx:
+                            for m in cjk_lit_re.finditer(src[idx:end_br]):
+                                used.add(unesc(m.group(1)))
+
+        missing = sorted(k for k in used if k not in en_dict)
+        unused = sorted(k for k in en_dict if k not in used)
+        empty_en = sorted(k for k, v in en_dict.items() if not isinstance(v, str) or not v.strip())
+        ph_mismatch = [
+            (k, sorted(ph_re.findall(k)), sorted(ph_re.findall(v)))
+            for k, v in en_dict.items()
+            if set(ph_re.findall(k)) != set(ph_re.findall(v))
+        ]
+        self.assertEqual(missing, [], f"en.js 缺少翻译键：{missing}")
+        self.assertEqual(unused, [], f"en.js 存在未使用死键：{unused}")
+        self.assertEqual(empty_en, [], f"en.js 存在空译文：{empty_en}")
+        self.assertEqual(ph_mismatch, [], f"en.js 占位符不一致：{ph_mismatch}")
 
 
 if __name__ == "__main__":

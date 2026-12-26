@@ -3,7 +3,8 @@
 //   #/tasks  任务列表 | #/new  新建任务 | #/task/:id  处理进度
 //   #/task/:id/proofread  校对 | #/task/:id/output  成品
 import { el, clear, toast, errorBar, skeleton, openModal, closeAllModals, confirmDialog } from "./ui.js";
-import { getState, getDoctor, describeError } from "./api.js";
+import { getState, getDoctor, getVersion, describeError } from "./api.js";
+import { t, bi, getLang, setLang, syncDocumentLang, isEn, translateDoctorItem } from "./i18n.js";
 import * as tasksView from "./tasks.js";
 import * as newView from "./new.js";
 import * as progressView from "./progress.js";
@@ -15,12 +16,28 @@ import { openSettings } from "./settings.js";
 export const store = {
   state: null,
   doctor: null,
+  version: null,
   loading: false,
   error: null,
   lastLoadedAt: 0
 };
 
 let doctorPromise = null;
+let versionPromise = null;
+
+export function loadVersion(force) {
+  if (versionPromise && !force) return versionPromise;
+  if (!force && store.version) return Promise.resolve(store.version);
+  versionPromise = getVersion().then((v) => {
+    store.version = v || {};
+    versionPromise = null;
+    return store.version;
+  }).catch((err) => {
+    versionPromise = null;
+    throw err;
+  });
+  return versionPromise;
+}
 
 export function loadDoctor(force) {
   if (doctorPromise && !force) return doctorPromise;
@@ -43,7 +60,7 @@ function openDoctorModal() {
   function paint(doc) {
     clear(host);
     if (!doc) {
-      host.appendChild(el("p", { class: "modal-text", text: "正在检测本地环境…" }));
+      host.appendChild(el("p", { class: "modal-text", text: t("正在检测本地环境…") }));
       return;
     }
     const items = Array.isArray(doc.items) ? doc.items : [];
@@ -53,25 +70,31 @@ function openDoctorModal() {
 
     host.appendChild(el("div", { class: "doc-summary " + (doc.ok ? "is-ok" : "is-bad") },
       el("span", { class: "badge " + (doc.ok ? "badge-ok" : "badge-danger"),
-        text: doc.ok ? "必需依赖齐全" : ("缺少 " + reqMiss.length + " 项必需依赖") }),
+        text: doc.ok ? t("必需依赖齐全") : t("缺少 {n} 项必需依赖", { n: reqMiss.length }) }),
       el("span", { class: "mono xs faint",
         text: "Python " + (doc.python_version || "") + (doc.python ? " · " + doc.python : "") })
     ));
 
     if (blockedKeys.length) {
+      const sep = bi("、", ", ");
+      const semi = bi("；", "; ");
+      const blockedText = blockedKeys
+        .map((s) => s + bi("（缺 ", " (missing ") + (blocked[s] || []).join(sep) + bi("）", ")"))
+        .join(semi);
       host.appendChild(el("p", { class: "modal-text",
-        text: "受阻阶段：" + blockedKeys.map((s) => s + "（缺 " + (blocked[s] || []).join("、") + "）").join("；") }));
+        text: t("受阻阶段：{detail}", { detail: blockedText }) }));
     }
 
     const tbody = el("tbody");
-    items.forEach((it) => {
+    items.forEach((rawIt) => {
+      const it = translateDoctorItem(rawIt);
       const stBadge = it.ok
-        ? el("span", { class: "badge badge-ok", text: "已就绪" })
+        ? el("span", { class: "badge badge-ok", text: t("已就绪") })
         : el("span", { class: "badge " + (it.optional ? "badge-warn" : "badge-danger"),
-            text: it.optional ? "可选缺失" : "必需缺失" });
+            text: it.optional ? t("可选缺失") : t("必需缺失") });
       const fixNode = it.ok
         ? el("span", { class: "mono xs faint", text: it.path || "—" })
-        : el("code", { class: "doc-fix mono xs", text: it.fix || "请检查安装" });
+        : el("code", { class: "doc-fix mono xs", text: it.fix || t("请检查安装") });
       tbody.appendChild(el("tr", null,
         el("td", { class: "mono", text: it.name || "" }),
         el("td", null, stBadge),
@@ -83,11 +106,11 @@ function openDoctorModal() {
     host.appendChild(el("div", { class: "doc-table-wrap" },
       el("table", { class: "table doc-table" },
         el("thead", null, el("tr", null,
-          el("th", { text: "依赖" }),
-          el("th", { style: { width: "90px" }, text: "状态" }),
-          el("th", { text: "用途" }),
-          el("th", { text: "影响阶段" }),
-          el("th", { text: "安装 / 路径" })
+          el("th", { text: t("依赖") }),
+          el("th", { style: { width: "112px" }, text: t("状态") }),
+          el("th", { text: t("用途") }),
+          el("th", { text: t("影响阶段") }),
+          el("th", { text: t("安装 / 路径") })
         )),
         tbody
       )
@@ -100,16 +123,16 @@ function openDoctorModal() {
   }
 
   openModal({
-    title: "本地环境自检（doctor）",
+    title: t("本地环境自检（doctor）"),
     width: 780,
     body: [host],
     actions: [
-      { label: "重新检测", kind: "ghost", onClick: () => {
+      { label: t("重新检测"), kind: "ghost", onClick: () => {
           paint(null);
           loadDoctor(true).then((doc) => paint(doc || {}));
           return false;
         } },
-      { label: "关闭", kind: "primary" }
+      { label: t("关闭"), kind: "primary" }
     ]
   });
 }
@@ -168,39 +191,42 @@ function renderHeader() {
   clear(bar);
   const st = store.state || {};
   const path = currentPath();
+  const en = isEn();
 
   bar.appendChild(el("div", { class: "brand" },
-    el("span", { class: "brand-mark", text: "书" }),
-    el("span", { class: "brand-text", text: "bookflow 工作台" })
+    el("span", { class: "brand-mark", text: en ? "B" : "书" }),
+    el("span", { class: "brand-text", text: t("bookflow 工作台") })
   ));
 
   const nav = el("nav", { class: "nav" });
   NAV.forEach((item) => {
     const active = item.match.indexOf(path) >= 0;
-    nav.appendChild(el("a", { class: "nav-link" + (active ? " active" : ""), href: item.href }, item.label));
+    nav.appendChild(el("a", { class: "nav-link" + (active ? " active" : ""), href: item.href }, t(item.label)));
   });
   bar.appendChild(nav);
 
   const doc = store.doctor;
   let envClass = "env-pill";
-  let envText = "环境自检";
-  let envTitle = "查看 Python 与外部依赖状态";
+  let envText = t("环境自检");
+  let envTitle = t("查看 Python 与外部依赖状态");
   if (doc) {
     if (doc.ok) {
       const optMiss = Array.isArray(doc.missing) ? doc.missing.length : 0;
       envClass += " is-ok";
-      envText = optMiss ? "环境就绪（可选缺 " + optMiss + "）" : "环境就绪";
-      envTitle = optMiss ? "必需依赖齐全；可选依赖缺失：" + doc.missing.join(", ") : "所有必需与可选依赖已就绪";
+      envText = optMiss ? t("环境就绪（可选缺 {n}）", { n: optMiss }) : t("环境就绪");
+      envTitle = optMiss
+        ? t("必需依赖齐全；可选依赖缺失：{list}", { list: doc.missing.join(", ") })
+        : t("所有必需与可选依赖已就绪");
     } else {
       const reqN = Array.isArray(doc.missing_required) ? doc.missing_required.length : 0;
       envClass += " is-bad";
-      envText = "缺依赖 " + reqN + " 项";
-      envTitle = "缺少必需依赖：" + (doc.missing_required || []).join(", ") + "（点击查看安装命令）";
+      envText = t("缺依赖 {n} 项", { n: reqN });
+      envTitle = t("缺少必需依赖：{list}（点击查看安装命令）", { list: (doc.missing_required || []).join(", ") });
     }
   }
 
   bar.appendChild(el("div", { class: "topbar-right" },
-    st.cwd ? el("span", { class: "chip", title: "当前工作目录", text: st.cwd }) : null,
+    st.cwd ? el("span", { class: "chip", title: t("当前工作目录"), text: st.cwd }) : null,
     el("button", {
       class: envClass, type: "button", title: envTitle,
       onclick: () => openDoctorModal()
@@ -209,16 +235,16 @@ function renderHeader() {
       el("span", { text: envText })
     ),
     el("button", {
-      class: "btn btn-ghost btn-sm", type: "button", title: "刷新全部任务状态",
+      class: "btn btn-ghost btn-sm", type: "button", title: t("刷新全部任务状态"),
       onclick: async () => {
         if (typeof currentDirtyCheck === "function") {
           const warnMsg = currentDirtyCheck();
           if (warnMsg) {
             const ok = await confirmDialog({
-              title: "有未提交的校对",
+              title: t("有未提交的修改"),
               message: warnMsg,
-              confirmText: "放弃并刷新",
-              cancelText: "留在此页",
+              confirmText: t("放弃并刷新"),
+              cancelText: t("留在此页"),
               danger: true
             });
             if (!ok) return;
@@ -228,18 +254,32 @@ function renderHeader() {
         loadState(true).then(() => { navigate(location.hash, true); })
           .catch((e) => toast(describeError(e), "error"));
       }
-    }, "刷新"),
-    // 设置放顶栏而不是塞进校对页：快捷键是跨任务的偏好，
-    // 而校对页每次按键都要落到「判定」上，多一个入口就多一次误点。
+    }, t("刷新")),
     el("button", {
-      class: "btn btn-ghost btn-sm", type: "button", title: "设置（快捷键等）",
+      class: "btn btn-ghost btn-sm lang-toggle",
+      type: "button",
+      title: t("切换中 / 英文界面"),
+      "aria-label": t("切换中 / 英文界面"),
+      onclick: () => {
+        setLang(isEn() ? "zh-CN" : "en");
+      }
+    },
+      el("span", { class: "lang-opt" + (!en ? " is-active" : ""), text: "中" }),
+      el("span", { class: "lang-sep", text: "/" }),
+      el("span", { class: "lang-opt" + (en ? " is-active" : ""), text: "EN" })
+    ),
+    el("button", {
+      class: "btn btn-ghost btn-sm", type: "button", title: t("设置（语言、快捷键等）"),
       onclick: () => openSettings({
-        // 改完键仅通知当前视图原地刷新键帽，绝不能重跑 route() 关闭设置弹窗并清空本地未提交判定
         onChange: () => {
           window.dispatchEvent(new CustomEvent("bookflow:keys-changed"));
-        }
+        },
+        onOpenDoctor: () => openDoctorModal(),
+        loadVersion: () => loadVersion(false),
+        getDoctor: () => store.doctor ? Promise.resolve(store.doctor) : loadDoctor(false),
+        isDirty: () => !!(typeof currentDirtyCheck === "function" && currentDirtyCheck())
       })
-    }, "设置")
+    }, t("设置"))
   ));
 }
 
@@ -337,10 +377,10 @@ function renderError(err, retry) {
   const main = document.getElementById("main");
   if (!main) return;
   clear(main).appendChild(el("div", { class: "view" },
-    el("h1", { class: "page-title", text: "出错了" }),
+    el("h1", { class: "page-title", text: t("出错了") }),
     errorBar(err),
     el("div", { class: "row-gap", style: { marginTop: "16px" } },
-      el("button", { class: "btn btn-primary", type: "button", onclick: retry }, "重试"))
+      el("button", { class: "btn btn-primary", type: "button", onclick: retry }, t("重试")))
   ));
 }
 
@@ -352,10 +392,20 @@ const VIEWS = {
   output: { mod: outputView, crumb: "成品" }
 };
 
-function route() {
+function updateCrumbsForRoute(r) {
+  const view = VIEWS[r.name];
+  if (!view) {
+    setCrumbs(t("页面不存在"));
+    return;
+  }
+  setCrumbs(t(view.crumb) + (r.params.id ? " · " + r.params.id : ""));
+}
+
+function route(opts) {
+  const o = opts || {};
   const main = document.getElementById("main");
   if (!main) return;
-  closeAllModals();
+  if (!o.keepModals) closeAllModals();
   if (typeof currentCleanup === "function") {
     try { currentCleanup(); } catch (e) { /* 清理失败不阻塞导航 */ }
   }
@@ -375,7 +425,7 @@ function route() {
     if (location.hash !== target) {
       history.replaceState(null, "", location.pathname + location.search + target);
     }
-    return route();
+    return route(o);
   }
 
   const ctx = {
@@ -393,16 +443,16 @@ function route() {
 
   const view = VIEWS[r.name];
   if (!view) {
-    setCrumbs("页面不存在");
+    setCrumbs(t("页面不存在"));
     clear(main).appendChild(el("div", { class: "view" },
-      el("h1", { class: "page-title", text: "页面不存在" }),
-      el("p", { class: "muted", text: "地址 " + (r.params.path || "") + " 没有对应的页面。" }),
-      el("a", { class: "btn btn-primary", href: "#/tasks" }, "回到任务列表")
+      el("h1", { class: "page-title", text: t("页面不存在") }),
+      el("p", { class: "muted", text: t("地址 {path} 没有对应的页面。", { path: r.params.path || "" }) }),
+      el("a", { class: "btn btn-primary", href: "#/tasks" }, t("回到任务列表"))
     ));
     return;
   }
 
-  setCrumbs(view.crumb + (r.params.id ? " · " + r.params.id : ""));
+  updateCrumbsForRoute(r);
   clear(main).appendChild(skeleton(4));
   loadState(false).then(() => {
     if (token !== renderToken) return;
@@ -411,7 +461,7 @@ function route() {
     try {
       node = view.mod.mount(ctx);
     } catch (e) {
-      renderError("页面加载失败：" + describeError(e), () => route());
+      renderError(t("页面加载失败：{msg}", { msg: describeError(e) }), () => route());
       return;
     }
     if (typeof node === "function") {
@@ -425,24 +475,38 @@ function route() {
     renderError(describeError(err), () => { loadState(true).catch(() => {}); route(); });
   });
 
-  window.scrollTo(0, 0);
+  if (!o.keepScroll) window.scrollTo(0, 0);
+}
+
+function onLangChanged() {
+  renderHeader();
+  updateCrumbsForRoute(parseRoute());
+  const dirty = typeof currentDirtyCheck === "function" ? currentDirtyCheck() : "";
+  if (dirty) {
+    window.dispatchEvent(new CustomEvent("bookflow:lang-soft-refresh"));
+    toast(t("语言已切换；当前页有未提交内容或运行中日志，已保留现场"), "info", 4200);
+    return;
+  }
+  route({ keepModals: true, keepScroll: true });
 }
 
 // ---- 启动 ----
 function boot() {
+  syncDocumentLang(getLang());
   if (!location.hash) {
     location.replace(location.pathname + location.search + "#/tasks");
   }
   renderHeader();
   loadState(true).catch(() => { /* 首屏失败交给页面自己显示 */ });
   loadDoctor(false);
-  window.addEventListener("hashchange", route);
+  window.addEventListener("hashchange", () => route());
+  window.addEventListener("bookflow:lang-changed", onLangChanged);
   window.addEventListener("error", (ev) => {
-    if (ev && ev.message) toast("脚本错误：" + ev.message, "error", 7000);
+    if (ev && ev.message) toast(t("脚本错误：{msg}", { msg: ev.message }), "error", 7000);
   });
   window.addEventListener("unhandledrejection", (ev) => {
-    const reason = ev && ev.reason ? (ev.reason.message || ev.reason) : "未知";
-    toast("操作失败：" + String(reason), "error", 7000);
+    const reason = ev && ev.reason ? (ev.reason.message || ev.reason) : t("未知");
+    toast(t("操作失败：{msg}", { msg: String(reason) }), "error", 7000);
   });
   route();
 }

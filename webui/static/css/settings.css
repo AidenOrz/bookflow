@@ -1,0 +1,381 @@
+/* ==========================================================================
+   设置弹窗（720px 双栏工作台，窄屏自动切为顶部横向页签）
+   只引用 base.css 中定义的设计令牌，不写字面色值。
+   ========================================================================== */
+
+.modal.st-modal {
+  width: 720px;
+  max-width: calc(100vw - 32px);
+}
+
+.st-body {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.st-layout {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  min-height: 440px;
+  max-height: calc(100vh - 210px);
+}
+
+.st-nav {
+  background: var(--surface-2);
+  border-right: 1px solid var(--border);
+  padding: var(--sp-3) var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.st-nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .12s, color .12s;
+}
+.st-nav-item:hover {
+  background: var(--surface-hover);
+  color: var(--fg);
+}
+.st-nav-item:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+.st-nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.st-nav-icon {
+  flex: 0 0 auto;
+  display: block;
+}
+
+.st-pane {
+  padding: var(--sp-5);
+  overflow: auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
+
+.st-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.st-section + .st-section {
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+.st-section-title {
+  font-size: var(--fs);
+  font-weight: 600;
+  color: var(--fg);
+}
+.st-section-desc {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+  line-height: 1.55;
+}
+
+/* 通用 · 语言选项卡片 */
+.st-lang-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+.st-lang-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color .14s, background .14s;
+}
+.st-lang-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.st-lang-card:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+.st-lang-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.st-lang-radio {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.st-lang-card.active .st-lang-radio {
+  border-color: var(--accent);
+}
+.st-lang-card.active .st-lang-radio::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.st-lang-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.st-lang-name {
+  font-size: var(--fs);
+  font-weight: 600;
+  color: var(--fg);
+}
+.st-lang-sub {
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+}
+
+.st-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  flex-wrap: wrap;
+}
+.st-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.st-row-label {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--fg);
+}
+.st-row-hint {
+  font-size: var(--fs-xs);
+  color: var(--fg-faint);
+}
+
+/* 快捷键分组列表 */
+.st-key-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.st-key-group {
+  display: flex;
+  flex-direction: column;
+}
+.st-group-title {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--fg-muted);
+  padding: 0 2px var(--sp-2);
+  border-bottom: 1px solid var(--border);
+}
+.st-key-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+}
+.st-key-row:last-child {
+  border-bottom: none;
+}
+.st-key-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.st-key-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+.st-key-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.st-key-reset {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-faint);
+  cursor: pointer;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.st-key-reset:hover {
+  background: var(--surface-hover);
+  color: var(--fg);
+  border-color: var(--border);
+}
+.st-key-reset:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+.st-legend {
+  padding-top: var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--fg-faint);
+  line-height: 1.5;
+}
+
+/* 校对偏好表单 */
+.st-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px;
+  gap: var(--sp-2);
+  align-items: center;
+}
+.st-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.st-page-size {
+  width: auto;
+  min-width: 96px;
+  height: 30px;
+  font-size: var(--fs-xs);
+}
+
+/* 关于与环境规格表 */
+.st-kv {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  row-gap: 10px;
+  column-gap: var(--sp-3);
+  font-size: var(--fs-sm);
+  align-items: center;
+}
+.st-kv-k {
+  color: var(--fg-faint);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+}
+.st-kv-v {
+  color: var(--fg);
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.st-path {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.st-copy-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.st-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  justify-content: flex-end;
+  padding: var(--sp-3) var(--sp-5);
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+.st-foot-hint {
+  font-size: var(--fs-xs);
+  color: var(--fg-faint);
+}
+
+@media (max-width: 640px) {
+  .modal.st-modal {
+    width: 100%;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 32px);
+  }
+  .st-layout {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    max-height: calc(100vh - 160px);
+  }
+  .st-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: var(--sp-2);
+    gap: var(--sp-1);
+  }
+  .st-nav-item {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 6px 10px;
+  }
+  .st-pane {
+    padding: var(--sp-4);
+  }
+  .st-lang-grid,
+  .st-form-grid,
+  .st-kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

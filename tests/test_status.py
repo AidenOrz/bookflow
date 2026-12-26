@@ -322,7 +322,9 @@ class TestNextAction(_Tmp):
             self.skipTest("前端源码不在（只装后端的环境）")
         with open(js, encoding="utf-8") as f:
             src = f.read()
-        block = src.split("STAGE_LABELS = {", 1)[1].split("}", 1)[0]
+        m = re.search(r"STAGE_LABELS\s*=\s*(?:translatedMap\s*\(\s*)?\{([^}]*)\}", src)
+        self.assertIsNotNone(m, "webui/static/js/ui.js 找不到 STAGE_LABELS 定义")
+        block = m.group(1)
         pai = dict(re.findall(r"(\w+)\s*:\s*\"([^\"]+)\"", block))
         self.assertEqual(set(pai), set(st.STAGE_CN), "阶段集合必须一致")
         for k, cn in pai.items():

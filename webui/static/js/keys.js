@@ -12,23 +12,46 @@
 // 存不下偏好不能崩：隐私模式、磁盘配额、被禁用的 storage 都会抛异常，
 // 而「快捷键存不住」的代价远小于「整页白屏」。
 
+import { t } from "./i18n.js";
+
 const STORE_KEY = "bookflow.keys.v1";
 
-// 顺序即设置面板里的显示顺序：先判定，再导航，再视图，最后过滤
-export const ACTIONS = [
-  { id: "useA",    label: "采用 A 候选",       def: "a" },
-  { id: "useB",    label: "采用 B 候选",       def: "b" },
-  { id: "useC",    label: "自行输入",         def: "c" },
-  { id: "skip",    label: "跳过这一条",        def: "s" },
-  { id: "next",    label: "下一条",           def: "ArrowDown" },
-  { id: "prev",    label: "上一条",           def: "ArrowUp" },
-  { id: "toggle",  label: "切换 整页 / 切片",   def: "z" },
-  { id: "zoom100", label: "缩放到 100%",      def: "1" },
-  { id: "zoom150", label: "缩放到 150%",      def: "2" },
-  { id: "zoom200", label: "缩放到 200%",      def: "3" },
-  { id: "zoom300", label: "缩放到 300%",      def: "4" },
-  { id: "filter",  label: "聚焦分组过滤",      def: "/" }
+export const KEY_GROUPS = [
+  { id: "verdict", label: "判定" },
+  { id: "nav",     label: "导航与过滤" },
+  { id: "view",    label: "原页视图与缩放" }
 ];
+
+// 顺序即设置面板里的显示顺序：先判定，再导航与过滤，再视图与缩放
+export const ACTIONS = [
+  { id: "useA",    group: "verdict", label: "采用 A 候选",       def: "a" },
+  { id: "useB",    group: "verdict", label: "采用 B 候选",       def: "b" },
+  { id: "useC",    group: "verdict", label: "自行输入",         def: "c" },
+  { id: "skip",    group: "verdict", label: "跳过这一条",        def: "s" },
+  { id: "next",    group: "nav",     label: "下一条",           def: "ArrowDown" },
+  { id: "prev",    group: "nav",     label: "上一条",           def: "ArrowUp" },
+  { id: "filter",  group: "nav",     label: "聚焦分组过滤",      def: "/" },
+  { id: "toggle",  group: "view",    label: "切换 整页 / 切片",   def: "z" },
+  { id: "zoom100", group: "view",    label: "缩放到 100%",      def: "1" },
+  { id: "zoom150", group: "view",    label: "缩放到 150%",      def: "2" },
+  { id: "zoom200", group: "view",    label: "缩放到 200%",      def: "3" },
+  { id: "zoom300", group: "view",    label: "缩放到 300%",      def: "4" }
+];
+
+export function actionLabel(actionOrId) {
+  const a = typeof actionOrId === "object" && actionOrId
+    ? actionOrId
+    : ACTIONS.find((x) => x.id === actionOrId);
+  return a ? t(a.label) : String(actionOrId || "");
+}
+
+export function groupedActions() {
+  return KEY_GROUPS.map((g) => ({
+    id: g.id,
+    label: t(g.label),
+    items: ACTIONS.filter((a) => a.group === g.id)
+  }));
+}
 
 // 这几个不接：Esc 要留给弹窗关闭，Tab 是焦点遍历，Enter 会误触当前聚焦的按钮。
 // 允许绑定它们的后果是「设置完就再也关不掉弹窗」，比不让绑更糟。
@@ -78,13 +101,22 @@ export function keys() {
 }
 
 export function isDefault() {
+  return customizedKeyCount() === 0;
+}
+
+export function isKeyDefault(actionId) {
+  const a = ACTIONS.find((x) => x.id === actionId);
+  if (!a) return true;
+  return keys()[actionId] === a.def;
+}
+
+export function customizedKeyCount() {
   const cur = keys();
-  const def = defaults();
+  let n = 0;
   for (let i = 0; i < ACTIONS.length; i++) {
-    const id = ACTIONS[i].id;
-    if (cur[id] !== def[id]) return false;
+    if (cur[ACTIONS[i].id] !== ACTIONS[i].def) n += 1;
   }
-  return true;
+  return n;
 }
 
 function save(map) {
@@ -104,17 +136,24 @@ export function resetKeys() {
   return save(defaults());
 }
 
+// 单键恢复默认（若默认键已被别的动作占用则拒绝，避免静默双绑）
+export function resetKey(actionId) {
+  const a = ACTIONS.find((x) => x.id === actionId);
+  if (!a) return { ok: false, conflict: null, reason: t("未找到该快捷键动作"), persisted: false };
+  return setKey(actionId, a.def);
+}
+
 // 返回 {ok, conflict, reason, persisted}
 // conflict 是占用了这颗键的另一个动作（**不替换**它，让人自己先清空）
 export function setKey(actionId, key) {
   const k = normalizeKey(key);
-  if (!k) return { ok: false, conflict: null, reason: "未识别到有效按键" };
-  if (RESERVED[k]) return { ok: false, conflict: null, reason: RESERVED[k] + "，请换用其他按键" };
+  if (!k) return { ok: false, conflict: null, reason: t("未识别到有效按键") };
+  if (RESERVED[k]) return { ok: false, conflict: null, reason: t("{reason}，请换用其他按键", { reason: t(RESERVED[k]) }) };
   const map = keys();
   for (let i = 0; i < ACTIONS.length; i++) {
     const a = ACTIONS[i];
     if (a.id !== actionId && map[a.id] === k) {
-      return { ok: false, conflict: a, reason: "该按键已绑定给「" + a.label + "」，请先修改原绑定" };
+      return { ok: false, conflict: a, reason: t("该按键已绑定给「{label}」，请先修改原绑定", { label: t(a.label) }) };
     }
   }
   map[actionId] = k;

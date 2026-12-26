@@ -98,25 +98,52 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; line-height: 1.35; }
   border-bottom: 1px solid var(--border);
   z-index: 50;
 }
-.brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: 600; letter-spacing: .2px; }
+.brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: 600; letter-spacing: .2px; white-space: nowrap; flex: 0 0 auto; }
 .brand-mark {
   display: inline-flex; align-items: center; justify-content: center;
   width: 24px; height: 24px; border-radius: var(--radius-sm);
   background: var(--accent); color: var(--accent-fg);
-  font-size: 13px; font-weight: 700;
+  font-size: 13px; font-weight: 700; flex: 0 0 auto;
 }
-.brand-text { color: var(--fg); }
+.brand-text { color: var(--fg); white-space: nowrap; }
 
-.nav { display: flex; gap: var(--sp-1); }
+.nav { display: flex; gap: var(--sp-1); flex: 0 0 auto; }
 .nav-link {
   padding: 6px 12px; border-radius: var(--radius-sm);
   color: var(--fg-muted); font-size: var(--fs-sm); font-weight: 500;
+  white-space: nowrap; flex: 0 0 auto;
   transition: background .12s, color .12s;
 }
 .nav-link:hover { background: var(--surface-hover); color: var(--fg); text-decoration: none; }
 .nav-link.active { background: var(--accent-soft); color: var(--accent); }
 
-.topbar-right { margin-left: auto; display: flex; align-items: center; gap: var(--sp-2); }
+.topbar-right { margin-left: auto; display: flex; align-items: center; gap: var(--sp-2); flex: 0 0 auto; min-width: 0; }
+
+/* 顶栏轻量语言切换按钮 */
+.lang-toggle {
+  gap: 3px;
+  padding: 0 8px;
+  font-size: var(--fs-xs);
+}
+.lang-toggle .lang-opt { color: var(--fg-faint); font-weight: 500; }
+.lang-toggle .lang-opt.is-active { color: var(--fg); font-weight: 600; }
+.lang-toggle .lang-sep { color: var(--border-strong); }
+
+@media (max-width: 1120px) {
+  .topbar { gap: var(--sp-3); padding: 0 var(--sp-4); }
+  .chip { max-width: 180px; }
+}
+@media (max-width: 860px) {
+  .topbar .chip { display: none; }
+}
+@media (max-width: 640px) {
+  .topbar { gap: var(--sp-2); padding: 0 var(--sp-3); }
+  .brand-text { display: none; }
+  .topbar .env-pill { display: none; }
+  .nav-link { padding: 6px 8px; }
+  .topbar-right { gap: 4px; }
+  .topbar-right .btn-sm { padding: 0 8px; }
+}
 
 /* 芯片（路径、版本等元信息） */
 .chip {
@@ -432,31 +459,6 @@ kbd {
   color: var(--fg-muted); background: var(--surface-2);
   border: 1px solid var(--border-strong); border-bottom-width: 2px;
   border-radius: 4px;
-}
-
-/* 3.15.5 设置面板 · 快捷键 */
-.keys-panel { display: flex; flex-direction: column; gap: var(--sp-3); }
-.keys-table {
-  border: 1px solid var(--border); border-radius: var(--radius);
-  overflow: hidden;
-}
-.keys-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center; gap: var(--sp-3);
-  padding: 7px var(--sp-3);
-  border-top: 1px solid var(--border);
-  font-size: var(--fs-sm);
-}
-.keys-row:first-child { border-top: none; }
-.keys-head {
-  background: var(--surface-2); color: var(--fg-faint);
-  font-size: var(--fs-xs); font-weight: 500;
-  padding-top: var(--sp-2); padding-bottom: var(--sp-2);
-}
-.keys-label { color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; }
-.keys-note {
-  display: flex; flex-direction: column; gap: 4px;
-  font-size: var(--fs-xs); color: var(--fg-faint); line-height: 1.6;
 }
 
 /* 键帽按钮：外观刻意与静态 kbd 一致，但它是可点的——
